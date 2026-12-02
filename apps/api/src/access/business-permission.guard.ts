@@ -58,6 +58,7 @@ export function operationPermission(
       : handler === 'download'
         ? 'files.view'
         : null;
+  if (controller === 'ActivityController' && handler === 'list') return 'audit.view';
   if (controller === 'SyncController' && ['snapshot', 'push'].includes(handler))
     return 'business.view';
   if (controller === 'AccessManagementController')
@@ -153,6 +154,13 @@ export class BusinessPermissionGuard implements CanActivate {
         throw new ForbiddenException(
           'Active platform access and business required.',
         );
+      // Only changes are audited (docs/features/activity-log D1). A read gets the
+      // support scope without an audit entry; a change fails closed when its
+      // entry cannot be saved.
+      if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        req.auditedSupport = { userId: req.user.id, businessId: id.trim() };
+        return true;
+      }
       const audit = await this.prisma.platformAuditLog.create({
         data: {
           actorId: req.user.id,

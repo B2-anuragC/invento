@@ -4,6 +4,8 @@ import { storedGstin } from '../common/validators/is-gstin.js';
 import { AccessManagementService, lockBusiness, lockAuthorizationChanges } from '../access/access.service.js';
 import { requireBusinessMembership, requireBusinessPermission } from '../auth/business-access.js';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { changedFields, changedText, SETTINGS_FIELDS } from '../activity/activity-summary.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 
@@ -77,18 +79,25 @@ export class BusinessesService {
       }
       stateCode = registeredState;
     }
-    return this.prisma.business.update({
-      where: { id: businessId },
-      data: {
-        name: input.name?.trim(),
-        email: input.email === undefined ? undefined : input.email.trim().toLowerCase() || null,
-        phone: optional(input.phone),
-        address: optional(input.address),
-        invoicePrefix: prefix(input.invoicePrefix),
-        purchasePrefix: prefix(input.purchasePrefix),
-        gstin,
-        stateCode,
-      },
+    // Built (and validated) before the transaction, so a bad prefix fails before any write.
+    const data = {
+      name: input.name?.trim(),
+      email: input.email === undefined ? undefined : input.email.trim().toLowerCase() || null,
+      phone: optional(input.phone),
+      address: optional(input.address),
+      invoicePrefix: prefix(input.invoicePrefix),
+      purchasePrefix: prefix(input.purchasePrefix),
+      gstin,
+      stateCode,
+    };
+    return inTransaction(this.prisma, async (tx) => {
+      const before = await tx.business.findUnique({ where: { id: businessId } });
+      const after = await tx.business.update({ where: { id: businessId }, data });
+      await recordActivity(tx, () => {
+        const changed = before ? changedFields(before, after, SETTINGS_FIELDS) : [];
+        return changed.length ? { businessId, actorId: userId, action: 'SETTINGS_UPDATED', entityType: 'settings', entityId: businessId, summary: changedText(changed) } : null;
+      });
+      return after;
     });
   }
 

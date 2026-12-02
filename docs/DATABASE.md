@@ -37,7 +37,14 @@ AIDocumentItem
 AIProductMatch
 
 AuditLog
+ActivityLog
 ```
+
+`ActivityLog` (`activity_logs`) holds one short line per business action in a
+shop (who, when, action code, record type and id, a summary of at most 300
+characters). It is written in the same transaction as the action and deleted
+with its business. It never stores payloads or before/after values; the
+security audit log (`platform_audit_logs`) keeps access and platform events.
 
 Products may have an optional business-entered category. Purchase-price visibility
 is controlled by a business setting and must be enforced in API responses, not

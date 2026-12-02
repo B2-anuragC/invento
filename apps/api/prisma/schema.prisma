@@ -38,6 +38,7 @@ model Business {
   documentCounters      DocumentCounter[]
   saleReturns           SaleReturn[]
   purchaseReturns       PurchaseReturn[]
+  activityLogs          ActivityLog[]
 
   @@map("businesses")
 }
@@ -597,4 +598,30 @@ model BusinessRole {
   members BusinessUser[]
   @@id([businessId, key])
   @@map("business_roles")
+}
+
+/// One short line per business action (a sale created, a product edited),
+/// shown to owners in the shop's Activity tab. Written in the same
+/// transaction as the action. Reads are never logged here.
+model ActivityLog {
+  id         String   @id @default(cuid())
+  businessId String
+  /// The user who acted; names are looked up when the log is read.
+  actorId    String
+  /// True when a platform administrator made the change through support access.
+  viaSupport Boolean  @default(false)
+  /// Action code from ACTIVITY_ACTIONS in @invento/shared, e.g. SALE_CREATED.
+  action     String
+  /// sale, purchase, product, stock, customer, supplier or settings.
+  entityType String
+  entityId   String
+  /// At most 300 characters: what was affected, never a copy of the record.
+  summary    String
+  createdAt  DateTime @default(now())
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt, id])
+  @@index([businessId, entityType, createdAt])
+  @@index([businessId, actorId, createdAt])
+  @@map("activity_logs")
 }

@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { PaymentMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { RecordPaymentDto } from './dto/transaction-finance.dto.js';
+import { billHeading, recordActivity } from '../activity/activity-log.js';
+import { money, paymentMethod } from '../activity/activity-summary.js';
 import { assertNotFutureDated } from './document-numbers.js';
 
 // The calendar day in India, for comparing a payment with its bill.
@@ -56,6 +58,10 @@ export async function recordTransactionPayment(prisma: PrismaService, kind: 'sal
     const payment = await tx.transactionPayment.create({ data: { ...link, businessId, requestId: input.requestId, amount, method: input.method, paidAt, createdByUserId: userId } });
     if (kind === 'sale') await tx.sale.update({ where: { id }, data: { amountPaid: alreadyPaid.plus(amount) } });
     else await tx.purchase.update({ where: { id }, data: { amountPaid: alreadyPaid.plus(amount) } });
+    await recordActivity(tx, async () => {
+      const bill = await billHeading(tx, kind, id);
+      return { businessId, actorId: userId, action: `${kind === 'sale' ? 'SALE' : 'PURCHASE'}_PAYMENT`, entityType: kind, entityId: id, summary: `${bill.number} · ${money(amount)} ${kind === 'sale' ? 'received' : 'paid'} by ${paymentMethod(input.method)} · ${bill.party}` };
+    });
     return payment;
   });
 }

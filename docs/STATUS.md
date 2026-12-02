@@ -289,6 +289,21 @@ formats (guest-shop moves replay them) and reports a taken ID as *This shop ID
 is already taken. Choose a different one.* Weak passwords now say what is
 required on the web. Spec and sign-off: `docs/features/web-user-creation/`.
 
+## Shop activity log
+
+Owners and admins (`audit.view`) have an **Activity** tab in each shop on the
+web panel: one short line per action — sales and purchases (create, edit,
+cancel, return, payment), products, stock (opening stock, adjustments),
+customers, suppliers and shop settings — with who and when, filterable by type
+and person. Lines are written in the same transaction as the action
+(`ActivityLog` table, `GET /activity`), so phone and offline-sync actions are
+logged too; edits name the changed fields but never copy values. The security
+audit log no longer records reads: platform-admin GETs and read-only support
+access are not logged, and migration `20261115000000_activity_log` deletes the
+read rows written before (changes made through support are still audited and
+also marked *platform support* in the activity log). Spec and sign-off:
+`docs/features/activity-log/`.
+
 ## Remaining Boundaries
 
 No known critical defect remains in the reviewed Phase 6-8 workflows.

@@ -3,6 +3,8 @@ import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client'
 import type { InventoryService } from '../inventory/inventory.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { CancelTransactionDto } from './dto/transaction-finance.dto.js';
+import { billHeading, recordActivity } from '../activity/activity-log.js';
+import { money } from '../activity/activity-summary.js';
 import { readBillStockEffect } from './bill-edits.js';
 
 /**
@@ -59,5 +61,9 @@ export async function cancelTransaction(prisma: PrismaService, inventory: Invent
     const cancelled = { status: 'CANCELLED' as const, cancelledAt: new Date(), cancelledByUserId: userId, cancelReason: reason, ...(paid.gt(0) ? { amountPaid: new Prisma.Decimal(0) } : {}) };
     if (kind === 'sale') await tx.sale.update({ where: { id }, data: cancelled });
     else await tx.purchase.update({ where: { id }, data: cancelled });
+    await recordActivity(tx, async () => {
+      const bill = await billHeading(tx, kind, id);
+      return { businessId, actorId: userId, action: `${kind === 'sale' ? 'SALE' : 'PURCHASE'}_CANCELLED`, entityType: kind, entityId: id, summary: `${bill.number} · ${money(bill.total)} · ${bill.party} · reason: ${reason}` };
+    });
   });
 }

@@ -19,6 +19,7 @@ import { PurchasesModule } from './purchases/purchases.module.js';
 import { CustomersModule } from './customers/customers.module.js';
 import { SalesModule } from './sales/sales.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
+import { ActivityModule } from './activity/activity.module.js';
 import { SyncModule } from './sync/sync.module.js';
 
 @Module({
@@ -42,6 +43,7 @@ import { SyncModule } from './sync/sync.module.js';
     AuthModule,
     BusinessesModule,
     ProductsModule,
+    ActivityModule,
     InventoryModule,
     SuppliersModule,
     PurchasesModule,

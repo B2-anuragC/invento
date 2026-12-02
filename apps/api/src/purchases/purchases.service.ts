@@ -10,6 +10,8 @@ import { cancelTransaction } from '../common/cancellation.js';
 import { billReturnsInclude, recordReturn, withReturns } from '../common/returns.js';
 import { allocateDocumentNumber, assertNotFutureDated, assertSameFinancialYear } from '../common/document-numbers.js';
 import { requireBusinessPermission } from '../auth/business-access.js';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { billNumber, billSummary, BILL_FIELDS, changedFields, changedText } from '../activity/activity-summary.js';
 import {
   BadRequestException,
   ConflictException,
@@ -249,10 +251,12 @@ export class PurchasesService {
               createdByUserId: userId,
             },
           });
-        return tx.purchase.findUniqueOrThrow({
+        const saved = await tx.purchase.findUniqueOrThrow({
           where: { id: purchase.id },
           include: purchaseInclude,
         });
+        await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'PURCHASE_CREATED', entityType: 'purchase', entityId: purchase.id, summary: billSummary(saved, supplier.name) }));
+        return saved;
       });
       return (
         await this.applyPriceVisibility(businessId, membership, [withReturns(created)])
@@ -585,14 +589,21 @@ export class PurchasesService {
       assertSameFinancialYear(existing, purchaseDate);
     }
 
-    const updated = await this.prisma.purchase.update({
-      where: { id: purchaseId },
-      data: {
-        invoiceNumber: input.invoiceNumber,
-        purchaseDate,
-        note: input.note,
-      },
-      include: purchaseInclude,
+    const updated = await inTransaction(this.prisma, async (tx) => {
+      const after = await tx.purchase.update({
+        where: { id: purchaseId },
+        data: {
+          invoiceNumber: input.invoiceNumber,
+          purchaseDate,
+          note: input.note,
+        },
+        include: purchaseInclude,
+      });
+      await recordActivity(tx, () => {
+        const changed = changedFields(existing, after, BILL_FIELDS);
+        return changed.length ? { businessId, actorId: userId, action: 'PURCHASE_UPDATED', entityType: 'purchase', entityId: purchaseId, summary: `${billNumber(after)} · ${after.supplier.name} · ${changedText(changed)}` } : null;
+      });
+      return after;
     });
     return (
       await this.applyPriceVisibility(businessId, membership, [withReturns(updated)])

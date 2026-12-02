@@ -6,6 +6,8 @@ import { Prisma, ProductStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { storedHsnCode } from '../common/validators/is-hsn-code.js';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { changedFields, changedText, PRODUCT_FIELDS, productName } from '../activity/activity-summary.js';
 import { type SellingOptionDto, productStatuses } from './dto/product.dto.js';
 
 type ProductInput = {
@@ -37,24 +39,28 @@ export class ProductsService {
     const piecesPerUnit = this.groupSize(input.unit, input.piecesPerUnit);
     const sellingOptions = this.validateOptions(input.sellingOptions ?? [], input.unit, piecesPerUnit);
     try {
-      return await this.prisma.product.create({
-        data: {
-          id: clientId,
-          businessId,
-          ...images,
-          name: input.name.trim(),
-          sku: input.sku.trim().toUpperCase(),
-          barcode: input.barcode?.trim() || null,
-          category: input.category?.trim() || null,
-          unit: input.unit,
-          piecesPerUnit,
-          sellingOptions,
-          gstRate: input.gstRate ?? '0',
-          hsnCode: storedHsnCode(input.hsnCode) ?? null,
-          purchasePrice: input.purchasePrice,
-          sellingPrice: input.sellingPrice,
-          minimumStock: input.minimumStock,
-        },
+      return await inTransaction(this.prisma, async (tx) => {
+        const created = await tx.product.create({
+          data: {
+            id: clientId,
+            businessId,
+            ...images,
+            name: input.name.trim(),
+            sku: input.sku.trim().toUpperCase(),
+            barcode: input.barcode?.trim() || null,
+            category: input.category?.trim() || null,
+            unit: input.unit,
+            piecesPerUnit,
+            sellingOptions,
+            gstRate: input.gstRate ?? '0',
+            hsnCode: storedHsnCode(input.hsnCode) ?? null,
+            purchasePrice: input.purchasePrice,
+            sellingPrice: input.sellingPrice,
+            minimumStock: input.minimumStock,
+          },
+        });
+        await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'PRODUCT_CREATED', entityType: 'product', entityId: created.id, summary: productName(created) }));
+        return created;
       });
     } catch (error) {
       this.throwIfUniqueViolation(error);
@@ -115,24 +121,33 @@ export class ProductsService {
     }
     const sellingOptions = input.sellingOptions === undefined ? undefined : this.validateOptions(input.sellingOptions, unit, piecesPerUnit);
     try {
-      const updated = await this.prisma.product.update({
-        where: { id: productId },
-        data: {
-          ...input,
-          ...images,
-          revision: { increment: 1 },
-          sellingOptions,
-          piecesPerUnit,
-          name: input.name?.trim(),
-          sku: input.sku?.trim().toUpperCase(),
-          barcode: input.barcode === undefined ? undefined : input.barcode.trim() || null,
-          category: input.category === undefined ? undefined : input.category.trim() || null,
-          hsnCode: storedHsnCode(input.hsnCode),
-          purchasePrice: input.purchasePrice,
-          sellingPrice: input.sellingPrice,
-          minimumStock: input.minimumStock,
-          status: input.status ? this.toStatus(input.status) : undefined,
-        },
+      const updated = await inTransaction(this.prisma, async (tx) => {
+        const after = await tx.product.update({
+          where: { id: productId },
+          data: {
+            ...input,
+            ...images,
+            revision: { increment: 1 },
+            sellingOptions,
+            piecesPerUnit,
+            name: input.name?.trim(),
+            sku: input.sku?.trim().toUpperCase(),
+            barcode: input.barcode === undefined ? undefined : input.barcode.trim() || null,
+            category: input.category === undefined ? undefined : input.category.trim() || null,
+            hsnCode: storedHsnCode(input.hsnCode),
+            purchasePrice: input.purchasePrice,
+            sellingPrice: input.sellingPrice,
+            minimumStock: input.minimumStock,
+            status: input.status ? this.toStatus(input.status) : undefined,
+          },
+        });
+        await recordActivity(tx, () => {
+          const changed = changedFields(product, after, PRODUCT_FIELDS);
+          const deactivated = product.status === ProductStatus.ACTIVE && after.status === ProductStatus.INACTIVE;
+          // An edit that changes nothing is not an action worth a line.
+          return changed.length ? { businessId, actorId: userId, action: deactivated ? 'PRODUCT_DEACTIVATED' : 'PRODUCT_UPDATED', entityType: 'product', entityId: productId, summary: deactivated ? productName(after) : `${productName(after)} · ${changedText(changed)}` } : null;
+        });
+        return after;
       });
       return (await this.applyPurchasePriceVisibility(businessId, membership, [updated]))[0];
     } catch (error) {
@@ -143,8 +158,12 @@ export class ProductsService {
 
   async deactivate(userId: string, businessId: string, productId: string) {
     const membership = await requireBusinessPermission(this.prisma, userId, businessId, 'products.delete');
-    await this.requireProduct(businessId, productId);
-    const updated = await this.prisma.product.update({ where: { id: productId }, data: { revision: { increment: 1 }, status: ProductStatus.INACTIVE } });
+    const product = await this.requireProduct(businessId, productId);
+    const updated = await inTransaction(this.prisma, async (tx) => {
+      const after = await tx.product.update({ where: { id: productId }, data: { revision: { increment: 1 }, status: ProductStatus.INACTIVE } });
+      await recordActivity(tx, () => (product.status !== ProductStatus.INACTIVE ? { businessId, actorId: userId, action: 'PRODUCT_DEACTIVATED', entityType: 'product', entityId: productId, summary: productName(after) } : null));
+      return after;
+    });
     return (await this.applyPurchasePriceVisibility(businessId, membership, [updated]))[0];
   }
 

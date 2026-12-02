@@ -7,6 +7,8 @@ import type { EditSaleItemsDto } from './dto/sale.dto.js';
 import { cancelTransaction } from '../common/cancellation.js';
 import { billReturnsInclude, recordReturn, withReturns } from '../common/returns.js';
 import { applyBillEdit } from '../common/bill-edits.js';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { billNumber, billSummary, BILL_FIELDS, changedFields, changedText } from '../activity/activity-summary.js';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, PaymentMethod, Prisma, ProductStatus, CustomerStatus } from '@prisma/client';
@@ -130,7 +132,9 @@ export class SalesService {
       await tx.sale.update({ where: { id: sale.id }, data: await allocateDocumentNumber(tx, businessId, 'SALE', saleDate) });
 
       if (amountPaid?.gt(0)) await tx.transactionPayment.create({ data: { businessId, saleId: sale.id, requestId: `initial_${sale.id}`, amount: amountPaid, method: input.paymentMethod ?? PaymentMethod.CASH, createdByUserId: userId } });
-      return withReturns(await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude }));
+      const saved = await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
+      await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'SALE_CREATED', entityType: 'sale', entityId: sale.id, summary: billSummary(saved, customer.name) }));
+      return withReturns(saved);
     });
     } catch (error) {
       if (input.requestId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -323,10 +327,17 @@ export class SalesService {
       assertSameFinancialYear(existing, saleDate);
     }
 
-    return withReturns(await this.prisma.sale.update({
-      where: { id: saleId },
-      data: { invoiceNumber: input.invoiceNumber, saleDate, note: input.note },
-      include: saleInclude,
+    return withReturns(await inTransaction(this.prisma, async (tx) => {
+      const updated = await tx.sale.update({
+        where: { id: saleId },
+        data: { invoiceNumber: input.invoiceNumber, saleDate, note: input.note },
+        include: saleInclude,
+      });
+      await recordActivity(tx, () => {
+        const changed = changedFields(existing, updated, BILL_FIELDS);
+        return changed.length ? { businessId, actorId: userId, action: 'SALE_UPDATED', entityType: 'sale', entityId: saleId, summary: `${billNumber(updated)} · ${updated.customer.name} · ${changedText(changed)}` } : null;
+      });
+      return updated;
     }));
   }
 

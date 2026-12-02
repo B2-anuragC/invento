@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client';
 import { billEditBlockReason, billEditSettlement } from '@invento/shared';
 import type { InventoryService } from '../inventory/inventory.service.js';
+import { billHeading, recordActivity } from '../activity/activity-log.js';
+import { money } from '../activity/activity-summary.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 export type BillKind = 'sale' | 'purchase';
@@ -124,6 +126,10 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
       const last = await tx.transactionPayment.findFirst({ where: { ...link, kind: 'PAYMENT' }, orderBy: { paidAt: 'desc' }, select: { method: true } });
       await tx.transactionPayment.create({ data: { ...link, businessId, requestId: `edit_${id}_${revision}`, amount: refund, method: input.refundMethod ?? last?.method ?? PaymentMethod.CASH, kind: 'REFUND', createdByUserId: userId } });
     }
+    await recordActivity(tx, async () => {
+      const before = await billHeading(tx, kind, id);
+      return { businessId, actorId: userId, action: `${kind === 'sale' ? 'SALE' : 'PURCHASE'}_ITEMS_EDITED`, entityType: kind, entityId: id, summary: `${before.number} · ${money(before.total)} → ${money(plan.total)} · ${before.party} · reason: ${reason}` };
+    });
     await plan.write(tx, { revision, editedAt: new Date(), editedByUserId: userId, editReason: reason, editRequestId: input.requestId, ...(refund.gt(0) ? { amountPaid: new Prisma.Decimal(settlement.amountPaid!) } : {}) });
   });
 }

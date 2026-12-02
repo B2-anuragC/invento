@@ -18,8 +18,13 @@ import { FilesController } from '../files/files.controller.js';
 import { SyncController } from '../sync/sync.controller.js';
 import { BusinessesController } from '../businesses/businesses.controller.js';
 import { AccessManagementController } from './access.controller.js';
+import { ActivityController } from '../activity/activity.controller.js';
 
 describe('Permission policy completeness and default denial', () => {
+  it('lets only audit.view read the activity log (ACT-30)', () => {
+    expect(operationPermission('ActivityController', 'list')).toBe('audit.view');
+  });
+
   it('maps every current business HTTP handler to a recognized permission', () => {
     for (const controller of [
       ProductsController,
@@ -33,6 +38,7 @@ describe('Permission policy completeness and default denial', () => {
       SyncController,
       BusinessesController,
       AccessManagementController,
+      ActivityController,
     ]) {
       for (const key of Object.getOwnPropertyNames(controller.prototype)) {
         const handler =

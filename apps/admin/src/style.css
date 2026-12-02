@@ -426,6 +426,14 @@ form.panel {
 .table-tools > select {
   width: auto;
 }
+.activity-filters label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.activity-table td.nowrap {
+  white-space: nowrap;
+}
 .table-tools .quiet {
   margin-left: auto;
 }

@@ -2,6 +2,8 @@ import { requireBusinessPermission } from '../auth/business-access.js';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { stockSummary } from '../activity/activity-summary.js';
 import { adjustmentTypes } from './dto/inventory.dto.js';
 import { isInflowTransaction } from './inventory.movement-types.js';
 
@@ -39,13 +41,18 @@ export class InventoryService {
 
   async adjust(userId: string, businessId: string, input: { productId: string; type: (typeof adjustmentTypes)[number]; quantity: string; unit?: 'PIECE'; note?: string; expectedQuantity?: string }) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'inventory.adjust');
-    await this.requireProduct(businessId, input.productId);
+    const product = await this.requireProduct(businessId, input.productId);
 
     const type = InventoryTransactionType[input.type];
     const delta = new Prisma.Decimal(input.quantity);
     if (delta.lessThanOrEqualTo(0)) throw new BadRequestException('Adjustment quantity must be greater than zero.');
 
-    return this.applyMovement({ businessId, productId: input.productId, type, quantity: delta, unit: input.unit, note: input.note, userId, expectedQuantity: input.expectedQuantity });
+    return inTransaction(this.prisma, async (tx) => {
+      const movement = await this.applyMovement({ businessId, productId: input.productId, type, quantity: delta, unit: input.unit, note: input.note, userId, expectedQuantity: input.expectedQuantity }, tx);
+      // In the product's own unit (boxes, not pieces), as the stock screen shows it.
+      await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'STOCK_ADJUSTED', entityType: 'stock', entityId: input.productId, summary: stockSummary(product, type, movement.quantity, movement.balanceAfter.minus(movement.quantity), movement.balanceAfter) }));
+      return movement;
+    });
   }
 
   async list(userId: string, businessId: string) {
@@ -122,7 +129,10 @@ export class InventoryService {
           createdByUserId: input.userId,
         },
       });
-      return this.display(inventory, product.piecesPerUnit);
+      const shown = this.display(inventory, product.piecesPerUnit);
+      // Here rather than in openingStock(), so stock synced from a phone is logged too.
+      await recordActivity(client, () => ({ businessId: input.businessId, actorId: input.userId, action: 'STOCK_OPENING', entityType: 'stock', entityId: input.productId, summary: stockSummary(product, InventoryTransactionType.OPENING_STOCK, shown.quantity, null, shown.quantity) }));
+      return shown;
     };
 
     try {

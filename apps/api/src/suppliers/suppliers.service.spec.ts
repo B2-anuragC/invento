@@ -1,3 +1,5 @@
+// Activity lines have their own tests (src/activity); here they are not the subject.
+vi.mock('../activity/activity-log.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../activity/activity-log.js')>()), recordActivity: vi.fn() }));
 import { DEFAULT_ROLE_PERMISSIONS } from '@invento/shared';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { SuppliersService } from './suppliers.service.js';

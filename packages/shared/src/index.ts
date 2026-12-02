@@ -13,3 +13,4 @@ export * from './bill-edits.js';
 export * from './access-changes.js';
 export * from './auth-validation.js';
 export * from './shop-id.js';
+export * from './activity.js';

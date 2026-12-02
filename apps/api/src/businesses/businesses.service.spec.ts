@@ -1,3 +1,5 @@
+// Activity lines have their own tests (src/activity); here they are not the subject.
+vi.mock('../activity/activity-log.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../activity/activity-log.js')>()), recordActivity: vi.fn() }));
 import { DEFAULT_ROLE_PERMISSIONS, SHOP_ID_RULE_MESSAGE, SHOP_ID_TAKEN_MESSAGE, WALK_IN_CUSTOMER_NAME } from '@invento/shared';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -68,7 +70,7 @@ describe('BusinessesService authorization', () => {
       const prisma = {
         user: { findUnique: vi.fn().mockResolvedValue({ isActive: true, isPlatformAdmin: false }) },
         businessUser: { findUnique: vi.fn().mockResolvedValue({ business: { isActive: true }, isActive: true, role: 'OWNER', roleDefinition: { permissions: [...DEFAULT_ROLE_PERMISSIONS.OWNER] } }) },
-        business: { update: vi.fn(async ({ data }: { data: object }) => data) },
+        business: { findUnique: vi.fn().mockResolvedValue(null), update: vi.fn(async ({ data }: { data: object }) => data) },
       };
       return { prisma, service: new BusinessesService(prisma as never) };
     };

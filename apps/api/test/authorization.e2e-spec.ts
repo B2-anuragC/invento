@@ -325,10 +325,18 @@ describe.runIf(process.env.RUN_AUTHORIZATION_DATABASE_TESTS === '1')(
         .send({ role: 'VIEWER' })
         .expect(200);
     });
-    it('authorizes direct platform business management and fails closed if the audit cannot persist', async () => {
+    it('authorizes direct platform business management, audits only its changes, and fails closed if that audit cannot persist (ACT-36, ACT-37)', async () => {
+      const supportRows = () =>
+        db.platformAuditLog.count({
+          where: { businessId: shop, actorId: operator.id, action: 'BUSINESS_SUPPORT_ACCESS' },
+        });
       await call('get', '/products', operator).expect(403);
+      const before = await supportRows();
       await call('get', '/products', operator)
         .set('X-Platform-Access', 'business-management')
+        .expect(200);
+      await call('get', '/products', operator)
+        .set('X-Platform-Access-Reason', 'Customer support case 123')
         .expect(200);
       await call('get', '/products', viewer)
         .set('X-Platform-Access', 'business-management')
@@ -336,6 +344,13 @@ describe.runIf(process.env.RUN_AUTHORIZATION_DATABASE_TESTS === '1')(
       await call('get', '/products', operator)
         .set('X-Platform-Access', 'unknown-mode')
         .expect(400);
+      // Reads are no longer audited (docs/features/activity-log D1).
+      expect(await supportRows()).toBe(before);
+
+      await call('patch', `/products/${product}`, operator)
+        .set('X-Platform-Access', 'business-management')
+        .send({ category: 'Support edit' })
+        .expect(200);
       expect(
         await db.platformAuditLog.count({
           where: {
@@ -345,29 +360,26 @@ describe.runIf(process.env.RUN_AUTHORIZATION_DATABASE_TESTS === '1')(
             reason: 'Platform business management',
           },
         }),
-      ).toBeGreaterThan(0);
-      await call('get', '/products', operator)
-        .set('X-Platform-Access-Reason', 'Customer support case 123')
-        .expect(200);
+      ).toBe(before + 1);
       expect(
-        await db.platformAuditLog.count({
-          where: {
-            businessId: shop,
-            actorId: operator.id,
-            action: 'BUSINESS_SUPPORT_ACCESS',
-          },
+        await db.activityLog.findFirst({
+          where: { businessId: shop, actorId: operator.id, action: 'PRODUCT_UPDATED' },
+          select: { viaSupport: true, summary: true },
         }),
-      ).toBeGreaterThan(0);
+      ).toEqual({ viaSupport: true, summary: 'Private cost (AUTHZ) · changed: category' });
+
       const spy = vi
         .spyOn(db.platformAuditLog, 'create')
         .mockRejectedValueOnce(new Error('Audit unavailable'));
       try {
-        await call('get', '/products', operator)
+        await call('patch', `/products/${product}`, operator)
           .set('X-Platform-Access', 'business-management')
+          .send({ category: 'Not saved' })
           .expect(500);
       } finally {
         spy.mockRestore();
       }
+      expect((await db.product.findUnique({ where: { id: product } }))?.category).toBe('Support edit');
       expect(
         await db.businessUser.findUnique({
           where: {

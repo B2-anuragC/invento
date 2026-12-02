@@ -4,6 +4,8 @@ import { NOTHING_RETURNED, returnLineAmounts, returnQuantityError, returnSettlem
 import type { InventoryService } from '../inventory/inventory.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { allocateDocumentNumber, assertNotFutureDated } from './document-numbers.js';
+import { billHeading, recordActivity } from '../activity/activity-log.js';
+import { money } from '../activity/activity-summary.js';
 import type { CreateReturnDto } from './dto/transaction-finance.dto.js';
 
 export type ReturnKind = 'sale' | 'purchase';
@@ -193,6 +195,10 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
       const totals = { returnedTotal: bill.returnedTotal.plus(plan.total), ...(bill.amountPaid !== null && refund.gt(0) ? { amountPaid: bill.amountPaid.minus(refund) } : {}) };
       if (kind === 'sale') await tx.sale.update({ where: { id: billId }, data: totals });
       else await tx.purchase.update({ where: { id: billId }, data: totals });
+      await recordActivity(tx, async () => {
+        const heading = await billHeading(tx, kind, billId);
+        return { businessId, actorId: userId, action: `${kind === 'sale' ? 'SALE' : 'PURCHASE'}_RETURNED`, entityType: kind, entityId: billId, summary: `${number.documentNumber} against ${heading.number} · ${money(plan.total)} · ${heading.party}` };
+      });
     });
   } catch (error) {
     // Two copies of one request raced: the loser finds the winner's return.

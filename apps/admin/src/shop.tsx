@@ -17,6 +17,7 @@ import React, { useId, useState } from "react";
 import { PAGE_SIZES, pageOf, pageSummary, searchRows } from "./table-view";
 import { api, type PanelAccess } from "./api";
 import { changedFields, istDateInput } from "./transaction-edit";
+import { ShopActivity } from "./activity-log";
 import {
   label,
   Notice,
@@ -85,6 +86,7 @@ const sections = [
   "sales",
   "purchases",
   "inventory",
+  "activity",
   "team",
   "settings",
 ];
@@ -468,6 +470,7 @@ function Shop({
     sales: "sales.view",
     purchases: "purchases.view",
     inventory: "inventory.view",
+    activity: "audit.view",
     team: "members.view",
     settings: "business.update",
   };
@@ -544,7 +547,9 @@ function Shop({
               </button>
             ))}
           </div>
-          {active === "team" ? (
+          {active === "activity" ? (
+            <ShopActivity id={id} />
+          ) : active === "team" ? (
             <AccessManagement
               id={id}
               access={access.data}
