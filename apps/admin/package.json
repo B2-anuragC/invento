@@ -10,14 +10,15 @@
     "test": "node --experimental-strip-types --test test/*.test.mjs"
   },
   "dependencies": {
+    "@invento/shared": "file:../../packages/shared",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "@invento/shared": "file:../../packages/shared"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "vite": "^8.3.2",
-    "typescript": "^6.0.2",
     "@types/react": "~19.1.0",
-    "@types/react-dom": "~19.1.0"
+    "@types/react-dom": "~19.1.0",
+    "typescript": "^6.0.2",
+    "vite": "^8.3.2"
   }
 }

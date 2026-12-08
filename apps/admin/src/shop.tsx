@@ -18,6 +18,7 @@ import { PAGE_SIZES, pageOf, pageSummary, searchRows } from "./table-view";
 import { api, type PanelAccess } from "./api";
 import { changedFields, istDateInput } from "./transaction-edit";
 import { ShopActivity } from "./activity-log";
+import { ImportPanel } from "./import-panel";
 import {
   label,
   Notice,
@@ -689,6 +690,9 @@ function ShopSection({
                   : "supplier"}
             </button>
           </div>
+          {section === "products" && can("products.create") && (
+            <ImportPanel shopId={id} type="products" done={(message) => { setRevision((v) => v + 1); setMessage(message); }} />
+          )}
           {editing && (
             <Editor
               key={String(editing.id || "new")}
@@ -771,6 +775,9 @@ function ShopSection({
         <>
           {can(`${section}.create`) && (
             <TransactionForm id={id} section={section} saved={refresh} />
+          )}
+          {can(`${section}.create`) && (
+            <ImportPanel shopId={id} type={section as "sales" | "purchases"} done={(message) => { setRevision((v) => v + 1); setMessage(message); }} />
           )}
           {viewing && (
             <BillView

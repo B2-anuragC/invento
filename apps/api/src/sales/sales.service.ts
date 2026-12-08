@@ -24,6 +24,8 @@ type SaleItemInput = {
 };
 
 type CreateSaleInput = {
+  /** Set by bulk import: record the bill as paid in full whatever its total turns out to be. */
+  payInFull?: boolean;
   expectedTotal?: string;
   discountAmount?: string;
   discountPercent?: string;
@@ -87,7 +89,7 @@ export class SalesService {
     if (Number.isNaN(saleDate.getTime())) throw new BadRequestException('Invalid sale date.');
     assertNotFutureDated(saleDate, 'Sale');
 
-    const amountPaid = paidAmount(input.amountPaid, total);
+    const amountPaid = input.payInFull ? total : paidAmount(input.amountPaid, total);
     // Credit needs a customer to collect from.
     if (customer.isWalkIn && !amountPaid?.equals(total)) throw new BadRequestException(WALK_IN_PAYMENT_MESSAGE);
     const dueDate = dueDateFor(input.dueDate, saleDate);

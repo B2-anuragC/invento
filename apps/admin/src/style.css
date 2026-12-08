@@ -1453,3 +1453,12 @@ a.button-link:hover {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.import-panel > p:first-child {
+  margin-top: 0;
+}
+.import-columns {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+}

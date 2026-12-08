@@ -38,6 +38,8 @@ type PurchaseItemInput = {
 };
 
 type CreatePurchaseInput = {
+  /** Set by bulk import: record the bill as paid in full whatever its total turns out to be. */
+  payInFull?: boolean;
   expectedTotal?: string;
   attachment?: {
     name: string;
@@ -183,7 +185,7 @@ export class PurchasesService {
       throw new BadRequestException('Invalid purchase date.');
     assertNotFutureDated(purchaseDate, 'Purchase');
 
-    const amountPaid = paidAmount(input.amountPaid, total);
+    const amountPaid = input.payInFull ? total : paidAmount(input.amountPaid, total);
     const dueDate = dueDateFor(input.dueDate, purchaseDate);
     try {
       const created = await this.prisma.$transaction(async (tx) => {

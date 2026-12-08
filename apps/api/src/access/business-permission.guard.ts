@@ -58,6 +58,16 @@ export function operationPermission(
       : handler === 'download'
         ? 'files.view'
         : null;
+  if (controller === 'ImportsController')
+    return (
+      (
+        {
+          importProducts: 'products.create',
+          importSales: 'sales.create',
+          importPurchases: 'purchases.create',
+        } as Record<string, Permission>
+      )[handler] ?? null
+    );
   if (controller === 'ActivityController' && handler === 'list') return 'audit.view';
   if (controller === 'SyncController' && ['snapshot', 'push'].includes(handler))
     return 'business.view';
