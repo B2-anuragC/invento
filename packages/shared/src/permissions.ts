@@ -117,7 +117,7 @@ export function clientRoutePermissions(path: string): Permission[] {
     return [path.endsWith("/new") ? "products.create" : "products.view"];
   if (path.startsWith("/sale/"))
     return [
-      path.endsWith("/create") || path.endsWith("/quick")
+      path.endsWith("/create") || path.endsWith("/quick") || path.endsWith("/scan")
         ? "sales.create"
         : "sales.view",
     ];

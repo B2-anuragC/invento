@@ -32,7 +32,7 @@ Build the backend core before major mobile UI development.
 
 ## Not Current Priority
 
-- AI bill scanner
+- AI bill scanner beyond v1 (v1 reads handwritten **sale** bills: see `docs/features/bill-scan/`)
 - Voice input
 - Advanced business intelligence
 - Custom handwriting models

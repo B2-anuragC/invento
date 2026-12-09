@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import type { SaleBillScan, SaleScanLine } from '@invento/shared';
+import { assignProduct, blockingLines, boxLayout, initialReviewLines, productChoices, reviewLineError, reviewStatus, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
+
+const products = [
+  { id: 'rice', name: 'Rice', sku: 'RICE-1', unit: 'KG', sellingPrice: '50', status: 'ACTIVE', sellingOptions: [{ id: 'rice-bag', unit: 'BOX', sellingPrice: '1200' }] },
+  { id: 'eggs', name: 'Eggs', sku: 'EGG-1', unit: 'PIECE', sellingPrice: '7', status: 'ACTIVE' },
+  { id: 'old', name: 'Old soap', sku: 'SOAP', unit: 'PIECE', sellingPrice: '30', status: 'INACTIVE' },
+];
+const scanned = (extra: Partial<SaleScanLine>): SaleScanLine => ({ id: 'l1', text: '', name: 'rice', quantity: '2', unit: null, rate: '48', amount: '96', box: null, readConfidence: 0.99, confidence: 0.99, match: { productId: 'rice', source: 'exact' }, candidates: [], ...extra });
+const scan = (lines: SaleScanLine[]): SaleBillScan => ({ image: { url: '/files/x/original', width: 100, height: 100 }, lines, written: { date: null, customerName: null, total: null }, warnings: [] });
+
+describe('initialReviewLines', () => {
+  it('uses the written quantity and rate for a matched line', () => {
+    const [line] = initialReviewLines(scan([scanned({})]), products);
+    expect(line).toMatchObject({ productId: 'rice', quantity: '2', price: '48.00', included: true, confirmed: false });
+  });
+
+  it('works out the rate from the amount, else uses the product price', () => {
+    expect(initialReviewLines(scan([scanned({ rate: null, amount: '150', quantity: '3' })]), products)[0].price).toBe('50.00');
+    expect(initialReviewLines(scan([scanned({ rate: null, amount: null })]), products)[0].price).toBe('50.00');
+  });
+
+  it('converts a written unit into the product unit', () => {
+    const [line] = initialReviewLines(scan([scanned({ quantity: '500', unit: 'GRAM', rate: '0.06' })]), products);
+    expect(line).toMatchObject({ quantity: '0.5', price: '60.00', converted: '500 g → 0.5 kg' });
+  });
+
+  it('leaves the product empty for no match or an inactive product', () => {
+    const lines = initialReviewLines(scan([scanned({ match: null }), scanned({ id: 'l2', match: { productId: 'old', source: 'fuzzy' } })]), products);
+    expect(lines.map((line) => line.productId)).toEqual([null, null]);
+    expect(lines[0].price).toBe('48.00');
+  });
+});
+
+describe('review status', () => {
+  const line = (extra: Partial<ReviewLine> = {}, confidence = 0.99): ReviewLine => ({ ...initialReviewLines(scan([scanned({ confidence })]), products)[0], ...extra });
+
+  it('follows the confidence band until the person confirms', () => {
+    expect(reviewStatus(line(), products[0])).toBe('ready');
+    expect(reviewStatus(line({}, 0.8), products[0])).toBe('check');
+    expect(reviewStatus(line({}, 0.5), products[0])).toBe('pick');
+    expect(reviewStatus(line({ confirmed: true }, 0.5), products[0])).toBe('ready');
+    expect(reviewStatus(line({ included: false }), products[0])).toBe('removed');
+  });
+
+  it('flags bad values and missing products', () => {
+    expect(reviewLineError(line({ productId: null }), undefined)).toBe('Choose the product for this line.');
+    expect(reviewLineError(line({ quantity: '0' }), products[0])).toBe('Enter a quantity greater than zero.');
+    expect(reviewLineError(line({ price: '' }), products[0])).toBe('Enter a price greater than zero.');
+    const egg = assignProduct(line(), products[1]);
+    expect(reviewLineError({ ...egg, quantity: '1.5' }, products[1])).toBe('Enter a whole number of pieces.');
+    expect(reviewStatus(line({ quantity: 'x' }), products[0])).toBe('fix');
+    expect(blockingLines([line(), line({ id: 'b', productId: null }), line({ id: 'c', included: false, productId: null })], products).map((entry) => entry.id)).toEqual(['b']);
+  });
+});
+
+describe('toQuickLines', () => {
+  it('drops removed lines and merges the same product at the same price', () => {
+    const base = initialReviewLines(scan([scanned({})]), products)[0];
+    const lines: ReviewLine[] = [
+      base,
+      { ...base, id: 'b', quantity: '1.5' },
+      { ...base, id: 'c', price: '55' },
+      { ...base, id: 'd', included: false },
+      { ...base, id: 'e', productId: 'rice', optionId: 'rice-bag', quantity: '1', price: '1200' },
+    ];
+    expect(toQuickLines(lines)).toEqual([
+      { productId: 'rice', quantity: '3.5', price: '48.00' },
+      { productId: 'rice', quantity: '2', price: '55.00' },
+      { productId: 'rice', optionId: 'rice-bag', quantity: '1', price: '1200.00' },
+    ]);
+  });
+});
+
+describe('boxLayout', () => {
+  it('places a box on a letterboxed image', () => {
+    // A 200×100 image in a 100×100 view is shown 100×50, 25 from the top.
+    expect(boxLayout({ x: 0.5, y: 0.5, width: 0.5, height: 0.2 }, { width: 200, height: 100 }, { width: 100, height: 100 })).toEqual({ left: 50, top: 50, width: 50, height: 10 });
+  });
+});
+
+describe('suggestSku and productChoices', () => {
+  it('makes a unique SKU from the name', () => {
+    expect(suggestSku('Surf Excel 1kg', [])).toBe('SURF-EXCE-1KG');
+    expect(suggestSku('Maggi', ['maggi'])).toBe('MAGGI-1');
+    expect(suggestSku('चीनी', ['ITEM'])).toBe('ITEM-1');
+  });
+  it('offers candidates first, then searches active products', () => {
+    const line = { ...initialReviewLines(scan([scanned({ match: null, candidates: [{ productId: 'eggs', score: 0.6 }, { productId: 'old', score: 0.5 }] })]), products)[0] };
+    expect(productChoices(line, products, '').map((product) => product.id)).toEqual(['eggs']);
+    expect(productChoices(line, products, 'ric').map((product) => product.id)).toEqual(['rice']);
+    expect(productChoices({ ...line, scanned: { ...line.scanned, candidates: [] } }, products, '').map((product) => product.id)).toEqual(['eggs', 'rice']);
+  });
+});

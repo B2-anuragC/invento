@@ -44,6 +44,19 @@ Initial approach:
 
 Do not train a custom handwriting model initially.
 
+### Implemented: handwritten sale bills (v1)
+
+See [features/bill-scan/task.md](features/bill-scan/task.md).
+
+- `POST /sale-scans` reads an uploaded sale photo with Claude (`claude-opus-5-5`,
+  structured output) and returns proposed lines with a pixel box per line,
+  matched to products (exact → normalised name → fuzzy → Claude's catalogue
+  pick). It writes nothing.
+- The app shows the photo with a box over each line (green / amber / red by
+  confidence), lets the person fix lines, pick or create products, then opens
+  the quick sale pre-filled, with the photo attached. The person saves the sale.
+- Purchase bills, voice and stored aliases are not part of v1.
+
 ## Structured Output
 
 AI should return structured information such as:

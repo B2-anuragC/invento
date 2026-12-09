@@ -56,6 +56,7 @@ makes several DB queries, so distance between the two adds up quickly.
    | invento-api | `S3_ENDPOINT` | Storage S3 endpoint |
    | invento-api | `S3_REGION` | e.g. `ap-southeast-1` |
    | invento-api | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Storage S3 key pair |
+   | invento-api | `ANTHROPIC_API_KEY` | Optional. A Claude API key from platform.claude.com, for handwritten bill scanning. Empty: scanning is off. |
    | invento-admin | `VITE_API_URL` | `https://invento-api.onrender.com/api` (or your custom domain) |
 
    The JWT secrets are generated automatically. Keep them stable: changing them signs everyone out.
@@ -126,6 +127,9 @@ Then build with EAS (or the local APK flow in [LOCAL_ANDROID_APK.md](LOCAL_ANDRO
 
 ## Known limits
 
+- **Bill scanning sends the bill photo to Anthropic** (Claude) to be read. Each
+  scan costs roughly ₹2–4 and is limited to 20 per person per minute, in memory
+  per API instance.
 - **Single API instance** while uploads depend on the local disk. Scaling
   out needs the uploads to move fully to Storage, with manifests in the database.
 - **CORS is open** (`app.enableCors()` in [main.ts](../apps/api/src/main.ts)).

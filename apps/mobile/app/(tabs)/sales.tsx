@@ -10,6 +10,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 
 import { ActionButton, AppScreen } from '@/components/invento-ui';
 import { appSession, fetchSales, type SaleRecord } from '@/services/api';
+import { isDeviceOnly } from '@/services/runtime-mode';
 import { formatDateTime, formatMoney } from '@/services/format';
 import { transactionSearchText, transactionTitle } from '@/services/transaction-labels';
 
@@ -73,7 +74,11 @@ export default function SalesScreen() {
     <AppScreen>
       <ScrollView contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets stickyHeaderIndices={[1]}>
         <View>
-          <ListHeader title="Sales" actions={<HeaderIconButton permission="sales.create" variant="primary" icon="add" text="New sale" label="New sale" onPress={() => router.push('/sale/quick')} />} />
+          <ListHeader title="Sales" actions={<>
+            {/* Scanning reads the photo on the server, so a device-only shop can't use it. */}
+            {!isDeviceOnly(appSession.current) ? <HeaderIconButton permission="sales.create" icon="camera-outline" text="Scan bill" label="Scan a handwritten bill" onPress={() => router.push('/sale/scan')} /> : null}
+            <HeaderIconButton permission="sales.create" variant="primary" icon="add" text="New sale" label="New sale" onPress={() => router.push('/sale/quick')} />
+          </>} />
           <StatStrip
             items={[
               { label: sales.some((record) => record.syncState) ? 'Total · incl. pending' : 'Total value', value: loading || error ? '—' : formatMoney(totalSales) },

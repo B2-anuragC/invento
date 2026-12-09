@@ -10,6 +10,8 @@ import {
 import { Ionicons } from '@/components/ui/icon';
 import { discountError, sellingUnitConversion, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
 import { BarcodeScanner } from "@/components/barcode-scanner";
+import { SaleReferencePhoto } from "@/components/sale-reference-photo";
+import { receiveScannedBill, type ScannedBill } from "@/services/scan-handoff";
 import { productForCode } from "@/services/camera-access";
 import { useRouter } from "expo-router";
 import { useNavigation, usePreventRemove } from "expo-router/react-navigation";
@@ -120,6 +122,9 @@ export default function QuickBillScreen() {
   const [method, setMethod] =
     useState<CreateSaleInput["paymentMethod"]>("CASH");
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  // The bill photo, set when this sale came from a scanned handwritten bill.
+  const [referenceImage, setReferenceImage] = useState<string | undefined>();
+  const [pendingScan, setPendingScan] = useState<ScannedBill | null>(null);
   const [outcome, setOutcome] = useState<"rejected" | "unknown" | null>(null);
   const [leaveAction, setLeaveAction] = useState<
     Parameters<typeof navigation.dispatch>[0] | null
@@ -128,7 +133,7 @@ export default function QuickBillScreen() {
   const pendingInput = useRef<CreateSaleInput | null>(null);
   const submitting = useRef(false);
   const locked = saving || outcome === "unknown";
-  const dirty = !receipt && (lines.length > 0 || Boolean(customerId));
+  const dirty = !receipt && (lines.length > 0 || Boolean(customerId) || Boolean(referenceImage));
   usePreventRemove(dirty || saving, ({ data }) => {
     if (!submitting.current) setLeaveAction(data.action);
   });
@@ -175,6 +180,7 @@ export default function QuickBillScreen() {
             setPaid(draft.paidInput);
             setDueDate(draft.dueDate);
             setMethod(draft.paymentMethod as CreateSaleInput["paymentMethod"]);
+            setReferenceImage(draft.referenceImage);
             requestId.current = draft.requestId;
           }
         }
@@ -204,6 +210,33 @@ export default function QuickBillScreen() {
     // Draft restoration only runs when this screen loads or explicitly retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retry]);
+
+  // A bill scanned on the scan screen arrives once this form has loaded. It
+  // replaces an unfinished draft only after asking.
+  const applyScan = (bill: ScannedBill) => {
+    const known = new Set(products.map((product) => product.id));
+    const scanned = bill.lines.filter((line) => known.has(line.productId));
+    setLines(scanned);
+    setReferenceImage(bill.referenceImage);
+    const name = bill.customerName?.trim().toLowerCase();
+    const named = name ? customers.find((entry) => !entry.isWalkIn && entry.status === "ACTIVE" && entry.name.trim().toLowerCase() === name) : undefined;
+    setCustomerId(named?.id ?? "");
+    setRemovedLine(null);
+    setReviewing(false);
+    setOutcome(null);
+    setError(scanned.length < bill.lines.length ? "Some scanned products are no longer available and were left out." : "");
+    pendingInput.current = null;
+    requestId.current = requestKey();
+  };
+  useEffect(() => {
+    if (loading || loadError || !draftReady) return;
+    const bill = receiveScannedBill(appSession.current?.businessId);
+    if (!bill) return;
+    if (lines.length || customerId) setPendingScan(bill);
+    else applyScan(bill);
+    // Runs once the form is ready; the hand-off is consumed on first read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, loadError, draftReady]);
 
   useEffect(() => {
     if (Platform.OS !== "web" || !dirty) return;
@@ -320,7 +353,7 @@ export default function QuickBillScreen() {
     const session = appSession.current;
     if (!session || !draftReady || savedOnDevice.current || receipt || loading)
       return;
-    if (!lines.length && !customerId) return;
+    if (!lines.length && !customerId && !referenceImage) return;
     const draft: TransactionDraft = {
       version: 1,
       source: "quick",
@@ -330,6 +363,7 @@ export default function QuickBillScreen() {
       contactId: customerId,
       contactName: customer?.name ?? "",
       ...encodeDraftLines(lines),
+      ...(referenceImage ? { referenceImage } : {}),
       chargeGst: chargeGstOn,
       paymentMode: mode,
       paidInput: paid,
@@ -356,6 +390,7 @@ export default function QuickBillScreen() {
     outcome,
     receipt,
     loading,
+    referenceImage,
   ]);
   const edit = (index: number, patch: Partial<Line>) => {
     if (locked) return;
@@ -434,6 +469,7 @@ export default function QuickBillScreen() {
       ...(mode !== "full" && dueDate ? { dueDate } : {}),
       ...discountInput,
       chargeGst,
+      ...(referenceImage ? { referenceImage } : {}),
       saleDate: new Date().toISOString(),
       items: items.map((item) => ({
         productId: item.productId,
@@ -453,6 +489,7 @@ export default function QuickBillScreen() {
       setReceipt({
         syncState: saved.syncState,
         syncError: saved.syncError,
+        referenceImage: saved.referenceImage,
         id: saved.id,
         kind: "sale",
         gst: saleGstDetails(saved),
@@ -550,6 +587,7 @@ export default function QuickBillScreen() {
           setDiscountMode("amount");
           setDiscountValue("");
           setChargeGstOn(false);
+          setReferenceImage(undefined);
           requestId.current = requestKey();
           setRetry((n) => n + 1);
         }}
@@ -820,6 +858,9 @@ export default function QuickBillScreen() {
               {reviewing ? (
                 <>
                   <Text style={styles.section}>Review sale</Text>
+                  {referenceImage ? (
+                    <SaleReferencePhoto value={referenceImage} onChange={locked ? undefined : setReferenceImage} disabled={locked} />
+                  ) : null}
 
               <Pressable
                 accessibilityRole="button"
@@ -1101,6 +1142,18 @@ export default function QuickBillScreen() {
             </View>
           </KeyboardAvoidingView>
         </Modal>
+        <ConfirmationDialog
+          visible={!!pendingScan}
+          title="Replace the unfinished sale?"
+          message="You have an unsaved sale on this device. Replace its items with the lines from the scanned bill?"
+          confirmLabel="Use scanned bill"
+          cancelLabel="Keep current sale"
+          onCancel={() => setPendingScan(null)}
+          onConfirm={() => {
+            if (pendingScan) applyScan(pendingScan);
+            setPendingScan(null);
+          }}
+        />
         <ConfirmationDialog
           visible={!!leaveAction}
           title={

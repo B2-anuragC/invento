@@ -49,6 +49,9 @@ services:
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
+      # Handwritten bill scanning (Claude). Leave empty to turn scanning off.
+      - key: ANTHROPIC_API_KEY
+        sync: false
 
   - type: web
     name: invento-admin

@@ -5,7 +5,8 @@ import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, l
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
 import { deleteOfflineState, readOfflineState, writeOfflineState } from './offline-storage';
 import type { OfflineSnapshot } from './offline-model';
-import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads } from './file-storage';
+import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile } from './file-storage';
+import type { SaleBillScan } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
 import { isServerUnreachable, liveOrCachedAccess } from './access-fallback';
 export type SellingOption = { id: string; name: string; unit: string; quantity: string; sellingPrice: string; piecesPerUnit?: number };
@@ -836,6 +837,18 @@ export async function createSale(session: AppSession, input: CreateSaleInput): P
   }, session);
   if (nativeOffline) { await rememberConfirmedTransaction(session, 'sale', saved).catch(() => undefined); await refreshOfflineSnapshot(session); }
   return saved;
+}
+
+/**
+ * Reads a photographed handwritten sale bill on the server (AI) and returns
+ * proposed lines. It saves nothing, needs a connection, and is unavailable on a
+ * device-only shop.
+ */
+export async function scanSaleBill(session: AppSession, image: string): Promise<SaleBillScan> {
+  await assertClientPermission(session, 'sales.create');
+  if (isDeviceOnly(session)) throw new ApiError('Bill scanning needs an online shop. Create an account to use it.', 400);
+  const uploaded = image.startsWith('file:') ? (await resolveLocalFile(image, session)).url : image;
+  return request<SaleBillScan>('/sale-scans', { method: 'POST', body: JSON.stringify({ image: uploaded }) }, session);
 }
 
 export async function fetchSuppliers(session: AppSession): Promise<SupplierRecord[]> {

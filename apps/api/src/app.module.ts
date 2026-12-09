@@ -22,6 +22,7 @@ import { DashboardModule } from './dashboard/dashboard.module.js';
 import { ActivityModule } from './activity/activity.module.js';
 import { SyncModule } from './sync/sync.module.js';
 import { ImportsModule } from './imports/imports.module.js';
+import { SaleScansModule } from './sale-scans/sale-scans.module.js';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { ImportsModule } from './imports/imports.module.js';
     DashboardModule,
     SyncModule,
     ImportsModule,
+    SaleScansModule,
   ],
   controllers: [AppController],
   providers: [AppService],

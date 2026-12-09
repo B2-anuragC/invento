@@ -20,6 +20,7 @@ import { BusinessesController } from '../businesses/businesses.controller.js';
 import { AccessManagementController } from './access.controller.js';
 import { ActivityController } from '../activity/activity.controller.js';
 import { ImportsController } from '../imports/imports.controller.js';
+import { SaleScansController } from '../sale-scans/sale-scans.controller.js';
 
 describe('Permission policy completeness and default denial', () => {
   it('lets bulk imports use the matching create permission (IMP-01)', () => {
@@ -27,6 +28,8 @@ describe('Permission policy completeness and default denial', () => {
     expect(operationPermission('ImportsController', 'importSales')).toBe('sales.create');
     expect(operationPermission('ImportsController', 'importPurchases')).toBe('purchases.create');
     expect(operationPermission('ImportsController', 'other')).toBeNull();
+    expect(operationPermission('SaleScansController', 'scan')).toBe('sales.create');
+    expect(operationPermission('SaleScansController', 'other')).toBeNull();
   });
 
   it('lets only audit.view read the activity log (ACT-30)', () => {
@@ -48,6 +51,7 @@ describe('Permission policy completeness and default denial', () => {
       AccessManagementController,
       ImportsController,
       ActivityController,
+      SaleScansController,
     ]) {
       for (const key of Object.getOwnPropertyNames(controller.prototype)) {
         const handler =
