@@ -1,4 +1,5 @@
-import { matchLine, nameSimilarity, normaliseName, optionForUnit, type MatchProduct, type ReadLine } from './match-products.js';
+import { describe, expect, it } from 'vitest';
+import { matchLine, nameSimilarity, normaliseName, optionForUnit, type MatchProduct, type ReadLine } from './sale-scan-match.js';
 
 const products: MatchProduct[] = [
   { id: 'rice', name: 'Basmati Rice', sku: 'RICE-1', unit: 'KG', sellingOptions: [{ id: 'rice-500', name: 'Half kg', unit: 'GRAM' }] },

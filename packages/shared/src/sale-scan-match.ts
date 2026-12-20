@@ -1,7 +1,7 @@
 // Matches the item names read from a handwritten bill to the shop's products.
 // Order (docs/AI.md): exact → normalised name → fuzzy → the reader's catalogue
 // suggestion. Pure, so it is tested without a database or the AI.
-import type { ScanMatchSource } from '@invento/shared';
+import type { ScanMatchSource } from './sale-scan.js';
 
 export type MatchProduct = {
   id: string;

@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from 'vitest';
+import { GEMINI_RESPONSE_SCHEMA } from '@invento/shared';
+import { geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
+
+const store = new Map<string, string>();
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => store.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => { store.set(key, value); },
+  deleteItemAsync: async (key: string) => { store.delete(key); },
+}));
+
+const products = [
+  { id: 'sugar', name: 'Sugar', sku: 'SUG-1', unit: 'KG', sellingPrice: '44.00', status: 'ACTIVE', sellingOptions: [] },
+  { id: 'rice', name: 'Chawal', sku: 'RICE-1', unit: 'KG', sellingPrice: '60.00', status: 'ACTIVE', sellingOptions: [{ id: 'rice-500', name: 'Half kg', unit: 'GRAM' }] },
+  { id: 'old', name: 'Old soap', sku: 'SOAP', unit: 'PIECE', sellingPrice: '10.00', status: 'INACTIVE' },
+];
+
+const answer = (reading: unknown, finishReason = 'STOP') => ({ candidates: [{ finishReason, content: { parts: [{ text: JSON.stringify(reading) }] } }] });
+const reading = {
+  isSaleBill: true,
+  lines: [{ text: 'chawal 5kg @60 = 300', name: 'Chawal', quantity: 5, unit: 'KG', rate: 60, amount: 300, box_2d: [100, 50, 200, 950], readConfidence: 0.99, catalogIndex: 0, catalogConfidence: 0.95 }],
+  written: { date: '2026-12-20', customerName: 'Ravi', total: 300 },
+};
+
+describe('on-phone Gemini scan', () => {
+  it('offers only active products, in name order, with their prices', () => {
+    const { products: active, prices } = matchProducts(products);
+    expect(active.map((product) => product.id)).toEqual(['rice', 'sugar']);
+    expect(active[0].sellingOptions).toEqual([{ id: 'rice-500', name: 'Half kg', unit: 'GRAM' }]);
+    expect(prices.get('sugar')).toBe('44.00');
+  });
+
+  it('asks Gemini for JSON in the shared schema, with the photo and the numbered catalogue', () => {
+    const { products: active, prices } = matchProducts(products);
+    const request = geminiRequest('gemini-3.5-flash-lite', { base64: 'AAAA', mimeType: 'image/jpeg', width: 800, height: 1200 }, active, prices);
+    expect(request.url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+    expect(request.body.generationConfig).toMatchObject({ responseMimeType: 'application/json', responseJsonSchema: GEMINI_RESPONSE_SCHEMA });
+    expect(request.body.contents[0].parts[0]).toEqual({ inlineData: { mimeType: 'image/jpeg', data: 'AAAA' } });
+    expect(request.body.contents[0].parts[1].text).toContain('0 · Chawal · KG · ₹60.00');
+    expect(request.body.contents[0].parts[1].text).toContain('800 × 1200 pixels');
+  });
+
+  it('turns the answer into matched lines on the phone’s photo', () => {
+    const { products: active } = matchProducts(products);
+    const scan = proposalFromGemini(answer(reading), { products: active, catalogue: active, image: { url: 'file:///bill.jpg', width: 800, height: 1200 }, newId: () => 'line-1' });
+    expect(scan.image.url).toBe('file:///bill.jpg');
+    expect(scan.lines[0]).toMatchObject({ id: 'line-1', quantity: '5', rate: '60', match: { productId: 'rice' } });
+    expect(scan.lines[0].box).toEqual({ x: 0.05, y: 0.1, width: 0.9, height: 0.1 });
+    expect(scan.written).toEqual({ date: '2026-12-20', customerName: 'Ravi', total: '300' });
+  });
+
+  it('explains answers it cannot use', () => {
+    const input = { products: [], catalogue: [], image: { url: 'file:///bill.jpg', width: 10, height: 10 }, newId: () => 'x' };
+    expect(() => proposalFromGemini(answer(reading, 'MAX_TOKENS'), input)).toThrow(/too long/);
+    expect(() => proposalFromGemini(answer(reading, 'SAFETY'), input)).toThrow(/could not be read/);
+    expect(() => proposalFromGemini({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not json' }] } }] }, input)).toThrow(/clearer photo/);
+    expect(() => proposalFromGemini(answer({ ...reading, isSaleBill: false, lines: [] }), input)).toThrow(/does not look like a sale bill/);
+  });
+
+  it('words Gemini’s HTTP errors for the shopkeeper', () => {
+    expect(geminiErrorMessage(400, { error: { details: [{ reason: 'API_KEY_INVALID' }] } }, 'm')).toMatch(/API key/);
+    expect(geminiErrorMessage(403, null, 'm')).toMatch(/API key/);
+    expect(geminiErrorMessage(404, null, 'gemini-9')).toMatch(/gemini-9/);
+    expect(geminiErrorMessage(429, null, 'm')).toMatch(/free Gemini limit/);
+    expect(geminiErrorMessage(503, null, 'm')).toMatch(/busy/);
+  });
+});
+
+describe('bill scan settings', () => {
+  it('needs a key to scan on the phone, and keeps settings in secure storage', async () => {
+    const settings = await import('./bill-scan-settings');
+    expect(settings.billScanSettingsError({ onDevice: true, geminiApiKey: ' ', geminiModel: '' })).toMatch(/API key/);
+    expect(settings.billScanSettingsError({ onDevice: false, geminiApiKey: '', geminiModel: 'bad model' })).toMatch(/model name/);
+    await expect(settings.saveBillScanSettings({ onDevice: true, geminiApiKey: '', geminiModel: '' })).rejects.toThrow(/API key/);
+    const saved = await settings.saveBillScanSettings({ onDevice: true, geminiApiKey: ' key-123 ', geminiModel: '' });
+    expect(saved).toEqual({ onDevice: true, geminiApiKey: 'key-123', geminiModel: 'gemini-3.5-flash-lite' });
+    expect(store.get('invento.billScan.geminiApiKey')).toBe('key-123');
+    expect(settings.scansOnDevice(saved)).toBe(true);
+    expect(settings.scansOnDevice({ ...saved, onDevice: false })).toBe(false);
+  });
+});

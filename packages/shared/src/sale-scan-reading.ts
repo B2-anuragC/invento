@@ -1,0 +1,230 @@
+// What an AI reader returns for a handwritten sale bill, the instructions it is
+// given, and how its answer becomes a SaleBillScan. Shared so the server (Claude
+// or Gemini) and the phone (Gemini with the person's own key) read bills the
+// same way.
+import { linesTotalMismatch, type SaleBillScan, type ScanBox } from './sale-scan.js';
+import { matchLine, type MatchProduct } from './sale-scan-match.js';
+
+export const SCAN_UNITS = ['PIECE', 'KG', 'GRAM', 'LITRE', 'MILLILITRE', 'METRE', 'SQUARE_FOOT', 'FOOT', 'PACK', 'BOX', 'DOZEN', 'OTHER'] as const;
+export type ScanUnit = (typeof SCAN_UNITS)[number];
+
+/** One read line, with its box in pixels of the image the reader saw. */
+export type BillReadingLine = {
+  text: string;
+  name: string;
+  quantity: number | null;
+  unit: ScanUnit | null;
+  rate: number | null;
+  amount: number | null;
+  box: { x: number; y: number; width: number; height: number };
+  readConfidence: number;
+  catalogIndex: number | null;
+  catalogConfidence: number | null;
+};
+export type BillReading = {
+  isSaleBill: boolean;
+  lines: BillReadingLine[];
+  written: { date: string | null; customerName: string | null; total: number | null };
+};
+
+export type CatalogueEntry = { name: string; unit: string; price: string };
+
+/** Products sent to the reader so it can map local names; the rest are still matched by spelling. */
+export const CATALOGUE_LIMIT = 500;
+
+export const NOT_A_SALE_BILL_MESSAGE = 'This photo does not look like a sale bill. Photograph the bill so its items are readable.';
+
+// Kept identical across requests so the prompt prefix can be cached.
+export const BILL_READER_INSTRUCTIONS = `You read photos of handwritten sale bills (kacchi parchi / counter-book bills) from small Indian shops and extract each sold item.
+
+Bills may be in English, Hindi (Devanagari) or Hinglish, with local names, abbreviations and spelling mistakes (e.g. "chawal" = rice, "chini" = sugar, "tel" = oil, "rce" = rice). Numbers may use Indian digit grouping, "/-" after amounts, "@" before the rate, "x" between quantity and rate.
+
+For every item line on the bill, in order from top to bottom:
+- text: the line exactly as written.
+- name: the item name, cleaned up, in the script it was written in.
+- quantity, unit, rate (price per unit in rupees), amount (line total in rupees) as written; null when absent or unreadable. Do not invent values: if only two of quantity, rate and amount are written, you may compute the third only when the arithmetic is unambiguous.
+- unit: one of the given codes. kg/kilo → KG, g/gm → GRAM, l/ltr → LITRE, ml → MILLILITRE, pc/pcs/nos/piece → PIECE, dz/darjan → DOZEN, pkt/packet → PACK, m/mtr → METRE, ft → FOOT, sq ft → SQUARE_FOOT, box/peti → BOX. Null when no unit is written.
+- box: the tight bounding box of the whole line in absolute pixels of the image you see, origin at the top left: x, y of the top-left corner, then width and height.
+- readConfidence: 0 to 1, how sure you are that you read this line's name and numbers correctly. Be honest: smudged or ambiguous handwriting should score below 0.7.
+- catalogIndex: the index of the shop product this item most likely is, from the catalogue in the request, considering translations, local names and abbreviations; null when nothing fits. catalogConfidence: 0 to 1 for that pick, null when catalogIndex is null.
+
+Skip headings, the shop name, column titles, subtotal, discount, tax and grand-total lines; they are not items.
+written: the bill date as YYYY-MM-DD if written (else null), the customer name if written (else null), and the grand total written on the bill in rupees (else null).
+isSaleBill: false if the photo is not a bill or list of sold items; then return no lines.`;
+
+/** The request text that goes with the photo: image size, unit codes and the numbered catalogue. */
+export function billRequestText(image: { width: number; height: number }, catalogue: CatalogueEntry[]): string {
+  const list = catalogue.length
+    ? catalogue.map((entry, index) => `${index} · ${entry.name} · ${entry.unit} · ₹${entry.price}`).join('\n')
+    : '(the shop has no products yet)';
+  return `Image size: ${image.width} × ${image.height} pixels.\nUnit codes: ${SCAN_UNITS.join(', ')}.\n\nShop catalogue (index · name · unit · selling price):\n${list}\n\nRead this sale bill.`;
+}
+
+// ---- Gemini ----------------------------------------------------------------
+// Gemini is trained to give boxes as [ymin, xmin, ymax, xmax] on a 0–1000 scale
+// and is more accurate that way than in pixels, so it is asked for that and the
+// boxes are converted to pixels afterwards.
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export const GEMINI_READER_INSTRUCTIONS = BILL_READER_INSTRUCTIONS.replace(
+  /- box: [^\n]*\n/,
+  '- box_2d: the tight bounding box of the whole line as [ymin, xmin, ymax, xmax], each scaled 0 to 1000 relative to the image height (y) and width (x).\n',
+);
+
+export type GeminiReadingLine = Omit<BillReadingLine, 'box'> & { box_2d: number[] };
+export type GeminiReading = Omit<BillReading, 'lines'> & { lines: GeminiReadingLine[] };
+
+const nullable = (type: string) => ({ anyOf: [{ type }, { type: 'null' }] });
+
+/** The JSON Schema Gemini is asked to answer in (responseJsonSchema). */
+export const GEMINI_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    isSaleBill: { type: 'boolean' },
+    lines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          name: { type: 'string' },
+          quantity: nullable('number'),
+          unit: { anyOf: [{ type: 'string', enum: [...SCAN_UNITS] }, { type: 'null' }] },
+          rate: nullable('number'),
+          amount: nullable('number'),
+          box_2d: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
+          readConfidence: { type: 'number' },
+          catalogIndex: nullable('integer'),
+          catalogConfidence: nullable('number'),
+        },
+        required: ['text', 'name', 'quantity', 'unit', 'rate', 'amount', 'box_2d', 'readConfidence', 'catalogIndex', 'catalogConfidence'],
+      },
+    },
+    written: {
+      type: 'object',
+      properties: { date: nullable('string'), customerName: nullable('string'), total: nullable('number') },
+      required: ['date', 'customerName', 'total'],
+    },
+  },
+  required: ['isSaleBill', 'lines', 'written'],
+} as const;
+
+const isNumberOrNull = (value: unknown): value is number | null => value === null || (typeof value === 'number' && Number.isFinite(value));
+const isStringOrNull = (value: unknown): value is string | null => value === null || typeof value === 'string';
+
+/** Checks Gemini's parsed JSON answer; throws when it is not the agreed shape. */
+export function parseGeminiReading(value: unknown): GeminiReading {
+  const fail = (where: string): never => { throw new Error(`Unexpected bill reading: ${where}`); };
+  if (!value || typeof value !== 'object') fail('not an object');
+  const root = value as Record<string, unknown>;
+  if (typeof root.isSaleBill !== 'boolean') fail('isSaleBill');
+  if (!Array.isArray(root.lines)) fail('lines');
+  const written = root.written as Record<string, unknown> | undefined;
+  if (!written || typeof written !== 'object' || !isStringOrNull(written.date) || !isStringOrNull(written.customerName) || !isNumberOrNull(written.total)) fail('written');
+  const lines = (root.lines as unknown[]).map((raw, index) => {
+    const line = raw as Record<string, unknown>;
+    if (!line || typeof line !== 'object') fail(`line ${index + 1}`);
+    const box = line.box_2d;
+    if (typeof line.text !== 'string' || typeof line.name !== 'string') fail(`line ${index + 1} text`);
+    if (!isNumberOrNull(line.quantity) || !isNumberOrNull(line.rate) || !isNumberOrNull(line.amount)) fail(`line ${index + 1} numbers`);
+    if (line.unit !== null && !(SCAN_UNITS as readonly unknown[]).includes(line.unit)) fail(`line ${index + 1} unit`);
+    if (!Array.isArray(box) || box.length !== 4 || !box.every((part) => typeof part === 'number' && Number.isFinite(part))) fail(`line ${index + 1} box`);
+    if (typeof line.readConfidence !== 'number' || !isNumberOrNull(line.catalogConfidence)) fail(`line ${index + 1} confidence`);
+    if (line.catalogIndex !== null && !Number.isInteger(line.catalogIndex)) fail(`line ${index + 1} catalogIndex`);
+    return line as unknown as GeminiReadingLine;
+  });
+  return { isSaleBill: root.isSaleBill as boolean, lines, written: written as GeminiReading['written'] };
+}
+
+/** Converts Gemini's 0–1000 [ymin, xmin, ymax, xmax] boxes to pixel boxes of the image it saw. */
+export function geminiToBillReading(reading: GeminiReading, image: { width: number; height: number }): BillReading {
+  const clamp = (value: number) => Math.min(1000, Math.max(0, value));
+  return {
+    isSaleBill: reading.isSaleBill,
+    written: reading.written,
+    lines: reading.lines.map(({ box_2d, ...line }) => {
+      const [y0, x0, y1, x1] = box_2d.map(clamp);
+      return {
+        ...line,
+        box: {
+          x: (Math.min(x0, x1) / 1000) * image.width,
+          y: (Math.min(y0, y1) / 1000) * image.height,
+          width: (Math.abs(x1 - x0) / 1000) * image.width,
+          height: (Math.abs(y1 - y0) / 1000) * image.height,
+        },
+      };
+    }),
+  };
+}
+
+// ---- From reading to proposal -----------------------------------------------
+
+/** A pixel box on the image the reader saw, as clamped fractions of that image. */
+export function normaliseBox(box: { x: number; y: number; width: number; height: number }, seen: { width: number; height: number }): ScanBox | null {
+  const values = [box.x, box.y, box.width, box.height];
+  if (values.some((value) => !Number.isFinite(value))) return null;
+  const x1 = Math.min(Math.max(box.x, 0), seen.width);
+  const y1 = Math.min(Math.max(box.y, 0), seen.height);
+  const x2 = Math.min(Math.max(box.x + box.width, 0), seen.width);
+  const y2 = Math.min(Math.max(box.y + box.height, 0), seen.height);
+  if (x2 - x1 < 1 || y2 - y1 < 1) return null;
+  const r = (value: number) => Math.round(value * 10000) / 10000;
+  return { x: r(x1 / seen.width), y: r(y1 / seen.height), width: r((x2 - x1) / seen.width), height: r((y2 - y1) / seen.height) };
+}
+
+/** A non-negative decimal string with at most `places` decimals, or null. */
+function decimal(value: number | null, places: number): string | null {
+  if (value === null || !Number.isFinite(value) || value < 0) return null;
+  return Number(value.toFixed(places)).toString();
+}
+
+/**
+ * Turns a reading into the lines the person reviews, matched to the shop's
+ * products. Throws NOT_A_SALE_BILL_MESSAGE when the photo is not a sale bill.
+ * `products` is every active product; `catalogue` the ones sent to the reader.
+ */
+export function buildScanProposal(input: {
+  reading: BillReading;
+  products: MatchProduct[];
+  catalogue: MatchProduct[];
+  image: SaleBillScan['image'];
+  seen: { width: number; height: number };
+  newId: () => string;
+}): SaleBillScan {
+  const { reading, products, catalogue, image, seen, newId } = input;
+  if (!reading.isSaleBill) throw new Error(NOT_A_SALE_BILL_MESSAGE);
+  const lines = reading.lines
+    .filter((line) => line.name.trim() || line.text.trim())
+    .map((line) => {
+      const quantity = decimal(line.quantity, 3);
+      const rate = decimal(line.rate, 2);
+      const amount = decimal(line.amount, 2);
+      const read = Math.min(1, Math.max(0, line.readConfidence));
+      const matched = matchLine({ name: line.name || line.text, unit: line.unit, readConfidence: read, catalogIndex: line.catalogIndex, catalogConfidence: line.catalogConfidence }, products, catalogue);
+      // A line missing its quantity or price can't be sure, however well it matched.
+      const complete = quantity !== null && (rate !== null || amount !== null);
+      return {
+        id: newId(),
+        text: line.text.trim().slice(0, 300),
+        name: line.name.trim().slice(0, 160),
+        quantity,
+        unit: line.unit,
+        rate,
+        amount,
+        box: normaliseBox(line.box, seen),
+        readConfidence: Math.round(read * 1000) / 1000,
+        confidence: complete ? matched.confidence : Math.min(matched.confidence, 0.69),
+        match: matched.match,
+        candidates: matched.candidates,
+      };
+    });
+  const total = decimal(reading.written.total, 2);
+  const date = reading.written.date && /^\d{4}-\d{2}-\d{2}$/.test(reading.written.date) ? reading.written.date : null;
+  const warnings: string[] = [];
+  if (!lines.length) warnings.push('No items were found on this bill. Try a clearer, closer photo.');
+  const mismatch = linesTotalMismatch(lines, total);
+  if (mismatch) warnings.push(mismatch);
+  if (products.length > CATALOGUE_LIMIT) warnings.push(`Only the first ${CATALOGUE_LIMIT} products were offered to the reader; check matches for the rest.`);
+  return { image, lines, written: { date, customerName: reading.written.customerName?.trim().slice(0, 160) || null, total }, warnings };
+}

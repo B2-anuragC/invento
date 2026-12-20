@@ -12,6 +12,8 @@ import { fileSource, storePickedFile } from '@/services/file-storage';
 import { formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { isDeviceOnly } from '@/services/runtime-mode';
+import { loadBillScanSettings, scansOnDevice, type BillScanSettings } from '@/services/bill-scan-settings';
+import { scanBillOnDevice } from '@/services/gemini-scan';
 import { sendScannedBill } from '@/services/scan-handoff';
 import { linesTotalMismatch, type SaleBillScan } from '@invento/shared';
 import * as ImagePicker from 'expo-image-picker';
@@ -54,6 +56,10 @@ export default function ScanSaleBillScreen() {
   const list = useRef<ScrollView>(null);
   const rowY = useRef<Record<string, number>>({});
   const deviceOnly = isDeviceOnly(appSession.current);
+  // Profile → Bill scan: read on this phone with Gemini, or on the server.
+  const [scanSettings, setScanSettings] = useState<BillScanSettings | null>(null);
+  const phoneScans = !!scanSettings && scansOnDevice(scanSettings);
+  useEffect(() => { void loadBillScanSettings().then(setScanSettings).catch(() => setScanSettings(null)); }, []);
 
   usePreventRemove(phase === 'review' && !exit, ({ data }) => setLeaveAction(data.action));
   useEffect(() => { exit?.(); }, [exit]);
@@ -72,7 +78,11 @@ export default function ScanSaleBillScreen() {
     const id = ++attempt.current;
     setPhoto(image); setPhase('reading'); setError(''); setNotice('');
     try {
-      const [result, shopProducts] = await Promise.all([scanSaleBill(session, image), productsLoad.current?.catch(() => products) ?? Promise.resolve(products)]);
+      const shopProductsLoad = productsLoad.current?.catch(() => products) ?? Promise.resolve(products);
+      const settings = scanSettings ?? await loadBillScanSettings();
+      const [result, shopProducts] = scansOnDevice(settings)
+        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings), list] as const)
+        : await Promise.all([scanSaleBill(session, image), shopProductsLoad]);
       if (id !== attempt.current) return;
       setScan(result);
       setLines(initialReviewLines(result, shopProducts));
@@ -122,11 +132,12 @@ export default function ScanSaleBillScreen() {
     setExit(() => () => router.replace('/sale/quick'));
   };
 
-  if (deviceOnly) {
+  if (deviceOnly && !scanSettings) return <AppScreen><View /></AppScreen>;
+  if (deviceOnly && !phoneScans) {
     return (
       <AppScreen>
         <View style={styles.header}><BackButton onPress={() => router.back()} /><Text style={styles.title}>Scan bill</Text></View>
-        <View style={styles.card}><Text style={styles.body}>Bill scanning reads photos on Invento’s server, so it needs an online shop. Create an account from Profile to use it.</Text></View>
+        <View style={styles.card}><Text style={styles.body}>In guest mode, bills can be read on this phone with your own Gemini key: turn it on in Profile → Bill scan. Or create an account from Profile to have Invento’s server read them.</Text></View>
       </AppScreen>
     );
   }
@@ -147,7 +158,7 @@ export default function ScanSaleBillScreen() {
             <Ionicons name="document-text-outline" size={36} color="#176B50" />
             <Text style={styles.bold}>For the best reading</Text>
             <Text style={styles.body}>• Lay the bill flat in good light{'\n'}• Fill the frame with the bill, straight on{'\n'}• One bill per photo</Text>
-            <Text style={styles.meta}>The photo is read by AI (Anthropic’s Claude). Nothing is saved until you record the sale.</Text>
+            <Text style={styles.meta}>{phoneScans ? 'The photo is read on this phone by Google Gemini, with your key.' : 'The photo is read by AI on the Invento server.'} Nothing is saved until you record the sale.</Text>
           </View>
           <View style={styles.actions}>
             <CameraPhoto kind="sale" disabled={busy} onBusy={setBusy} onChange={(file) => void read(file.url)} />

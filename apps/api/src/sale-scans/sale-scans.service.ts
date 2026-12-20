@@ -1,16 +1,15 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { ProductStatus } from '@prisma/client';
-import { linesTotalMismatch, type SaleBillScan, type ScanBox } from '@invento/shared';
+import { buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, type BillReading, type MatchProduct, type SaleBillScan } from '@invento/shared';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { FilesService } from '../files/files.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { BillReader, type BillImage, type BillReading } from './bill-reader.js';
-import { matchLine, type MatchProduct } from './match-products.js';
+import { BillReader, type BillImage } from './bill-reader.js';
 
-/** Products sent to the reader so it can map local names; the rest are still matched by spelling. */
-export const CATALOGUE_LIMIT = 500;
+export { CATALOGUE_LIMIT, normaliseBox };
+
 const RATE_LIMIT = { scans: 20, windowMs: 60_000 };
 
 // Claude's image limits for Opus 4.7 and later (docs: vision coordinates).
@@ -36,25 +35,6 @@ function roundHalfEven(value: number) {
   if (diff > 0.5) return floor + 1;
   if (diff < 0.5) return floor;
   return floor % 2 === 0 ? floor : floor + 1;
-}
-
-/** A pixel box on the image Claude saw, as clamped fractions of that image. */
-export function normaliseBox(box: { x: number; y: number; width: number; height: number }, seen: { width: number; height: number }): ScanBox | null {
-  const values = [box.x, box.y, box.width, box.height];
-  if (values.some((value) => !Number.isFinite(value))) return null;
-  const x1 = Math.min(Math.max(box.x, 0), seen.width);
-  const y1 = Math.min(Math.max(box.y, 0), seen.height);
-  const x2 = Math.min(Math.max(box.x + box.width, 0), seen.width);
-  const y2 = Math.min(Math.max(box.y + box.height, 0), seen.height);
-  if (x2 - x1 < 1 || y2 - y1 < 1) return null;
-  const r = (value: number) => Math.round(value * 10000) / 10000;
-  return { x: r(x1 / seen.width), y: r(y1 / seen.height), width: r((x2 - x1) / seen.width), height: r((y2 - y1) / seen.height) };
-}
-
-/** A non-negative decimal string with at most `places` decimals, or null. */
-function decimal(value: number | null, places: number): string | null {
-  if (value === null || !Number.isFinite(value) || value < 0) return null;
-  return Number(value.toFixed(places)).toString();
 }
 
 type SellingOption = { id?: unknown; name?: unknown; unit?: unknown };
@@ -100,40 +80,8 @@ export class SaleScansService {
   }
 
   proposal(reading: BillReading, products: MatchProduct[], catalogue: MatchProduct[], image: SaleBillScan['image'], seen: { width: number; height: number }): SaleBillScan {
-    if (!reading.isSaleBill) throw new UnprocessableEntityException('This photo does not look like a sale bill. Photograph the bill so its items are readable.');
-    const lines = reading.lines
-      .filter((line) => line.name.trim() || line.text.trim())
-      .map((line) => {
-        const quantity = decimal(line.quantity, 3);
-        const rate = decimal(line.rate, 2);
-        const amount = decimal(line.amount, 2);
-        const read = Math.min(1, Math.max(0, line.readConfidence));
-        const matched = matchLine({ name: line.name || line.text, unit: line.unit, readConfidence: read, catalogIndex: line.catalogIndex, catalogConfidence: line.catalogConfidence }, products, catalogue);
-        // A line missing its quantity or price can't be sure, however well it matched.
-        const complete = quantity !== null && (rate !== null || amount !== null);
-        return {
-          id: randomUUID(),
-          text: line.text.trim().slice(0, 300),
-          name: line.name.trim().slice(0, 160),
-          quantity,
-          unit: line.unit,
-          rate,
-          amount,
-          box: normaliseBox(line.box, seen),
-          readConfidence: Math.round(read * 1000) / 1000,
-          confidence: complete ? matched.confidence : Math.min(matched.confidence, 0.69),
-          match: matched.match,
-          candidates: matched.candidates,
-        };
-      });
-    const total = decimal(reading.written.total, 2);
-    const date = reading.written.date && /^\d{4}-\d{2}-\d{2}$/.test(reading.written.date) ? reading.written.date : null;
-    const warnings: string[] = [];
-    if (!lines.length) warnings.push('No items were found on this bill. Try a clearer, closer photo.');
-    const mismatch = linesTotalMismatch(lines, total);
-    if (mismatch) warnings.push(mismatch);
-    if (products.length > CATALOGUE_LIMIT) warnings.push(`Only the first ${CATALOGUE_LIMIT} products were offered to the reader; check matches for the rest.`);
-    return { image, lines, written: { date, customerName: reading.written.customerName?.trim().slice(0, 160) || null, total }, warnings };
+    if (!reading.isSaleBill) throw new UnprocessableEntityException(NOT_A_SALE_BILL_MESSAGE);
+    return buildScanProposal({ reading, products, catalogue, image, seen, newId: randomUUID });
   }
 
   /** Orients the stored photo and keeps it within Claude's limits, so boxes map onto it. */

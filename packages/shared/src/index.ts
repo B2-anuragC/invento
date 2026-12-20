@@ -16,3 +16,5 @@ export * from './shop-id.js';
 export * from './activity.js';
 export * from './imports.js';
 export * from './sale-scan.js';
+export * from './sale-scan-match.js';
+export * from './sale-scan-reading.js';

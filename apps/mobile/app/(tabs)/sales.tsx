@@ -11,6 +11,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { ActionButton, AppScreen } from '@/components/invento-ui';
 import { appSession, fetchSales, type SaleRecord } from '@/services/api';
 import { isDeviceOnly } from '@/services/runtime-mode';
+import { loadBillScanSettings, scansOnDevice } from '@/services/bill-scan-settings';
 import { formatDateTime, formatMoney } from '@/services/format';
 import { transactionSearchText, transactionTitle } from '@/services/transaction-labels';
 
@@ -19,6 +20,9 @@ export default function SalesScreen() {
   const router = useRouter();
   const { can } = usePermissions();
   const params = useLocalSearchParams<{ payment?: string }>();
+  // Read again on focus, so turning on scanning in Profile shows the button straight away.
+  const [phoneScans, setPhoneScans] = useState(false);
+  useFocusEffect(useCallback(() => { void loadBillScanSettings().then((settings) => setPhoneScans(scansOnDevice(settings))).catch(() => undefined); }, []));
   // The filter lives in the address, so "Payments to collect" on Overview always opens it switched on.
   const pendingOnly = params.payment === 'pending';
   const sync = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
@@ -75,8 +79,8 @@ export default function SalesScreen() {
       <ScrollView contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets stickyHeaderIndices={[1]}>
         <View>
           <ListHeader title="Sales" actions={<>
-            {/* Scanning reads the photo on the server, so a device-only shop can't use it. */}
-            {!isDeviceOnly(appSession.current) ? <HeaderIconButton permission="sales.create" icon="camera-outline" text="Scan bill" label="Scan a handwritten bill" onPress={() => router.push('/sale/scan')} /> : null}
+            {/* A device-only shop can scan only when this phone reads bills itself (Profile → Bill scan). */}
+            {!isDeviceOnly(appSession.current) || phoneScans ? <HeaderIconButton permission="sales.create" icon="camera-outline" text="Scan bill" label="Scan a handwritten bill" onPress={() => router.push('/sale/scan')} /> : null}
             <HeaderIconButton permission="sales.create" variant="primary" icon="add" text="New sale" label="New sale" onPress={() => router.push('/sale/quick')} />
           </>} />
           <StatStrip
