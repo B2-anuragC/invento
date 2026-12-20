@@ -10,6 +10,9 @@ export const envValidationSchema = Joi.object({
   // Bill scanning. Without a key the scan endpoint answers 503 and the rest of the app works as before.
   ANTHROPIC_API_KEY: Joi.string().trim().allow('').optional(),
   ANTHROPIC_MODEL: Joi.string().trim().allow('').optional(),
+  BILL_SCAN_PROVIDER: Joi.string().trim().lowercase().valid('anthropic', 'gemini', '').optional(),
+  GEMINI_API_KEY: Joi.string().trim().allow('').optional(),
+  GEMINI_MODEL: Joi.string().trim().allow('').optional(),
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   PORT: Joi.number().port().default(3000),
   DATABASE_URL: Joi.string()
