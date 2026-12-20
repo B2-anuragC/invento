@@ -1,4 +1,4 @@
-import type { EffectiveAccess } from '@invento/shared';
+import { mergeLearnedAliases, type EffectiveAccess, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
 import { randomUUID } from 'expo-crypto';
 import { deleteOfflineState, readOfflineState, writeOfflineState } from './offline-storage';
 import { acknowledgeCommand, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
@@ -127,6 +127,31 @@ export function setOfflineConnectivity(online: boolean) {
   else if (status.offlineReason === 'network') publish(undefined, { online: true });
 }
 
+/** A server that predates aliases sends none: keep the names this phone already knows. */
+function withKnownAliases(next: OfflineSnapshot, previous: OfflineSnapshot): OfflineSnapshot {
+  return next.productAliases === undefined && previous.productAliases ? { ...next, productAliases: previous.productAliases } : next;
+}
+
+/**
+ * Sends names confirmed on a saved bill to the server and keeps them in this
+ * phone's copy. Never fails the sync: a server without aliases, or one that is
+ * unreachable, still gets the bill; the phone keeps the names it learned.
+ */
+async function learnAliases(session: AppSession, learned: LearnedAlias[]) {
+  let saved: ProductAliasRecord[] | null = null;
+  try { saved = await transport<ProductAliasRecord[]>('/product-aliases/learn', { method: 'POST', body: JSON.stringify({ aliases: learned }) }, session); }
+  catch { saved = null; }
+  await mutate(session, (draft) => {
+    const current = draft.snapshot.productAliases ?? [];
+    if (saved?.length) {
+      const replaced = new Set(saved.map((record) => record.normalized));
+      draft.snapshot.productAliases = current.filter((record) => !replaced.has(record.normalized)).concat(saved);
+    } else if (!saved) {
+      draft.snapshot.productAliases = mergeLearnedAliases(current, learned, new Date().toISOString(), randomUUID);
+    }
+  }).catch(() => undefined);
+}
+
 export async function syncOffline(session: AppSession, force = false): Promise<void> {
   if (!session.businessId || !stillActive(session)) return;
   const scope = offlineScope(session);
@@ -142,7 +167,7 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
       if (!stillActive(session)) return;
       // Full replacement avoids timestamp/cursor gaps in this initial milestone.
       const snapshot = await transport<OfflineSnapshot>('/sync/snapshot', { method: 'GET' }, session);
-      await mutate(session, (state) => { state.snapshot = snapshot; state.accessBlocked = false; reconcileTransactions(state);
+      await mutate(session, (state) => { state.snapshot = withKnownAliases(snapshot, state.snapshot); state.accessBlocked = false; reconcileTransactions(state);
         // Older apps classified API-version mismatches as permanent bill conflicts.
         // An explicit Sync now can retry these after the server is updated.
         if (force) for (const entry of state.commands) if (isTransactionCommand(entry) && incompatibleBackend(entry.error)) { entry.state = 'pending'; entry.retryAt = 0; entry.error = undefined; } });
@@ -171,7 +196,8 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
             // If this fails, retain the original request ID and safely reconcile on the next connection.
             const confirmed = await transport<OfflineSnapshot>('/sync/snapshot', { method: 'GET' }, session);
             if (!(command.entity === 'sale' ? confirmed.sales : confirmed.purchases).some((entry) => entry.requestId === input.requestId)) throw new Error('Waiting for transaction confirmation.');
-            await mutate(session, (draft) => { draft.snapshot = confirmed; reconcileTransactions(draft); });
+            await mutate(session, (draft) => { draft.snapshot = withKnownAliases(confirmed, draft.snapshot); reconcileTransactions(draft); });
+            if (command.learnedAliases?.length) await learnAliases(session, command.learnedAliases);
             continue;
           }
           const result = await transport<{ record: LocalRecord | InventoryRecord }>('/sync/push', { method: 'POST', body: JSON.stringify({ operationId, entityId, entity, action, baseRevision, payload }) }, session);
@@ -268,7 +294,7 @@ export async function retryOfflineConflict(session: AppSession, operationId: str
 }
 export async function offlineCommands(session: AppSession): Promise<OfflineCommand[]> { return (await ensure(session)).commands.map((entry) => incompatibleBackend(entry.error) ? { ...entry, error: backendUpdateMessage } : entry); }
 
-export async function saveOfflineTransaction(session: AppSession, kind: TransactionKind, input: CreateSaleInput | CreatePurchaseInput): Promise<TransactionRecord> {
+export async function saveOfflineTransaction(session: AppSession, kind: TransactionKind, input: CreateSaleInput | CreatePurchaseInput, learnedAliases: LearnedAlias[] = []): Promise<TransactionRecord> {
   await ensure(session);
   const payload = JSON.parse(JSON.stringify({ ...input, requestId: input.requestId ?? randomUUID() })) as CreateSaleInput | CreatePurchaseInput;
   const record = await mutate(session, (state) => {
@@ -277,7 +303,7 @@ export async function saveOfflineTransaction(session: AppSession, kind: Transact
     const duplicate = (kind === 'sale' ? view.sales : view.purchases).find((entry) => entry.requestId === payload.requestId);
     if (duplicate) return duplicate;
     const { record, movements, expectations } = buildOfflineTransaction(view, kind, payload);
-    state.commands.push({ operationId: randomUUID(), entityId: record.id, entity: kind, action: 'create', payload: { ...payload, expectedTotal: String(record.total) } as unknown as Record<string, unknown>, localRecord: record, movements, expectations, state: 'pending', attempts: 0, retryAt: 0 });
+    state.commands.push({ operationId: randomUUID(), entityId: record.id, entity: kind, action: 'create', payload: { ...payload, expectedTotal: String(record.total) } as unknown as Record<string, unknown>, localRecord: record, movements, expectations, ...(learnedAliases.length ? { learnedAliases } : {}), state: 'pending', attempts: 0, retryAt: 0 });
     return record;
   });
   void syncOffline(session);
@@ -326,5 +352,5 @@ export async function applyOfflineTransactionReview(session: AppSession, operati
 export async function refreshOfflineAccess(session: AppSession) {
   await ensure(session);
   const snapshot = await transport<OfflineSnapshot>('/sync/snapshot', { method: 'GET' }, session);
-  await mutate(session, state => { state.snapshot = snapshot; state.accessBlocked = false; reconcileTransactions(state); });
+  await mutate(session, state => { state.snapshot = withKnownAliases(snapshot, state.snapshot); state.accessBlocked = false; reconcileTransactions(state); });
 }

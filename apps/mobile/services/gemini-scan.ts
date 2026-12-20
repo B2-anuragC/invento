@@ -4,7 +4,7 @@
 import { Image as NativeImage } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { randomUUID } from 'expo-crypto';
-import type { SaleBillScan } from '@invento/shared';
+import { aliasNamesByProduct, type ProductAliasRecord, type SaleBillScan } from '@invento/shared';
 import type { BillScanSettings } from './bill-scan-settings';
 import { CATALOGUE_LIMIT, geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini, type ScanProduct } from './gemini-scan-core';
 
@@ -14,7 +14,7 @@ const imageSize = (uri: string) => new Promise<{ width: number; height: number }
   NativeImage.getSize(uri, (width, height) => resolve({ width, height }), reject);
 });
 
-export async function scanBillOnDevice(photoUri: string, shopProducts: ScanProduct[], settings: BillScanSettings): Promise<SaleBillScan> {
+export async function scanBillOnDevice(photoUri: string, shopProducts: ScanProduct[], settings: BillScanSettings, aliases: ProductAliasRecord[] = []): Promise<SaleBillScan> {
   if (!photoUri.startsWith('file:')) throw new Error('Take the photo again to scan it on this phone.');
   // Photos are saved on the phone as JPEGs at most 1600 px wide, which Gemini reads as they are.
   const [size, base64] = await Promise.all([
@@ -24,7 +24,7 @@ export async function scanBillOnDevice(photoUri: string, shopProducts: ScanProdu
   const { products, prices } = matchProducts(shopProducts);
   const catalogue = products.slice(0, CATALOGUE_LIMIT);
   const model = settings.geminiModel;
-  const request = geminiRequest(model, { base64, mimeType: 'image/jpeg', ...size }, catalogue, prices);
+  const request = geminiRequest(model, { base64, mimeType: 'image/jpeg', ...size }, catalogue, prices, aliasNamesByProduct(aliases));
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -44,5 +44,5 @@ export async function scanBillOnDevice(photoUri: string, shopProducts: ScanProdu
   }
   const answer: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(geminiErrorMessage(response.status, answer, model));
-  return proposalFromGemini(answer, { products, catalogue, image: { url: photoUri, ...size }, newId: randomUUID });
+  return proposalFromGemini(answer, { products, catalogue, image: { url: photoUri, ...size }, newId: randomUUID, aliases });
 }

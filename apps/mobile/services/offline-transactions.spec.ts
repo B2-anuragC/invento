@@ -40,7 +40,7 @@ const purchase = (id = "request_purchase_1"): CreatePurchaseInput => ({
 describe("Durable offline transactions", () => {
   let api: typeof import("./offline-catalog");
   let snapshot: OfflineSnapshot;
-  let online: boolean, loseResponse: boolean, rejectSale: boolean;
+  let online: boolean, loseResponse: boolean, rejectSale: boolean, aliasesMissing: boolean;
   let sent: { path: string; input: Record<string, unknown> }[];
   const transport = async <T>(
     path: string,
@@ -60,6 +60,13 @@ describe("Durable offline transactions", () => {
       } as LocalRecord;
       if (input.entity === "customers") snapshot.customers.push(record);
       return { record } as T;
+    }
+    if (path === "/product-aliases/learn") {
+      // An older server has no aliases endpoint.
+      if (aliasesMissing) throw Object.assign(new Error("Cannot POST /api/product-aliases/learn"), { status: 404 });
+      const saved = (input.aliases as { written: string; productId: string }[]).map((alias, index) => ({ id: `server_alias_${index}`, productId: alias.productId, sellingOptionId: null, alias: alias.written, normalized: alias.written.toLowerCase(), source: "SCAN" as const, timesConfirmed: 1, lastUsedAt: "2026-10-16T12:00:00Z" }));
+      snapshot.productAliases = [...(snapshot.productAliases ?? []), ...saved];
+      return saved as T;
     }
     if (rejectSale && path === "/sales")
       throw Object.assign(new Error("Insufficient server stock"), {
@@ -102,6 +109,7 @@ describe("Durable offline transactions", () => {
     online = true;
     loseResponse = false;
     rejectSale = false;
+    aliasesMissing = false;
     sent = [];
     snapshot = {
       schemaVersion: 1,
@@ -147,6 +155,27 @@ describe("Durable offline transactions", () => {
     await api.offlineView(session);
     online = false;
   });
+  it("uses names learned on a queued sale at once, and teaches the server after the sale syncs", async () => {
+    await api.saveOfflineTransaction(session, "sale", sale(), [{ written: "Prodct", productId: "product" }]);
+    expect((await api.offlineView(session)).productAliases).toEqual([expect.objectContaining({ normalized: "prodct", productId: "product" })]);
+    online = true;
+    await api.syncOffline(session);
+    expect(sent.find((entry) => entry.path === "/sales")?.input).not.toHaveProperty("learnedAliases");
+    expect(sent.at(-1)).toEqual({ path: "/product-aliases/learn", input: { aliases: [{ written: "Prodct", productId: "product" }] } });
+    expect((await api.offlineView(session)).productAliases).toEqual([expect.objectContaining({ id: "server_alias_0", normalized: "prodct" })]);
+  });
+
+  it("keeps a learned name on the phone when the server has no aliases yet, and never fails the sale", async () => {
+    aliasesMissing = true;
+    await api.saveOfflineTransaction(session, "sale", sale(), [{ written: "Prodct", productId: "product" }]);
+    online = true;
+    await api.syncOffline(session);
+    const view = await api.offlineView(session);
+    expect(view.sales[0]).toMatchObject({ invoiceNumber: "INV-001" });
+    expect(view.productAliases).toEqual([expect.objectContaining({ normalized: "prodct", productId: "product" })]);
+    expect(await api.offlineCommands(session)).toEqual([]);
+  });
+
   it("persists sale, exact GST and stock atomically, survives restart, then confirms one invoice", async () => {
     const saved = await api.saveOfflineTransaction(session, "sale", sale());
     await api.syncOffline(session);

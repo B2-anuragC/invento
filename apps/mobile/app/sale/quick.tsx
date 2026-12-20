@@ -8,7 +8,8 @@ import {
   type TransactionDraft,
 } from "@/services/transaction-drafts";
 import { Ionicons } from '@/components/ui/icon';
-import { discountError, sellingUnitConversion, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
+import { discountError, sellingUnitConversion, WALK_IN_PAYMENT_MESSAGE, type LearnedAlias } from "@invento/shared";
+import { aliasesStillOnBill } from "@/services/bill-scan";
 import { BarcodeScanner } from "@/components/barcode-scanner";
 import { SaleReferencePhoto } from "@/components/sale-reference-photo";
 import { receiveScannedBill, type ScannedBill } from "@/services/scan-handoff";
@@ -124,6 +125,8 @@ export default function QuickBillScreen() {
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   // The bill photo, set when this sale came from a scanned handwritten bill.
   const [referenceImage, setReferenceImage] = useState<string | undefined>();
+  // Names confirmed on the scanned bill, remembered for the next scan once this sale is saved.
+  const [learnedAliases, setLearnedAliases] = useState<LearnedAlias[]>([]);
   const [pendingScan, setPendingScan] = useState<ScannedBill | null>(null);
   const [outcome, setOutcome] = useState<"rejected" | "unknown" | null>(null);
   const [leaveAction, setLeaveAction] = useState<
@@ -181,6 +184,7 @@ export default function QuickBillScreen() {
             setDueDate(draft.dueDate);
             setMethod(draft.paymentMethod as CreateSaleInput["paymentMethod"]);
             setReferenceImage(draft.referenceImage);
+            setLearnedAliases(draft.learnedAliases ?? []);
             requestId.current = draft.requestId;
           }
         }
@@ -218,6 +222,7 @@ export default function QuickBillScreen() {
     const scanned = bill.lines.filter((line) => known.has(line.productId));
     setLines(scanned);
     setReferenceImage(bill.referenceImage);
+    setLearnedAliases(bill.learnedAliases ?? []);
     const name = bill.customerName?.trim().toLowerCase();
     const named = name ? customers.find((entry) => !entry.isWalkIn && entry.status === "ACTIVE" && entry.name.trim().toLowerCase() === name) : undefined;
     setCustomerId(named?.id ?? "");
@@ -364,6 +369,7 @@ export default function QuickBillScreen() {
       contactName: customer?.name ?? "",
       ...encodeDraftLines(lines),
       ...(referenceImage ? { referenceImage } : {}),
+      ...(learnedAliases.length ? { learnedAliases } : {}),
       chargeGst: chargeGstOn,
       paymentMode: mode,
       paidInput: paid,
@@ -391,6 +397,7 @@ export default function QuickBillScreen() {
     receipt,
     loading,
     referenceImage,
+    learnedAliases,
   ]);
   const edit = (index: number, patch: Partial<Line>) => {
     if (locked) return;
@@ -481,7 +488,7 @@ export default function QuickBillScreen() {
     };
     pendingInput.current = input;
     try {
-      const saved = await createSale(session, input);
+      const saved = await createSale(session, input, aliasesStillOnBill(learnedAliases, input.items));
       savedOnDevice.current = true;
       await clearDraft(session, "sale", "quick").catch(() =>
         setDraftMessage("Sale saved, but its draft could not be cleared."),
@@ -588,6 +595,7 @@ export default function QuickBillScreen() {
           setDiscountValue("");
           setChargeGstOn(false);
           setReferenceImage(undefined);
+          setLearnedAliases([]);
           requestId.current = requestKey();
           setRetry((n) => n + 1);
         }}

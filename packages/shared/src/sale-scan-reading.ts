@@ -3,7 +3,7 @@
 // or Gemini) and the phone (Gemini with the person's own key) read bills the
 // same way.
 import { linesTotalMismatch, type SaleBillScan, type ScanBox } from './sale-scan.js';
-import { matchLine, type MatchProduct } from './sale-scan-match.js';
+import { matchLine, type MatchAlias, type MatchProduct } from './sale-scan-match.js';
 
 export const SCAN_UNITS = ['PIECE', 'KG', 'GRAM', 'LITRE', 'MILLILITRE', 'METRE', 'SQUARE_FOOT', 'FOOT', 'PACK', 'BOX', 'DOZEN', 'OTHER'] as const;
 export type ScanUnit = (typeof SCAN_UNITS)[number];
@@ -27,7 +27,8 @@ export type BillReading = {
   written: { date: string | null; customerName: string | null; total: number | null };
 };
 
-export type CatalogueEntry = { name: string; unit: string; price: string };
+/** A product offered to the reader; `aliases` are the shop's other names for it. */
+export type CatalogueEntry = { name: string; unit: string; price: string; aliases?: string[] };
 
 /** Products sent to the reader so it can map local names; the rest are still matched by spelling. */
 export const CATALOGUE_LIMIT = 500;
@@ -46,7 +47,7 @@ For every item line on the bill, in order from top to bottom:
 - unit: one of the given codes. kg/kilo → KG, g/gm → GRAM, l/ltr → LITRE, ml → MILLILITRE, pc/pcs/nos/piece → PIECE, dz/darjan → DOZEN, pkt/packet → PACK, m/mtr → METRE, ft → FOOT, sq ft → SQUARE_FOOT, box/peti → BOX. Null when no unit is written.
 - box: the tight bounding box of the whole line in absolute pixels of the image you see, origin at the top left: x, y of the top-left corner, then width and height.
 - readConfidence: 0 to 1, how sure you are that you read this line's name and numbers correctly. Be honest: smudged or ambiguous handwriting should score below 0.7.
-- catalogIndex: the index of the shop product this item most likely is, from the catalogue in the request, considering translations, local names and abbreviations; null when nothing fits. catalogConfidence: 0 to 1 for that pick, null when catalogIndex is null.
+- catalogIndex: the index of the shop product this item most likely is, from the catalogue in the request, considering translations, local names, abbreviations and the names the shop also writes for each product; null when nothing fits. catalogConfidence: 0 to 1 for that pick, null when catalogIndex is null.
 
 Skip headings, the shop name, column titles, subtotal, discount, tax and grand-total lines; they are not items.
 written: the bill date as YYYY-MM-DD if written (else null), the customer name if written (else null), and the grand total written on the bill in rupees (else null).
@@ -55,9 +56,9 @@ isSaleBill: false if the photo is not a bill or list of sold items; then return 
 /** The request text that goes with the photo: image size, unit codes and the numbered catalogue. */
 export function billRequestText(image: { width: number; height: number }, catalogue: CatalogueEntry[]): string {
   const list = catalogue.length
-    ? catalogue.map((entry, index) => `${index} · ${entry.name} · ${entry.unit} · ₹${entry.price}`).join('\n')
+    ? catalogue.map((entry, index) => `${index} · ${entry.name} · ${entry.unit} · ₹${entry.price}${entry.aliases?.length ? ` · also written: ${entry.aliases.join(', ')}` : ''}`).join('\n')
     : '(the shop has no products yet)';
-  return `Image size: ${image.width} × ${image.height} pixels.\nUnit codes: ${SCAN_UNITS.join(', ')}.\n\nShop catalogue (index · name · unit · selling price):\n${list}\n\nRead this sale bill.`;
+  return `Image size: ${image.width} × ${image.height} pixels.\nUnit codes: ${SCAN_UNITS.join(', ')}.\n\nShop catalogue (index · name · unit · selling price · names this shop also writes for it):\n${list}\n\nRead this sale bill.`;
 }
 
 // ---- Gemini ----------------------------------------------------------------
@@ -191,8 +192,10 @@ export function buildScanProposal(input: {
   image: SaleBillScan['image'];
   seen: { width: number; height: number };
   newId: () => string;
+  /** The shop's aliases, matched after exact names and before spelling guesses. */
+  aliases?: readonly MatchAlias[];
 }): SaleBillScan {
-  const { reading, products, catalogue, image, seen, newId } = input;
+  const { reading, products, catalogue, image, seen, newId, aliases = [] } = input;
   if (!reading.isSaleBill) throw new Error(NOT_A_SALE_BILL_MESSAGE);
   const lines = reading.lines
     .filter((line) => line.name.trim() || line.text.trim())
@@ -201,7 +204,7 @@ export function buildScanProposal(input: {
       const rate = decimal(line.rate, 2);
       const amount = decimal(line.amount, 2);
       const read = Math.min(1, Math.max(0, line.readConfidence));
-      const matched = matchLine({ name: line.name || line.text, unit: line.unit, readConfidence: read, catalogIndex: line.catalogIndex, catalogConfidence: line.catalogConfidence }, products, catalogue);
+      const matched = matchLine({ name: line.name || line.text, unit: line.unit, readConfidence: read, catalogIndex: line.catalogIndex, catalogConfidence: line.catalogConfidence }, products, catalogue, aliases);
       // A line missing its quantity or price can't be sure, however well it matched.
       const complete = quantity !== null && (rate !== null || amount !== null);
       return {

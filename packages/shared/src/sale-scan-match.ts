@@ -1,7 +1,14 @@
 // Matches the item names read from a handwritten bill to the shop's products.
-// Order (docs/AI.md): exact → normalised name → fuzzy → the reader's catalogue
-// suggestion. Pure, so it is tested without a database or the AI.
+// Order (docs/AI.md): exact → normalised name → the shop's aliases → fuzzy →
+// the reader's catalogue suggestion. Pure, so it is tested without a database or the AI.
 import type { ScanMatchSource } from './sale-scan.js';
+import type { ProductAliasRecord } from './product-aliases.js';
+
+/** A shop alias as the matcher uses it. */
+export type MatchAlias = Pick<ProductAliasRecord, 'productId' | 'sellingOptionId' | 'alias' | 'normalized'>;
+
+/** An alias the shop confirmed: just below an exact name, above any spelling guess. */
+export const ALIAS_SCORE = 0.97;
 
 export type MatchProduct = {
   id: string;
@@ -77,10 +84,11 @@ export function optionForUnit(product: MatchProduct, unit: string | null): strin
   return product.sellingOptions.find((option) => option.unit === unit)?.id;
 }
 
-export function matchLine(line: ReadLine, products: MatchProduct[], catalogue: MatchProduct[]): LineMatch {
+export function matchLine(line: ReadLine, products: MatchProduct[], catalogue: MatchProduct[], aliases: readonly MatchAlias[] = []): LineMatch {
   const read = clamp(line.readConfidence);
   const name = normaliseName(line.name);
   const scores = new Map<string, { score: number; source: ScanMatchSource }>();
+  const aliasOption = new Map<string, string>();
   const consider = (productId: string, score: number, source: ScanMatchSource) => {
     const current = scores.get(productId);
     if (!current || score > current.score) scores.set(productId, { score: clamp(score), source });
@@ -93,6 +101,18 @@ export function matchLine(line: ReadLine, products: MatchProduct[], catalogue: M
       else {
         const similarity = nameSimilarity(line.name, product.name);
         if (similarity > 0.3) consider(product.id, similarity * 0.9, 'fuzzy');
+      }
+    }
+    // The shop's own names for its products, learned from earlier bills.
+    const known = new Set(products.map((product) => product.id));
+    for (const alias of aliases) {
+      if (!known.has(alias.productId)) continue;
+      if (alias.normalized === name) {
+        consider(alias.productId, ALIAS_SCORE, 'alias');
+        if (!aliasOption.has(alias.productId) && alias.sellingOptionId) aliasOption.set(alias.productId, alias.sellingOptionId);
+      } else {
+        const similarity = nameSimilarity(line.name, alias.alias);
+        if (similarity > 0.3) consider(alias.productId, similarity * 0.9, 'fuzzy');
       }
     }
   }
@@ -112,7 +132,9 @@ export function matchLine(line: ReadLine, products: MatchProduct[], catalogue: M
   // A close runner-up means the pick is a guess between two products.
   const runnerUp = ranked[1]?.[1].score ?? 0;
   const margin = best[1].score - runnerUp < 0.05 && best[1].source !== 'exact' ? 0.85 : 1;
-  const optionId = optionForUnit(product, line.unit);
+  // A written unit decides the option; without one, the option the alias stands for (e.g. a box).
+  const remembered = best[1].source === 'alias' ? aliasOption.get(product.id) : undefined;
+  const optionId = line.unit ? optionForUnit(product, line.unit) : remembered && product.sellingOptions.some((option) => option.id === remembered) ? remembered : undefined;
   return {
     match: { productId: product.id, ...(optionId ? { optionId } : {}), source: best[1].source },
     candidates,

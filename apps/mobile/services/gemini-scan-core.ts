@@ -3,7 +3,7 @@
 // gemini-scan.ts.
 import {
   billRequestText, buildScanProposal, CATALOGUE_LIMIT, GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA, geminiToBillReading, parseGeminiReading,
-  type MatchProduct, type SaleBillScan,
+  type MatchAlias, type MatchProduct, type SaleBillScan,
 } from '@invento/shared';
 
 export const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -19,7 +19,7 @@ export function matchProducts(products: ScanProduct[]): { products: MatchProduct
   };
 }
 
-export function geminiRequest(model: string, image: { base64: string; mimeType: string; width: number; height: number }, catalogue: MatchProduct[], prices: Map<string, string>) {
+export function geminiRequest(model: string, image: { base64: string; mimeType: string; width: number; height: number }, catalogue: MatchProduct[], prices: Map<string, string>, aliasNames: Map<string, string[]> = new Map()) {
   return {
     url: `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`,
     body: {
@@ -28,7 +28,7 @@ export function geminiRequest(model: string, image: { base64: string; mimeType: 
         role: 'user',
         parts: [
           { inlineData: { mimeType: image.mimeType, data: image.base64 } },
-          { text: billRequestText(image, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00' }))) },
+          { text: billRequestText(image, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00', aliases: aliasNames.get(product.id) }))) },
         ],
       }],
       generationConfig: { responseMimeType: 'application/json', responseJsonSchema: GEMINI_RESPONSE_SCHEMA, temperature: 0, maxOutputTokens: 16000 },
@@ -48,7 +48,7 @@ export function geminiErrorMessage(status: number, body: unknown, model: string)
 }
 
 /** Turns Gemini's answer into the lines to review. Throws with a message for the person when it can't. */
-export function proposalFromGemini(answer: unknown, input: { products: MatchProduct[]; catalogue: MatchProduct[]; image: SaleBillScan['image']; newId: () => string }): SaleBillScan {
+export function proposalFromGemini(answer: unknown, input: { products: MatchProduct[]; catalogue: MatchProduct[]; image: SaleBillScan['image']; newId: () => string; aliases?: readonly MatchAlias[] }): SaleBillScan {
   const response = answer as { candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>; promptFeedback?: { blockReason?: string } };
   const candidate = response?.candidates?.[0];
   if (candidate?.finishReason === 'MAX_TOKENS') throw new Error('This bill is too long to read in one photo. Photograph it in parts.');
@@ -58,7 +58,7 @@ export function proposalFromGemini(answer: unknown, input: { products: MatchProd
   try { reading = parseGeminiReading(JSON.parse(text)); }
   catch { throw new Error('Could not read the bill. Try a clearer photo.'); }
   const seen = { width: input.image.width, height: input.image.height };
-  return buildScanProposal({ reading: geminiToBillReading(reading, seen), products: input.products, catalogue: input.catalogue, image: input.image, seen, newId: input.newId });
+  return buildScanProposal({ reading: geminiToBillReading(reading, seen), products: input.products, catalogue: input.catalogue, image: input.image, seen, newId: input.newId, aliases: input.aliases });
 }
 
 export { CATALOGUE_LIMIT };

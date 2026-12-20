@@ -7,7 +7,7 @@ import { deleteOfflineState, readOfflineState, writeOfflineState } from './offli
 import type { OfflineSnapshot } from './offline-model';
 import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
 import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile } from './file-storage';
-import type { SaleBillScan } from '@invento/shared';
+import type { LearnedAlias, ProductAliasRecord, SaleBillScan } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
 import { isServerUnreachable, liveOrCachedAccess } from './access-fallback';
 export type SellingOption = { id: string; name: string; unit: string; quantity: string; sellingPrice: string; piecesPerUnit?: number };
@@ -829,15 +829,27 @@ export async function fetchInventoryActivity(session: AppSession): Promise<Inven
   return request<InventoryActivityRecord[]>('/inventory/activity', { method: 'GET' }, session);
 }
 
-export async function createSale(session: AppSession, input: CreateSaleInput): Promise<SaleRecord> {
+/**
+ * Saves a sale. `learnedAliases` are names confirmed on a scanned bill: phones
+ * queue them with the sale and send them once it syncs; the web sends them
+ * right after. They never block the sale.
+ */
+export async function createSale(session: AppSession, input: CreateSaleInput, learnedAliases: LearnedAlias[] = []): Promise<SaleRecord> {
   await assertClientPermission(session, 'sales.create');
-  if (nativeOffline) { try { return await saveOfflineTransaction(session, 'sale', input) as SaleRecord; } catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not save this bill on your device.', 422); } }
+  if (nativeOffline) { try { return await saveOfflineTransaction(session, 'sale', input, learnedAliases) as SaleRecord; } catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not save this bill on your device.', 422); } }
   const saved = await request<SaleRecord>('/sales', {
     method: 'POST',
     body: JSON.stringify(input),
   }, session);
   if (nativeOffline) { await rememberConfirmedTransaction(session, 'sale', saved).catch(() => undefined); await refreshOfflineSnapshot(session); }
+  if (learnedAliases.length) await request('/product-aliases/learn', { method: 'POST', body: JSON.stringify({ aliases: learnedAliases }) }, session).catch(() => undefined);
   return saved;
+}
+
+/** The shop's other names for its products: the device copy on phones (works offline), the server on the web. */
+export async function fetchProductAliases(session: AppSession): Promise<ProductAliasRecord[]> {
+  if (nativeOffline) return (await offlineView(session)).productAliases ?? [];
+  return request<ProductAliasRecord[]>('/product-aliases', {}, session);
 }
 
 /**

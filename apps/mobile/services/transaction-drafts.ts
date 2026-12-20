@@ -1,9 +1,12 @@
 import { localizeLegacyUploads } from './file-storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { LearnedAlias } from '@invento/shared';
 import type { AppSession, FileAttachment } from './api';
 export type TransactionDraft = {
   source?: 'quick';
   referenceImage?: string;
+  /** Names confirmed on the scanned bill this sale came from. */
+  learnedAliases?: LearnedAlias[];
   attachment?: FileAttachment;
   /** The bill's GST switch; drafts saved before it had none and start with GST off. */
   chargeGst?: boolean;
@@ -34,6 +37,8 @@ export async function readDraft(session: AppSession, kind: TransactionDraft['kin
     if (value.chargeGst !== undefined && typeof value.chargeGst !== 'boolean') return null;
     if (value.referenceImage !== undefined && (typeof value.referenceImage !== 'string' || value.referenceImage.length > 2800000 || !(/^(?:data:image\/jpeg;base64,|\/files\/[a-f0-9]{64}\/original$|file:\/\/)/.test(value.referenceImage)))) return null;
     if (value.attachment !== undefined && (value.attachment === null || typeof value.attachment !== 'object' || !['name', 'mimeType'].every((field) => typeof value.attachment[field] === 'string') || (typeof value.attachment.url !== 'string' && typeof value.attachment.base64 !== 'string') || (value.attachment.base64?.length ?? 0) > 13981016)) return null;
+    // Learned names are a bonus: a damaged list is dropped, never the draft.
+    if (value.learnedAliases !== undefined && !(Array.isArray(value.learnedAliases) && value.learnedAliases.every((entry: Record<string, unknown>) => entry && typeof entry.written === 'string' && typeof entry.productId === 'string' && (entry.sellingOptionId === undefined || entry.sellingOptionId === null || typeof entry.sellingOptionId === 'string')))) delete value.learnedAliases;
     if (raw.includes('base64')) { const migrated = await localizeLegacyUploads(value, session) as TransactionDraft; await saveDraft(session, migrated, slot); return migrated; }
     return value;
   } catch { return null; }

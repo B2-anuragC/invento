@@ -6,8 +6,8 @@ import { ActionButton, AppScreen, ConfirmationDialog, formatUnitLabel } from '@/
 import { NewProductSheet, ProductPickerSheet } from '@/components/scan-line-editor';
 import { StoredImage } from '@/components/stored-image';
 import { Ionicons } from '@/components/ui/icon';
-import { ApiError, appSession, fetchProducts, scanSaleBill, type ProductRecord } from '@/services/api';
-import { assignProduct, blockingLines, initialReviewLines, reviewLineError, reviewStatus, toQuickLines, type ReviewLine, type ReviewStatus } from '@/services/bill-scan';
+import { ApiError, appSession, fetchProductAliases, fetchProducts, scanSaleBill, type ProductRecord } from '@/services/api';
+import { assignProduct, blockingLines, initialReviewLines, reviewLineError, reviewStatus, learnedAliasesFrom, toQuickLines, type ReviewLine, type ReviewStatus } from '@/services/bill-scan';
 import { fileSource, storePickedFile } from '@/services/file-storage';
 import { formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
@@ -81,7 +81,7 @@ export default function ScanSaleBillScreen() {
       const shopProductsLoad = productsLoad.current?.catch(() => products) ?? Promise.resolve(products);
       const settings = scanSettings ?? await loadBillScanSettings();
       const [result, shopProducts] = scansOnDevice(settings)
-        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings), list] as const)
+        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings, await fetchProductAliases(session).catch(() => [])), list] as const)
         : await Promise.all([scanSaleBill(session, image), shopProductsLoad]);
       if (id !== attempt.current) return;
       setScan(result);
@@ -128,7 +128,7 @@ export default function ScanSaleBillScreen() {
   const continueToBill = () => {
     const session = appSession.current;
     if (!session?.businessId || !scan || blocking.length || !kept.length) return;
-    sendScannedBill({ lines: toQuickLines(lines), referenceImage: scan.image.url, customerName: scan.written.customerName, businessId: session.businessId });
+    sendScannedBill({ lines: toQuickLines(lines), referenceImage: scan.image.url, customerName: scan.written.customerName, learnedAliases: learnedAliasesFrom(lines), businessId: session.businessId });
     setExit(() => () => router.replace('/sale/quick'));
   };
 

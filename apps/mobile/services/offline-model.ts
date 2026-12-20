@@ -1,3 +1,4 @@
+import { mergeLearnedAliases, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
 import type { ProductExpectation, StockMovement, TransactionRecord } from './offline-transactions';
 import type { AppSession, BusinessDetails, CustomerRecord, InventoryActivityRecord, InventoryRecord, PricingAccess, ProductRecord, SupplierRecord, SaleRecord, PurchaseRecord } from './api';
 export type CatalogEntity = 'products' | 'customers' | 'suppliers';
@@ -8,11 +9,15 @@ export type OfflineSnapshot = {
   schemaVersion: 1; business: BusinessDetails; access: PricingAccess;
   products: LocalRecord[]; customers: LocalRecord[]; suppliers: LocalRecord[];
   inventory: InventoryRecord[]; inventoryActivity: InventoryActivityRecord[]; downloadedAt: string;
+  /** The shop's other names for its products; missing in snapshots from servers before aliases. */
+  productAliases?: ProductAliasRecord[];
 };
 export type OfflineCommand = {
   operationId: string; entityId: string; entity: CatalogEntity | 'opening-stock' | 'sale' | 'purchase'; action: 'create' | 'update';
   baseRevision?: number; payload: Record<string, unknown>; localRecord: LocalRecord | InventoryRecord | TransactionRecord;
   movements?: StockMovement[]; expectations?: ProductExpectation[];
+  /** Names confirmed on this bill (from a scan); sent to the server after the bill is saved. */
+  learnedAliases?: LearnedAlias[];
   state: 'pending' | 'conflict'; error?: string; attempts: number; retryAt: number;
 };
 export type OfflineState = { version: 1 | 2; accessBlocked?: boolean; snapshot: OfflineSnapshot; commands: OfflineCommand[] };
@@ -21,6 +26,11 @@ export function projectOffline(state: OfflineState): OfflineSnapshot {
   const view: OfflineSnapshot = JSON.parse(JSON.stringify(state.snapshot));
   for (const command of state.commands) {
     if (isTransactionCommand(command)) {
+      // A name learned on a bill still waiting to sync already helps the next scan on this phone.
+      if (command.learnedAliases?.length) {
+        let next = 0;
+        view.productAliases = mergeLearnedAliases(view.productAliases ?? [], command.learnedAliases, state.snapshot.downloadedAt, () => `local_${command.operationId}_${++next}`);
+      }
       const kind = command.entity === 'sale' ? 'sales' : 'purchases';
       const record = { ...command.localRecord, syncState: command.state, syncError: command.error } as TransactionRecord;
       // A server commit may already be present after a lost response. Never apply it twice.

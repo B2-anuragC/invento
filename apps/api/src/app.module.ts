@@ -23,6 +23,7 @@ import { ActivityModule } from './activity/activity.module.js';
 import { SyncModule } from './sync/sync.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { SaleScansModule } from './sale-scans/sale-scans.module.js';
+import { ProductAliasesModule } from './product-aliases/product-aliases.module.js';
 
 @Module({
   imports: [
@@ -55,6 +56,7 @@ import { SaleScansModule } from './sale-scans/sale-scans.module.js';
     SyncModule,
     ImportsModule,
     SaleScansModule,
+    ProductAliasesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

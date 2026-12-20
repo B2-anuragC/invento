@@ -1,12 +1,13 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { ProductStatus } from '@prisma/client';
-import { buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, type BillReading, type MatchProduct, type SaleBillScan } from '@invento/shared';
+import { aliasNamesByProduct, buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, type BillReading, type MatchAlias, type MatchProduct, type SaleBillScan } from '@invento/shared';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { FilesService } from '../files/files.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { BillReader, type BillImage } from './bill-reader.js';
+import { ProductAliasesService } from '../product-aliases/product-aliases.service.js';
 
 export { CATALOGUE_LIMIT, normaliseBox };
 
@@ -47,6 +48,7 @@ export class SaleScansService {
     private readonly prisma: PrismaService,
     private readonly files: FilesService,
     private readonly reader: BillReader,
+    private readonly aliases: ProductAliasesService,
   ) {}
 
   /** Reads a bill photo already uploaded to this business and proposes sale lines. Writes nothing. */
@@ -75,13 +77,15 @@ export class SaleScansService {
     const catalogue = products.slice(0, CATALOGUE_LIMIT);
     const prices = new Map(rows.map((row) => [row.id, row.sellingPrice.toFixed(2)]));
 
-    const reading = await this.reader.read(image.forReader, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00' })));
-    return this.proposal(reading, products, catalogue, { url: stored.url, width: image.width, height: image.height }, image.forReader);
+    const aliases = await this.aliases.forBusiness(businessId);
+    const names = aliasNamesByProduct(aliases);
+    const reading = await this.reader.read(image.forReader, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00', aliases: names.get(product.id) })));
+    return this.proposal(reading, products, catalogue, { url: stored.url, width: image.width, height: image.height }, image.forReader, aliases);
   }
 
-  proposal(reading: BillReading, products: MatchProduct[], catalogue: MatchProduct[], image: SaleBillScan['image'], seen: { width: number; height: number }): SaleBillScan {
+  proposal(reading: BillReading, products: MatchProduct[], catalogue: MatchProduct[], image: SaleBillScan['image'], seen: { width: number; height: number }, aliases: readonly MatchAlias[] = []): SaleBillScan {
     if (!reading.isSaleBill) throw new UnprocessableEntityException(NOT_A_SALE_BILL_MESSAGE);
-    return buildScanProposal({ reading, products, catalogue, image, seen, newId: randomUUID });
+    return buildScanProposal({ reading, products, catalogue, image, seen, newId: randomUUID, aliases });
   }
 
   /** Orients the stored photo and keeps it within Claude's limits, so boxes map onto it. */

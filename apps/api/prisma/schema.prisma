@@ -39,6 +39,7 @@ model Business {
   saleReturns           SaleReturn[]
   purchaseReturns       PurchaseReturn[]
   activityLogs          ActivityLog[]
+  productAliases        ProductAlias[]
 
   @@map("businesses")
 }
@@ -147,6 +148,7 @@ model Product {
   saleItems             SaleItem[]
   saleReturnItems       SaleReturnItem[]
   purchaseReturnItems   PurchaseReturnItem[]
+  aliases               ProductAlias[]
 
   @@unique([businessId, sku])
   @@unique([businessId, barcode])
@@ -624,4 +626,33 @@ model ActivityLog {
   @@index([businessId, entityType, createdAt])
   @@index([businessId, actorId, createdAt])
   @@map("activity_logs")
+}
+
+/// Another name a shop writes for a product on its bills, e.g. "Alu Sada" for
+/// Aluminium Silver. Learned from scanned bills the person corrected, or typed
+/// in. One meaning per name per shop: the latest confirmed product wins.
+model ProductAlias {
+  id              String   @id @default(cuid())
+  businessId      String
+  productId       String
+  /// The selling option the name stands for (e.g. a box), or null for the product's own unit.
+  sellingOptionId String?
+  /// As first written on a bill, for showing: "Alu Sada".
+  alias           String
+  /// Cleaned up for matching (normaliseAlias in @invento/shared): "alu sada".
+  normalized      String
+  /// SCAN (learned from a corrected scan) or MANUAL (typed in).
+  source          String   @default("SCAN")
+  /// How many recorded bills confirmed this meaning since it last changed.
+  timesConfirmed  Int      @default(1)
+  lastUsedAt      DateTime @default(now())
+  createdById     String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  business        Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, normalized])
+  @@index([businessId, productId])
+  @@map("product_aliases")
 }

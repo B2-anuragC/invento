@@ -1,7 +1,7 @@
 // Review of a scanned handwritten sale bill: each line the reader found becomes
 // an editable line the person checks before the bill opens in the quick sale.
 // Pure, so it is tested without the camera, the AI or the screen.
-import { confidenceBand, sellingUnitConversion, type SaleBillScan, type SaleScanLine, type ScanBox } from '@invento/shared';
+import { confidenceBand, sellingUnitConversion, type LearnedAlias, type SaleBillScan, type SaleScanLine, type ScanBox } from '@invento/shared';
 import { sameLine } from './bill-lines';
 
 type ScanProduct = { id: string; name: string; sku: string; unit: string; sellingPrice: string; status?: string; sellingOptions?: Array<{ id: string; unit: string; sellingPrice: string }> };
@@ -153,4 +153,26 @@ export function productChoices<T extends ScanProduct>(line: ReviewLine, products
   if (query) return active.filter((product) => product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query)).slice(0, 30);
   const ranked = line.scanned.candidates.map((candidate) => active.find((product) => product.id === candidate.productId)).filter((product): product is T => Boolean(product));
   return ranked.length ? ranked : [...active].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 30);
+}
+
+/**
+ * The names to remember from a reviewed bill, so the next scan matches them:
+ * every kept line with a product, except one whose exact product name or SKU
+ * was written and kept. A pack or box option is remembered only when the bill
+ * wrote no unit (the name itself meant the pack).
+ */
+export function learnedAliasesFrom(lines: ReviewLine[]): LearnedAlias[] {
+  return lines.flatMap((line) => {
+    if (!line.included || !line.productId) return [];
+    const written = (line.scanned.name || line.scanned.text).trim();
+    if (!written) return [];
+    const kept = line.scanned.match?.productId === line.productId && (line.scanned.match.optionId ?? null) === (line.optionId ?? null);
+    if (kept && (line.scanned.match?.source === 'exact' || line.scanned.match?.source === 'name')) return [];
+    return [{ written, productId: line.productId, sellingOptionId: line.scanned.unit ? null : line.optionId ?? null }];
+  });
+}
+
+/** The names that still fit the bill being saved: their product (and option) is still on it. */
+export function aliasesStillOnBill(learned: LearnedAlias[], items: Array<{ productId: string; sellingOptionId?: string }>): LearnedAlias[] {
+  return learned.filter((alias) => items.some((item) => item.productId === alias.productId && (!alias.sellingOptionId || item.sellingOptionId === alias.sellingOptionId)));
 }

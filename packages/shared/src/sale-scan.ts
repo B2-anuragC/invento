@@ -5,7 +5,7 @@
 /** A box on the bill photo, as fractions (0–1) of the image's width and height, from the top left. */
 export type ScanBox = { x: number; y: number; width: number; height: number };
 
-export type ScanMatchSource = 'exact' | 'name' | 'fuzzy' | 'ai';
+export type ScanMatchSource = 'exact' | 'name' | 'alias' | 'fuzzy' | 'ai';
 
 export type SaleScanLine = {
   id: string;

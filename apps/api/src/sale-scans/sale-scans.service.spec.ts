@@ -17,7 +17,7 @@ const reading = (extra: Partial<BillReading> = {}): BillReading => ({
   ...extra,
 });
 
-async function setup(options: { role?: string; configured?: boolean; reading?: BillReading; fileKind?: string } = {}) {
+async function setup(options: { role?: string; configured?: boolean; reading?: BillReading; fileKind?: string; aliases?: unknown[] } = {}) {
   const role = options.role ?? 'OWNER';
   const photo = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#ffffff' } }).webp().toBuffer();
   const prisma = {
@@ -40,8 +40,9 @@ async function setup(options: { role?: string; configured?: boolean; reading?: B
     read: vi.fn(async () => ({ data: photo, manifest: {}, mimeType: 'image/webp' })),
   };
   const reader = { configured: options.configured ?? true, read: vi.fn(async () => options.reading ?? reading()) };
-  const service = new SaleScansService(prisma as never, files as never, reader as never);
-  return { service, prisma, files, reader };
+  const aliases = { forBusiness: vi.fn(async () => options.aliases ?? []) };
+  const service = new SaleScansService(prisma as never, files as never, reader as never, aliases as never);
+  return { service, prisma, files, reader, aliases };
 }
 
 describe('resizedSize and normaliseBox', () => {
@@ -76,6 +77,14 @@ describe('SaleScansService.scan', () => {
     expect(scan.written).toEqual({ date: '2026-12-01', customerName: 'Ravi', total: '145' });
     expect(scan.warnings).toEqual([]);
     expect(prisma.sale.create).not.toHaveBeenCalled();
+  });
+
+  it('matches a name the shop taught it and tells the reader that name', async () => {
+    const aliases = [{ id: 'a1', businessId: 'business-1', productId: 'rice', sellingOptionId: null, alias: 'Chawal', normalized: 'chawal', source: 'SCAN', timesConfirmed: 3, lastUsedAt: new Date(), createdById: 'user-1', createdAt: new Date(), updatedAt: new Date() }];
+    const { service, reader } = await setup({ aliases });
+    const scan = await service.scan('user-1', 'business-1', IMAGE);
+    expect(reader.read).toHaveBeenCalledWith(expect.anything(), [{ name: 'Rice', unit: 'KG', price: '50.00', aliases: ['Chawal'] }, { name: 'Sugar', unit: 'KG', price: '45.00' }]);
+    expect(scan.lines[0].match).toEqual({ productId: 'rice', source: 'alias' });
   });
 
   it('warns when the lines do not add up to the written total', async () => {

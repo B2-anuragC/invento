@@ -18,3 +18,4 @@ export * from './imports.js';
 export * from './sale-scan.js';
 export * from './sale-scan-match.js';
 export * from './sale-scan-reading.js';
+export * from './product-aliases.js';

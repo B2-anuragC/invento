@@ -2,6 +2,7 @@ import { DEFAULT_DOCUMENT_PREFIX, DEFAULT_ROLE_PERMISSIONS, type DocumentSeries,
 import { randomUUID } from "expo-crypto";
 import { deleteOfflineState, readOfflineState, writeOfflineState } from "./offline-storage";
 import { buildOfflineTransaction } from "./offline-transactions";
+import { learnLocalAliases } from "./local-aliases";
 import type { OfflineSnapshot, LocalRecord } from "./offline-model";
 import type { AppSession, ApiUser, BusinessDetails, BusinessDetailsInput, SaleRecord, PurchaseRecord } from "./api";
 import { moneyValue } from "./transaction-accounting";
@@ -276,6 +277,11 @@ export function localRequest<T>(
             result = { record };
           }
           state.operations[operationKey] = result;
+        } else if (path === "/product-aliases" && method === "GET") {
+          result = snapshot.productAliases ?? [];
+        } else if (path === "/product-aliases/learn" && method === "POST") {
+          // Journaled like any change, so moving the guest shop to an account teaches the server too.
+          result = learnLocalAliases(snapshot, input.aliases, new Date().toISOString(), randomUUID);
         } else if (
           (path === "/sales" || path === "/purchases") &&
           method === "POST"

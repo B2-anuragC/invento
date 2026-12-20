@@ -3,6 +3,7 @@ import {
   requireBusinessPermission,
 } from '../auth/business-access.js';
 import { FilesService } from '../files/files.service.js';
+import { toAliasRecord } from '../product-aliases/product-aliases.service.js';
 import { createHash } from 'node:crypto';
 import {
   BadRequestException,
@@ -123,6 +124,10 @@ export class SyncService {
           },
           products: membership.permissions.includes('products.view')
             ? visibleProducts
+            : [],
+          // The shop's other names for its products, so the phone matches scans offline.
+          productAliases: membership.permissions.includes('products.view')
+            ? (await tx.productAlias.findMany({ where: { businessId } })).map(toAliasRecord)
             : [],
           customers: membership.permissions.includes('customers.view')
             ? await tx.customer.findMany({ where: { businessId } })

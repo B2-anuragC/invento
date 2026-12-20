@@ -69,6 +69,8 @@ export function operationPermission(
       )[handler] ?? null
     );
   if (controller === 'SaleScansController' && handler === 'scan') return 'sales.create';
+  if (controller === 'ProductAliasesController')
+    return ({ list: 'products.view', learn: 'sales.create', remove: 'products.update' } as Record<string, Permission>)[handler] ?? null;
   if (controller === 'ActivityController' && handler === 'list') return 'audit.view';
   if (controller === 'SyncController' && ['snapshot', 'push'].includes(handler))
     return 'business.view';
