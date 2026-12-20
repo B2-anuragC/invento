@@ -5,6 +5,7 @@ import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, l
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
 import { deleteOfflineState, readOfflineState, writeOfflineState } from './offline-storage';
 import type { OfflineSnapshot } from './offline-model';
+import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
 import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile } from './file-storage';
 import type { SaleBillScan } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
@@ -14,7 +15,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { ADJUST_PENDING_MESSAGE } from './stock-adjustment';
 import { indiaDate, lowStockRows, rangeStart, todayBillTotals, topProductDays, topProductRows, type LowStockRow, type TopProductRow } from './dashboard-summary';
-import { cachedAccess, configureOffline, forgetOfflineBusinesses, getSyncStatus, syncOffline, refreshOfflineAccess, offlineView, saveOfflineCatalog, saveOfflineOpening, saveOfflineTransaction, refreshOfflineSnapshot, rememberConfirmedTransaction } from './offline-catalog';
+import { cachedAccess, configureOffline, configureServerCheck, forgetOfflineBusinesses, getSyncStatus, syncOffline, refreshOfflineAccess, offlineView, saveOfflineCatalog, saveOfflineOpening, saveOfflineTransaction, refreshOfflineSnapshot, rememberConfirmedTransaction } from './offline-catalog';
 export { hasOfflineBusiness, syncOffline } from './offline-catalog';
 const nativeOffline = Platform.OS !== 'web';
 
@@ -1139,6 +1140,17 @@ configureOffline(async <T>(path: string, options: RequestInit, session: AppSessi
   try { return await request<T>(path, { ...options, signal: controller.signal }, session); }
   finally { clearTimeout(timeout); }
 }, () => appSession.current, localizeLegacyUploads);
+
+// Before each sync, a quick GET /health tells a server that is down apart from a slow one.
+configureServerCheck(async () => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SERVER_CHECK_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    return serverIsUp(response.ok, await response.json().catch(() => null));
+  } catch { return false; }
+  finally { clearTimeout(timeout); }
+});
 
 configureFileStorage(request, () => appSession.current, API_BASE_URL, async () => { const session = appSession.current; if (session) await renewSession(session); });
 

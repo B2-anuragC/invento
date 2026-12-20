@@ -14,8 +14,11 @@ const bootstraps = new Map<string, Promise<OfflineState>>();
 const workers = new Map<string, Promise<void>>();
 let writes: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
-export type SyncStatus = { online: boolean; syncing: boolean; pending: number; conflicts: number; lastSync: string | null; message: string };
-let status: SyncStatus = { online: true, syncing: false, pending: 0, conflicts: 0, lastSync: null, message: '' };
+/** Why the device is offline: no internet on the phone, or the server did not answer. */
+export type OfflineReason = 'network' | 'server' | null;
+export type SyncStatus = { online: boolean; offlineReason: OfflineReason; syncing: boolean; pending: number; conflicts: number; lastSync: string | null; message: string };
+let status: SyncStatus = { online: true, offlineReason: null, syncing: false, pending: 0, conflicts: 0, lastSync: null, message: '' };
+export const SERVER_UNREACHABLE_MESSAGE = 'The server cannot be reached. Working from this device. Sync will retry.';
 export const getSyncStatus = () => status;
 const incompatibleBackend = (message?: string) => !!message && /expectedTotal.*should not exist|Backend update required:/i.test(message);
 const backendUpdateMessage = 'Backend update required: this server does not support offline bill total validation. Update/restart the backend, then tap Sync now. Your bill is saved on this device.';
@@ -23,12 +26,17 @@ export function subscribeSyncStatus(listener: () => void) { listeners.add(listen
 function publish(session?: AppSession, updates: Partial<SyncStatus> = {}) {
   if (session && currentSession && offlineScope(currentSession() ?? session) !== offlineScope(session)) return;
   const state = session ? cache.get(offlineScope(session)) : undefined;
-  const next = { ...status, ...(state ? { pending: state.commands.length, conflicts: state.commands.filter((command) => command.state === 'conflict').length, lastSync: state.snapshot.downloadedAt } : {}), ...updates };
+  // Coming back online clears the reason it was offline.
+  const reason: Partial<SyncStatus> = updates.online === true ? { offlineReason: null } : {};
+  const next = { ...status, ...reason, ...(state ? { pending: state.commands.length, conflicts: state.commands.filter((command) => command.state === 'conflict').length, lastSync: state.snapshot.downloadedAt } : {}), ...updates };
   if ((Object.keys(next) as (keyof SyncStatus)[]).every((key) => Object.is(next[key], status[key]))) return;
   status = next;
   listeners.forEach((listener) => listener());
 }
 export function configureOffline(transportFn: Transport, sessionFn: () => AppSession | null, migrate?: typeof migrateUploads) { transport = transportFn; currentSession = sessionFn; if (migrate) migrateUploads = migrate; }
+let serverCheck: (() => Promise<boolean>) | undefined;
+/** A quick check that the server is up, run before each sync so a server that is down is not waited on. */
+export function configureServerCheck(check: (() => Promise<boolean>) | undefined) { serverCheck = check; }
 function stillActive(session: AppSession) { const active = currentSession?.(); return active && offlineScope(active) === offlineScope(session); }
 function serialized<T>(work: () => Promise<T>): Promise<T> {
   const result = writes.catch(() => {}).then(work); writes = result; return result;
@@ -113,7 +121,11 @@ export async function forgetOfflineBusinesses(userId: string, businessIds: strin
   });
   publish(undefined, { pending: 0, conflicts: 0, message: '' });
 }
-export function setOfflineConnectivity(online: boolean) { publish(undefined, { online }); }
+/** From the phone's network state. Getting the internet back clears only an offline caused by the network: a server that was unreachable stays so until a sync reaches it. */
+export function setOfflineConnectivity(online: boolean) {
+  if (!online) publish(undefined, { online: false, offlineReason: 'network' });
+  else if (status.offlineReason === 'network') publish(undefined, { online: true });
+}
 
 export async function syncOffline(session: AppSession, force = false): Promise<void> {
   if (!session.businessId || !stillActive(session)) return;
@@ -122,6 +134,10 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
   const work = (async () => {
     publish(session, { syncing: true });
     try {
+      if (serverCheck && !(await serverCheck())) {
+        publish(session, { online: false, offlineReason: 'server', message: SERVER_UNREACHABLE_MESSAGE });
+        return;
+      }
       await ensure(session);
       if (!stillActive(session)) return;
       // Full replacement avoids timestamp/cursor gaps in this initial milestone.
@@ -181,7 +197,7 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
     } catch (error) {
       const code = (error as { status?: number }).status;
       if (code === 403 && await load(session)) await mutate(session, (state) => { state.accessBlocked = true; }).catch(() => undefined);
-      publish(session, { online: false, message: code === 401 || code === 403 ? 'Sign in or restore business access to synchronize. Local work is retained.' : 'Working from this device. Sync will retry when the API is reachable.' });
+      publish(session, { online: false, offlineReason: code === 401 || code === 403 ? null : 'server', message: code === 401 || code === 403 ? 'Sign in or restore business access to synchronize. Local work is retained.' : 'Working from this device. Sync will retry when the API is reachable.' });
     } finally { publish(session, { syncing: false }); }
   })().finally(() => { workers.delete(scope); });
   workers.set(scope, work); return work;
