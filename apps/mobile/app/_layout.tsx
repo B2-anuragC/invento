@@ -1,5 +1,6 @@
 import { PermissionsProvider } from '@/services/permissions';
 import { CameraRecoveryNotice } from "@/components/camera-photo";
+import { ShareToGallery } from "@/components/share-to-gallery";
 import { DefaultTheme, ThemeProvider, Stack, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { Platform, View } from "react-native";
@@ -44,6 +45,7 @@ export default function RootLayout() {
         <View style={{ flex: 1, minHeight: 0 }}>
           <OfflineSyncStatus />
           <CameraRecoveryNotice />
+          <ShareToGallery />
           <Stack
             screenOptions={{
               headerShown: false,
@@ -91,6 +93,10 @@ export default function RootLayout() {
             />
             <Stack.Screen
               name="people/[kind]/[id]"
+              options={{ headerShown: false, animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name="gallery/[id]"
               options={{ headerShown: false, animation: "slide_from_right" }}
             />
             <Stack.Screen

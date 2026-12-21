@@ -59,7 +59,22 @@
           "recordAudioAndroid": false
         }
       ],
-      "./plugins/with-local-only-android"
+      "./plugins/with-local-only-android",
+      "./plugins/with-debug-keystore",
+      [
+        "expo-share-intent",
+        {
+          "androidIntentFilters": [
+            "image/*",
+            "application/pdf"
+          ],
+          "androidMultiIntentFilters": [
+            "image/*",
+            "application/pdf"
+          ],
+          "disableIOS": true
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

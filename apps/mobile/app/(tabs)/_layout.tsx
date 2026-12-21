@@ -107,6 +107,14 @@ export default function TabLayout() {
           tabBarIcon: ({ color }) => <IconSymbol size={23} name="person.2.fill" color={color} />,
         }}
       />
+      <Tabs.Screen
+        name="gallery"
+        options={{
+          title: 'Gallery',
+          href: Platform.OS === 'web' ? null : undefined,
+          tabBarIcon: ({ color }) => <IconSymbol size={23} name="photo.on.rectangle" color={color} />,
+        }}
+      />
       <Tabs.Screen name="inventory" options={{ href: null }} />
       <Tabs.Screen name="profile" options={{ href: null }} />
     </Tabs>

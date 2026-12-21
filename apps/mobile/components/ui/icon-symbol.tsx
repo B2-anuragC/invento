@@ -23,6 +23,7 @@ const MAPPING = {
   'cart.fill': 'shopping-cart',
   'shippingbox.fill': 'inventory-2',
   'person.fill': 'person',
+  'photo.on.rectangle': 'photo-library',
 } satisfies Record<string, ComponentProps<typeof MaterialIcons>['name']>;
 
 type IconSymbolName = keyof typeof MAPPING;
