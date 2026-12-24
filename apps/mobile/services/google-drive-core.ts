@@ -24,10 +24,41 @@ export type DriveFile = {
 
 export type DriveFileList = { files: DriveFile[]; nextPageToken?: string };
 
-/** Images and PDFs are what the Gallery keeps. */
-export function isGalleryFileType(mimeType: string | null | undefined): boolean {
+export const SHEET_MIME_TYPES = [
+  'text/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+] as const;
+const CSV_ALIASES = ['text/comma-separated-values', 'application/csv', 'text/x-csv', 'application/x-csv'];
+
+export type GalleryFileKind = 'image' | 'pdf' | 'sheet';
+
+/**
+ * The type to store a file as. Phones label CSV files several ways, and
+ * pickers sometimes give a generic type, so the file name's extension decides
+ * when the type alone does not.
+ */
+export function galleryMimeType(mimeType: string | null | undefined, name?: string | null): string {
+  const type = (mimeType ?? '').toLowerCase().split(';')[0].trim();
+  const extension = (name ?? '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? '';
+  if (CSV_ALIASES.includes(type) || extension === 'csv') return 'text/csv';
+  if (extension === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (extension === 'xls') return 'application/vnd.ms-excel';
+  if (extension === 'pdf' && (!type || type === 'application/octet-stream')) return 'application/pdf';
+  return type;
+}
+
+/** Photos, PDFs and spreadsheets (Excel, CSV) are what the Gallery keeps. */
+export function galleryFileKind(mimeType: string | null | undefined): GalleryFileKind | null {
   const type = (mimeType ?? '').toLowerCase();
-  return type.startsWith('image/') || type === 'application/pdf';
+  if (type.startsWith('image/')) return 'image';
+  if (type === 'application/pdf') return 'pdf';
+  if ((SHEET_MIME_TYPES as readonly string[]).includes(type)) return 'sheet';
+  return null;
+}
+
+export function isGalleryFileType(mimeType: string | null | undefined): boolean {
+  return galleryFileKind(mimeType) !== null;
 }
 
 /** Quotes a value for a Drive search query. */
@@ -131,7 +162,7 @@ export function isRetryableDriveStatus(status: number): boolean {
   return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
 }
 
-const EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif', 'application/pdf': 'pdf' };
+const EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif', 'application/pdf': 'pdf', 'text/csv': 'csv', 'application/vnd.ms-excel': 'xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx' };
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
@@ -144,5 +175,6 @@ export function galleryFileName(original: string | null | undefined, mimeType: s
   const base = (original ?? '').split(/[\\/]/).pop()?.replace(/[\u0000-\u001f<>:"|?*]/g, '').trim() ?? '';
   if (base && !/^[0-9a-f-]{20,}(\.\w+)?$/i.test(base)) return /\.[a-z0-9]{2,5}$/i.test(base) ? base.slice(0, 120) : `${base.slice(0, 110)}.${extension}`;
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-  return `${mimeType === 'application/pdf' ? 'Document' : 'Photo'} ${stamp}.${extension}`;
+  const kind = galleryFileKind(mimeType);
+  return `${kind === 'pdf' ? 'Document' : kind === 'sheet' ? 'Sheet' : 'Photo'} ${stamp}.${extension}`;
 }

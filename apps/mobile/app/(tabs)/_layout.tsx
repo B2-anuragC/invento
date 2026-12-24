@@ -11,7 +11,7 @@ import { appSession, restoreSession } from '@/services/api';
 
 export default function TabLayout() {
   const router = useRouter();
-  const { can } = usePermissions();
+  const { can, access } = usePermissions();
   const insets = useSafeAreaInsets();
   const [checkingSession, setCheckingSession] = useState(true);
 
@@ -111,7 +111,8 @@ export default function TabLayout() {
         name="gallery"
         options={{
           title: 'Gallery',
-          href: Platform.OS === 'web' ? null : undefined,
+          // Shown with the other tabs once the role has loaded, not alone before it.
+          href: Platform.OS === 'web' || !access ? null : undefined,
           tabBarIcon: ({ color }) => <IconSymbol size={23} name="photo.on.rectangle" color={color} />,
         }}
       />

@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Android 11+ only lets an app see other apps it names here. -->
+  <queries>
+    <package android:name="com.whatsapp" />
+    <package android:name="com.whatsapp.w4b" />
+  </queries>
+  <application>
+    <provider
+      android:name="expo.modules.inventonative.InventoFileProvider"
+      android:authorities="${applicationId}.InventoFileProvider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/invento_file_paths" />
+    </provider>
+  </application>
+</manifest>

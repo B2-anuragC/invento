@@ -13,7 +13,7 @@ import { InAppCamera } from '@/components/in-app-camera';
 import { CameraAccessPrompt, useCameraAccess } from '@/components/barcode-scanner';
 import { DriveAccountCard, useDriveAccount } from '@/components/drive-account-card';
 import { driveAvailable, driveImageHeaders, listDriveFiles, uploadQueue } from '@/services/google-drive';
-import type { DriveFile } from '@/services/google-drive-core';
+import { galleryFileKind, SHEET_MIME_TYPES, type DriveFile } from '@/services/google-drive-core';
 import type { IncomingFile, QueuedUpload } from '@/services/drive-upload-queue';
 
 type Tile = { key: string; kind: 'drive'; file: DriveFile } | { key: string; kind: 'queued'; item: QueuedUpload };
@@ -95,7 +95,7 @@ export default function GalleryScreen() {
   };
   const pickDocuments = async () => {
     setAddOpen(false);
-    const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'image/*'], multiple: true, copyToCacheDirectory: true });
+    const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'image/*', ...SHEET_MIME_TYPES, 'text/comma-separated-values'], multiple: true, copyToCacheDirectory: true });
     if (result.canceled) return;
     await addFiles(result.assets.map((asset) => ({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size })));
   };
@@ -128,7 +128,7 @@ export default function GalleryScreen() {
   if (!driveAvailable) {
     return <AppScreen><View style={styles.padded}>
       <ListHeader title="Gallery" />
-      <Text style={styles.body}>The Gallery saves photos and PDF files to your Google Drive. It is available in the Invento Android app.</Text>
+      <Text style={styles.body}>The Gallery saves photos, PDFs and spreadsheets to your Google Drive. It is available in the Invento Android app.</Text>
     </View></AppScreen>;
   }
 
@@ -138,7 +138,7 @@ export default function GalleryScreen() {
       const { item } = tile;
       return (
         <Pressable accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.failed ? 'upload failed' : 'waiting to upload'}`} onPress={() => queuedAction(item)} style={[styles.tile, size]}>
-          {item.mimeType.startsWith('image/') ? <Image source={{ uri: item.localUri }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <DocumentFace name={item.name} />}
+          {item.mimeType.startsWith('image/') ? <Image source={{ uri: item.localUri }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <DocumentFace name={item.name} mimeType={item.mimeType} />}
           <View style={[styles.badge, item.failed ? styles.badgeFailed : styles.badgeWaiting]}>
             <Ionicons name={item.failed ? 'alert-circle' : 'time-outline'} size={12} color="#FFFFFF" />
             <Text style={styles.badgeText}>{item.failed ? 'Failed' : 'Waiting'}</Text>
@@ -147,18 +147,20 @@ export default function GalleryScreen() {
       );
     }
     const { file } = tile;
-    const isImage = file.mimeType.startsWith('image/');
+    const kind = galleryFileKind(file.mimeType);
+    const isImage = kind === 'image';
+    const label = isImage ? 'Photo' : kind === 'pdf' ? 'PDF' : 'Spreadsheet';
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${isImage ? 'Photo' : 'PDF'} ${file.name}`}
+        accessibilityLabel={`${label} ${file.name}`}
         onPress={() => router.push({ pathname: '/gallery/[id]', params: { id: file.id, name: file.name, mimeType: file.mimeType, link: file.webViewLink ?? '' } })}
         style={[styles.tile, size]}
       >
         {file.thumbnailLink && headers ? (
           <Image source={{ uri: file.thumbnailLink, headers }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={file.id} transition={150} />
-        ) : isImage ? <View style={styles.placeholder}><Ionicons name="image-outline" size={28} color={appColors.muted} /></View> : <DocumentFace name={file.name} />}
-        {!isImage && file.thumbnailLink ? <View style={[styles.badge, styles.badgePdf]}><Text style={styles.badgeText}>PDF</Text></View> : null}
+        ) : isImage ? <View style={styles.placeholder}><Ionicons name="image-outline" size={28} color={appColors.muted} /></View> : <DocumentFace name={file.name} mimeType={file.mimeType} />}
+        {!isImage && file.thumbnailLink ? <View style={[styles.badge, kind === 'sheet' ? styles.badgeSheet : styles.badgePdf]}><Text style={styles.badgeText}>{kind === 'sheet' ? sheetLabel(file.mimeType) : 'PDF'}</Text></View> : null}
       </Pressable>
     );
   };
@@ -195,7 +197,7 @@ export default function GalleryScreen() {
           <View style={styles.empty}>
             <Ionicons name="images-outline" size={40} color={appColors.muted} />
             <Text style={styles.label}>No files yet</Text>
-            <Text style={styles.meta}>Tap Add to take a photo or choose a file, or share photos and PDFs to Invento from any app.</Text>
+            <Text style={styles.meta}>Tap Add to take a photo or choose a file, or share photos, PDFs and spreadsheets to Invento from any app.</Text>
           </View>
         )) : null}
         ListFooterComponent={loadingMore ? <ActivityIndicator color={appColors.primary} /> : null}
@@ -208,7 +210,7 @@ export default function GalleryScreen() {
             <Text accessibilityRole="header" style={styles.sheetTitle}>Add to Gallery</Text>
             <SheetOption icon="camera-outline" label="Take photo" onPress={() => void takePhoto()} />
             <SheetOption icon="images-outline" label="Choose photos" onPress={() => void pickPhotos()} />
-            <SheetOption icon="document-outline" label="Choose PDF or file" onPress={() => void pickDocuments()} />
+            <SheetOption icon="document-outline" label="Choose PDF, Excel or CSV" onPress={() => void pickDocuments()} />
           </View>
         </View>
       </Modal>
@@ -217,10 +219,14 @@ export default function GalleryScreen() {
   );
 }
 
-function DocumentFace({ name }: { name: string }) {
+const sheetLabel = (mimeType: string) => (mimeType === 'text/csv' ? 'CSV' : 'Excel');
+
+function DocumentFace({ name, mimeType }: { name: string; mimeType: string }) {
+  const sheet = galleryFileKind(mimeType) === 'sheet';
   return (
     <View style={styles.placeholder}>
-      <Ionicons name="document-text-outline" size={30} color="#A74737" />
+      <Ionicons name={sheet ? 'grid-outline' : 'document-text-outline'} size={30} color={sheet ? '#1D6F42' : '#A74737'} />
+      {sheet ? <Text style={styles.docType}>{sheetLabel(mimeType)}</Text> : null}
       <Text numberOfLines={2} style={styles.docName}>{name}</Text>
     </View>
   );
@@ -248,6 +254,8 @@ const styles = StyleSheet.create({
   badgeWaiting: { backgroundColor: 'rgba(17,24,39,0.75)' },
   badgeFailed: { backgroundColor: '#B42318' },
   badgePdf: { backgroundColor: '#A74737' },
+  badgeSheet: { backgroundColor: '#1D6F42' },
+  docType: { fontSize: 10, fontWeight: '700', color: '#1D6F42' },
   badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
   empty: { alignItems: 'center', gap: 8, paddingVertical: 48, paddingHorizontal: 24 },
   label: { fontSize: 16, fontWeight: '700', color: appColors.text },

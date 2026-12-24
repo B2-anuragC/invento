@@ -33,8 +33,8 @@ export function ShareToGallery() {
         const result = await uploadQueue.add(files.map((file) => ({ uri: file.path, name: file.fileName, mimeType: file.mimeType, size: file.size })));
         const count = result.added.length;
         setMessage(count
-          ? `Saving ${count} file${count === 1 ? '' : 's'} to Google Drive…${result.skipped.length ? ` ${result.skipped.length} skipped (only photos and PDFs up to 20 MB).` : ''}`
-          : 'Only photos and PDF files up to 20 MB can be saved to the Gallery.');
+          ? `Saving ${count} file${count === 1 ? '' : 's'} to Google Drive…${result.skipped.length ? ` ${result.skipped.length} skipped (only photos, PDF, Excel and CSV files up to 20 MB).` : ''}`
+          : 'Only photos, PDF, Excel and CSV files up to 20 MB can be saved to the Gallery.');
         if (count) {
           router.navigate('/(tabs)/gallery');
           const drained = await uploadQueue.drain();

@@ -11,7 +11,7 @@ export default function GoogleDriveSettingsScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         <ScreenHeading title="Google Drive" subtitle="Where the Gallery saves photos and files" />
         {driveAvailable ? <DriveAccountCard account={account} checking={checking} /> : <Text style={styles.body}>Saving to Google Drive is available in the Invento Android app.</Text>}
-        <Text style={styles.body}>Each phone connects its own Google account. Files go to the “Invento” folder in that account’s Drive and are never sent to the Invento server. Photos and PDF files shared to Invento from other apps are saved there too.</Text>
+        <Text style={styles.body}>Each phone connects its own Google account. Files go to the “Invento” folder in that account’s Drive and are never sent to the Invento server. Photos, PDFs, Excel and CSV files shared to Invento from other apps are saved there too.</Text>
       </ScrollView>
     </AppScreen>
   );

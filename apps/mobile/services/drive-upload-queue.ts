@@ -3,7 +3,7 @@
 // listed in a small saved queue, and uploaded when Drive is connected and the
 // phone is online. A failed upload stays queued; the copy is deleted only
 // after Drive has the file.
-import { galleryFileName, isGalleryFileType, isRetryableDriveStatus, DRIVE_MAX_FILE_BYTES, type DriveFile } from './google-drive-core';
+import { galleryFileName, galleryMimeType, isGalleryFileType, isRetryableDriveStatus, DRIVE_MAX_FILE_BYTES, type DriveFile } from './google-drive-core';
 
 export type QueuedUpload = {
   id: string;
@@ -61,9 +61,9 @@ export function createUploadQueue(deps: UploadQueueDeps) {
     const added: QueuedUpload[] = [];
     const skipped: AddResult['skipped'] = [];
     for (const file of files) {
-      const mimeType = (file.mimeType ?? '').toLowerCase();
+      const mimeType = galleryMimeType(file.mimeType, file.name);
       const name = galleryFileName(file.name, mimeType || 'application/octet-stream', deps.now());
-      if (!isGalleryFileType(mimeType)) { skipped.push({ name, reason: 'Only photos and PDF files can be saved.' }); continue; }
+      if (!isGalleryFileType(mimeType)) { skipped.push({ name, reason: 'Only photos, PDF, Excel and CSV files can be saved.' }); continue; }
       if (file.size && file.size > DRIVE_MAX_FILE_BYTES) { skipped.push({ name, reason: 'Files up to 20 MB can be saved.' }); continue; }
       const id = deps.newId();
       try {

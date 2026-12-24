@@ -44,7 +44,7 @@ export function DriveAccountCard({ account, checking, compact = false }: { accou
       <View style={styles.card}>
         <View style={styles.iconCircle}><Ionicons name="cloud-upload-outline" size={28} color={appColors.primary} /></View>
         <Text accessibilityRole="header" style={styles.title}>Connect Google Drive</Text>
-        <Text style={styles.body}>Photos and PDF files you add here are saved in an “Invento” folder in your own Google Drive. Invento can only see the files it saves there.</Text>
+        <Text style={styles.body}>Photos, PDFs and spreadsheets you add here are saved in an “Invento” folder in your own Google Drive. Invento can only see the files it saves there.</Text>
         <ActionButton title={busy ? 'Connecting…' : 'Connect Google account'} onPress={() => void connect()} disabled={busy} fullWidth />
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       </View>

@@ -66,11 +66,19 @@
         {
           "androidIntentFilters": [
             "image/*",
-            "application/pdf"
+            "application/pdf",
+            "text/csv",
+            "text/comma-separated-values",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           ],
           "androidMultiIntentFilters": [
             "image/*",
-            "application/pdf"
+            "application/pdf",
+            "text/csv",
+            "text/comma-separated-values",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           ],
           "disableIOS": true
         }

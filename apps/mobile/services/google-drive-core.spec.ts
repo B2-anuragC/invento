@@ -3,7 +3,9 @@ import {
   createFolderRequest,
   driveErrorMessage,
   folderSearchUrl,
+  galleryFileKind,
   galleryFileName,
+  galleryMimeType,
   isGalleryFileType,
   isRetryableDriveStatus,
   listFilesUrl,
@@ -67,7 +69,23 @@ describe('Google Drive requests for the Gallery', () => {
     expect(() => parseDriveFile({})).toThrow();
   });
 
-  it('accepts images and PDFs only', () => {
+  it('accepts Excel and CSV however the phone labels them', () => {
+    expect(galleryMimeType('text/comma-separated-values', 'stock.csv')).toBe('text/csv');
+    expect(galleryMimeType('application/octet-stream', 'Rates.CSV')).toBe('text/csv');
+    expect(galleryMimeType('text/plain', 'export.csv')).toBe('text/csv');
+    expect(galleryMimeType('application/octet-stream', 'Stock.xlsx')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(galleryMimeType('', 'old.xls')).toBe('application/vnd.ms-excel');
+    expect(galleryMimeType('application/octet-stream', 'bill.pdf')).toBe('application/pdf');
+    expect(galleryMimeType('IMAGE/JPEG', 'x.jpg')).toBe('image/jpeg');
+    expect(galleryFileKind('text/csv')).toBe('sheet');
+    expect(galleryFileKind('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')).toBe('sheet');
+    expect(galleryFileKind('application/pdf')).toBe('pdf');
+    expect(galleryFileKind('image/png')).toBe('image');
+    expect(galleryFileKind('application/zip')).toBeNull();
+    expect(galleryFileName(null, 'text/csv', new Date(2026, 11, 24, 8, 0, 0))).toBe('Sheet 2026-12-24 08-00-00.csv');
+  });
+
+  it('accepts images, PDFs and spreadsheets only', () => {
     expect(isGalleryFileType('image/heic')).toBe(true);
     expect(isGalleryFileType('application/pdf')).toBe(true);
     expect(isGalleryFileType('video/mp4')).toBe(false);
