@@ -632,6 +632,28 @@ export async function logoutSession(session: AppSession): Promise<void> {
   }
 }
 
+export type DeletedAccount = { deleted: true; shops: { businessId: string; name: string; outcome: 'deleted' | 'left' }[] };
+/**
+ * Deletes the signed-in account on the server (it asks for the password),
+ * then removes everything this phone kept for it, unsynced changes included,
+ * and signs out. Needs a connection: the account lives on the server.
+ */
+export async function deleteAccount(session: AppSession, password: string): Promise<DeletedAccount> {
+  if (isDeviceOnly(session)) throw new Error('A guest shop has no account. Use Delete guest shop instead.');
+  let result: DeletedAccount;
+  try {
+    result = await request<DeletedAccount>('/auth/delete-account', { method: 'POST', body: JSON.stringify({ password }) }, session);
+  } catch (error) {
+    if (isServerUnreachable(error)) throw new Error('Deleting your account needs a connection. Try again when you are online.');
+    throw error;
+  }
+  const businessIds = [...new Set([session.businessId, ...result.shops.map((shop) => shop.businessId)].filter((id): id is string => Boolean(id)))];
+  if (nativeOffline) await forgetOfflineBusinesses(session.user.id, businessIds).catch(() => undefined);
+  appSession.current = null;
+  await clearPersistedSession();
+  return result;
+}
+
 export async function fetchBusinesses(session: AppSession): Promise<BusinessMembership[]> {
   return request<BusinessMembership[]>('/businesses', { method: 'GET' }, session);
 }

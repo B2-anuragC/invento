@@ -63,6 +63,22 @@ export async function login(
   );
   return startSession(session);
 }
+/**
+ * Deletes an account from the web (the link Play asks for): signs in with the
+ * email and password, then asks the server to delete it. The panel session is
+ * not started, and nothing is kept afterwards.
+ */
+export async function deleteAccountWithPassword(email: string, password: string): Promise<{ shops: { name: string; outcome: "deleted" | "left" }[] }> {
+  const session = await parse<{ accessToken: string; refreshToken: string }>(
+    await send("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  );
+  const response = await fetch(`${base}/auth/delete-account`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.accessToken}` },
+    body: JSON.stringify({ password }),
+  }).catch((error) => { throw new Error(networkErrorMessage(error)); });
+  return parse(response);
+}
 // An account without a shop is let in too: it can only open shop setup.
 async function startSession(session: {
   accessToken: string;

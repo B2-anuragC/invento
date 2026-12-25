@@ -26,6 +26,7 @@ const FIXED: Record<string, string> = {
   '/settings/shop': 'Shop details',
   '/settings/sync': 'Sync status',
   '/settings/google-drive': 'Google Drive',
+  '/settings/delete-account': 'Delete account',
   '/guest/account': 'Move to an account',
   '/calculator/glass': 'Glass calculator',
   '/modal': 'Invento',

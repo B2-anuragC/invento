@@ -211,6 +211,7 @@ export default function ProfileScreen() {
           <ActionButton title={loggingOut ? 'Signing out…' : guest ? 'Leave guest mode' : 'Log out'} onPress={() => guest ? setConfirming('logout') : void handleLogout()} disabled={loggingOut || saving} />
           {guest ? <ActionButton title="Create account and move this shop" onPress={() => router.push('/guest/account')} disabled={loggingOut || saving} /> : null}
           {guest ? <ActionButton title="Delete guest shop" variant="danger" onPress={() => setConfirming('delete')} disabled={loggingOut || saving} /> : null}
+          {guest ? null : <ActionButton title="Delete account" variant="danger" onPress={() => router.push('/settings/delete-account')} disabled={loggingOut || saving} />}
         </View>
         <ConfirmationDialog visible={confirming === 'logout'} title="Leave guest mode?" message="Your guest shop stays on this phone. Choose Continue as guest on the sign-in screen to open it again." confirmLabel="Leave guest mode" cancelLabel="Stay" onConfirm={() => void handleLogout()} onCancel={() => setConfirming(null)} />
         <ConfirmationDialog danger visible={confirming === 'delete'} title={`Delete ${appSession.current?.businessName ?? 'your guest shop'}?`} message="This deletes the shop from this phone with all its products, customers, suppliers, stock, bills and payments. It was never uploaded, so it cannot be brought back." confirmLabel="Delete shop" cancelLabel="Keep shop" onConfirm={() => void handleDeleteGuestShop()} onCancel={() => setConfirming(null)} />

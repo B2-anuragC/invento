@@ -22,3 +22,8 @@ export class UpdateProfileDto {
   @ApiProperty() @IsString() @MinLength(2) @Matches(/\S/) @MaxLength(100) name!: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @IsPhone() @MaxLength(30) phone?: string;
 }
+
+export class DeleteAccountDto {
+  /** The account's password, asked again before it is deleted. */
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(200) password!: string;
+}

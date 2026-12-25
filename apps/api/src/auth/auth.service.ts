@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { hashPassword, hashToken, signToken, verifyPassword, verifyToken } from './auth.crypto.js';
 import type { AccessTokenPayload, AuthenticatedUser, RefreshTokenPayload } from './auth.types.js';
 import { randomUUID } from 'node:crypto';
+import { eraseAccount } from './account-deletion.js';
 
 @Injectable()
 export class AuthService {
@@ -68,6 +69,19 @@ export class AuthService {
       data: { name: input.name.trim(), phone: input.phone?.trim() || null },
       select: { id: true, name: true, email: true, phone: true, avatarUrl: true },
     });
+  }
+
+  /**
+   * Deletes the person's account after checking their password (so a phone
+   * left unlocked cannot do it): see eraseAccount for what happens to their
+   * shops and data. Play requires apps with accounts to offer this.
+   */
+  async deleteAccount(userId: string, password: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, passwordHash: true } });
+    if (!user?.isActive) throw new UnauthorizedException('User account is inactive or does not exist.');
+    if (!(await verifyPassword(password, user.passwordHash))) throw new UnauthorizedException('That password is not right.');
+    const shops = await this.prisma.$transaction((tx) => eraseAccount(tx, userId), { timeout: 60_000 });
+    return { deleted: true, shops };
   }
 
   verifyAccessToken(token: string, secret: string): AuthenticatedUser {

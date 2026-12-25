@@ -6,6 +6,7 @@ import { Overview, Directory, Detail, Audit } from "./pages";
 import { ShopWorkspace } from "./shop";
 import { platformPageTitle, signedOutPageTitle } from "./page-title";
 import { AuthLayout, RegisterPage, ShopSetupPage } from "./onboarding";
+import { DeleteAccountPage } from "./delete-account";
 import { entryRoute, guardRoute } from "./registration";
 import "./style.css";
 
@@ -47,6 +48,8 @@ function App() {
     await logout();
     setAccess(null);
   };
+  // Open to anyone, signed in or not: the account deletion link for Google Play.
+  if (route === "/delete-account") return <DeleteAccountPage />;
   if (!access && shown === "/register")
     return (
       <RegisterPage

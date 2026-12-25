@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthService } from './auth.service.js';
 import { AccessTokenGuard } from './auth.guard.js';
-import { LoginDto, RefreshDto, RegisterDto, UpdateProfileDto } from './dto/auth.dto.js';
+import { DeleteAccountDto, LoginDto, RefreshDto, RegisterDto, UpdateProfileDto } from './dto/auth.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 @ApiTags('Authentication')
@@ -46,5 +46,13 @@ export class AuthController {
   @Patch('me')
   updateMe(@Req() req: Request, @Body() dto: UpdateProfileDto) {
     return this.auth.updateProfile(req.user.id, dto);
+  }
+
+  /** Deletes the signed-in person's account (with their password). */
+  @ApiBearerAuth()
+  @UseGuards(AccessTokenGuard)
+  @Post('delete-account')
+  deleteAccount(@Req() req: Request, @Body() dto: DeleteAccountDto) {
+    return this.auth.deleteAccount(req.user.id, dto.password);
   }
 }
