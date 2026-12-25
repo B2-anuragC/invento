@@ -4,7 +4,7 @@ import { appSession, cancelBill, type PurchaseRecord, type SaleRecord } from '@/
 import { formatMoney } from '@/services/format';
 import { paymentMethodLabel } from '@/services/payment-methods';
 
-/** Asks why a saved bill is cancelled and how money already paid goes back. Needs a connection. */
+/** Asks why a saved bill is cancelled and how money already paid goes back. Saved on the phone and sent with the next sync. */
 export function CancelBillModal({ kind, id, number, paid, paidMethod, onClose, onCancelled }: { kind: 'sale' | 'purchase'; id: string; number: string; paid: number; paidMethod?: string; onClose: () => void; onCancelled: (record: SaleRecord | PurchaseRecord) => void }) {
   const [reason, setReason] = useState('');
   const [method, setMethod] = useState(paidMethod ?? 'CASH');

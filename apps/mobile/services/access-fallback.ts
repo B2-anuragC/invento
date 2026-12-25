@@ -33,6 +33,19 @@ export async function liveOrCachedAccess(
 }
 
 /**
+ * Permissions for the phone: the copy saved with the business, which every sync
+ * refreshes. The server is asked only when nothing is saved yet (before the first
+ * download, or after the server revoked access and the copy was dropped).
+ */
+export async function savedOrLiveAccess(
+  saved: () => Promise<EffectiveAccess | null>,
+  live: () => Promise<EffectiveAccess>,
+): Promise<EffectiveAccess> {
+  const access = await saved().catch(() => null);
+  return access ?? liveOrCachedAccess(live, saved);
+}
+
+/**
  * Whether a refreshed access record grants exactly what the current one does.
  * The provider keeps the existing object in that case, so the periodic refresh
  * does not re-render or reload every screen that depends on permissions.

@@ -4,11 +4,13 @@ import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-nat
 import NetInfo from '@react-native-community/netinfo';
 import { useRouter } from 'expo-router';
 import { appSession } from '@/services/api';
-import { getSyncStatus, setOfflineConnectivity, subscribeSyncStatus, syncOffline, type SyncStatus } from '@/services/offline-catalog';
-import { SYNC_INTERVAL_MS, syncDue } from '@/services/sync-schedule';
+import { getSyncStatus, lastDownloadedAt, setOfflineConnectivity, subscribeSyncStatus, syncOffline, type SyncStatus } from '@/services/offline-catalog';
+import { syncDue } from '@/services/sync-schedule';
 
-// When this app last started a background sync (a saved bill syncs on its own, right away).
+// When this app last started a scheduled sync. Saved changes wait for it (or for Sync now).
 let lastAttempt = 0;
+/** How often the app checks whether the 30-minute sync is due. */
+const DUE_CHECK_MS = 60 * 1000;
 
 export function syncLabel(status: SyncStatus): string {
   if (status.syncing) return 'Syncing…';
@@ -24,19 +26,26 @@ export function OfflineSyncStatus() {
   useEffect(() => {
     if (Platform.OS === 'web') return;
     // The session is checked on each run, not once here, so signing in after starting as a guest still syncs.
-    const run = () => {
+    // The server is called only when SYNC_INTERVAL_MS has passed since the last sync,
+    // counted from the download time saved on the phone, so reopening the app does not sync early.
+    let checking = false;
+    const runIfDue = async () => {
       const session = appSession.current;
-      if (!session?.businessId || isDeviceOnly(session)) return;
-      lastAttempt = Date.now();
-      void syncOffline(session);
+      if (checking || AppState.currentState !== 'active' || !session?.businessId || isDeviceOnly(session)) return;
+      checking = true;
+      try {
+        if (!syncDue({ lastSync: await lastDownloadedAt(session), lastAttempt })) return;
+        lastAttempt = Date.now();
+        void syncOffline(session);
+      } finally { checking = false; }
     };
-    const runIfDue = () => { if (syncDue({ ...getSyncStatus(), lastAttempt })) run(); };
+    // The network state only updates the label; getting the internet back does not sync.
     const unsubscribe = NetInfo.addEventListener((network) => {
-      const online = network.isConnected !== false && network.isInternetReachable !== false;
-      setOfflineConnectivity(online); if (online) runIfDue();
+      setOfflineConnectivity(network.isConnected !== false && network.isInternetReachable !== false);
     });
-    const foreground = AppState.addEventListener('change', (state) => { if (state === 'active') runIfDue(); });
-    const timer = setInterval(() => { if (AppState.currentState === 'active') run(); }, SYNC_INTERVAL_MS);
+    const foreground = AppState.addEventListener('change', (state) => { if (state === 'active') void runIfDue(); });
+    void runIfDue();
+    const timer = setInterval(() => { void runIfDue(); }, DUE_CHECK_MS);
     return () => { unsubscribe(); foreground.remove(); clearInterval(timer); };
   }, []);
   // Routine background refreshes must not insert a banner and move every screen down.

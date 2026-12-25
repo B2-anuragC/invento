@@ -1,5 +1,6 @@
 import { mergeLearnedAliases, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
 import type { ProductExpectation, StockMovement, TransactionRecord } from './offline-transactions';
+import { applyAction, type PlannedAction } from './offline-actions';
 import type { AppSession, BusinessDetails, CustomerRecord, InventoryActivityRecord, InventoryRecord, PricingAccess, ProductRecord, SupplierRecord, SaleRecord, PurchaseRecord } from './api';
 export type CatalogEntity = 'products' | 'customers' | 'suppliers';
 export type LocalRecord = (ProductRecord | CustomerRecord | SupplierRecord) & { revision: number; updatedAt: string; createdAt?: string; syncState?: 'pending' | 'conflict'; };
@@ -13,11 +14,15 @@ export type OfflineSnapshot = {
   productAliases?: ProductAliasRecord[];
 };
 export type OfflineCommand = {
-  operationId: string; entityId: string; entity: CatalogEntity | 'opening-stock' | 'sale' | 'purchase'; action: 'create' | 'update';
+  operationId: string; entityId: string; entity: CatalogEntity | 'opening-stock' | 'sale' | 'purchase' | 'action'; action: 'create' | 'update';
   baseRevision?: number; payload: Record<string, unknown>; localRecord: LocalRecord | InventoryRecord | TransactionRecord;
   movements?: StockMovement[]; expectations?: ProductExpectation[];
   /** Names confirmed on this bill (from a scan); sent to the server after the bill is saved. */
   learnedAliases?: LearnedAlias[];
+  /** For entity 'action': a payment, cancel, return, item edit, stock adjustment or shop setting done on the phone. */
+  planned?: PlannedAction;
+  /** When the action was done on the phone. */
+  queuedAt?: string;
   state: 'pending' | 'conflict'; error?: string; attempts: number; retryAt: number;
 };
 export type OfflineState = { version: 1 | 2; accessBlocked?: boolean; snapshot: OfflineSnapshot; commands: OfflineCommand[] };
@@ -43,6 +48,9 @@ export function projectOffline(state: OfflineState): OfflineSnapshot {
         const product = view.products.find((entry) => entry.id === movement.productId) as ProductRecord | undefined;
         if (product) view.inventoryActivity.unshift({ id: `${command.operationId}_${movement.productId}`, productId: product.id, type: command.entity === 'sale' ? 'SALE' : 'PURCHASE', quantity: Math.abs(movement.quantity), balanceAfter: balance, createdAt: 'saleDate' in record ? record.saleDate : record.purchaseDate, note: `Pending sync · ${command.entity}`, product });
       }
+    } else if (command.entity === 'action') {
+      // A refused action (shown on the Sync screen) no longer changes what the phone shows.
+      if (command.planned && command.state === 'pending') applyAction(view, command.planned, command.operationId, command.queuedAt ?? state.snapshot.downloadedAt);
     } else if (command.entity === 'opening-stock') {
       const stock = command.localRecord as InventoryRecord;
       view.inventory = view.inventory.filter((record) => record.productId !== stock.productId).concat(stock);
@@ -63,6 +71,7 @@ export const isTransactionCommand = (command: OfflineCommand) => command.entity 
 function dependencies(command: OfflineCommand): string[] {
   if (isTransactionCommand(command)) return [String(command.payload.customerId ?? command.payload.supplierId), ...(command.movements ?? []).map((entry) => entry.productId)];
   if (command.entity === 'opening-stock') return [String(command.payload.productId)];
+  if (command.entity === 'action') return [command.entityId, ...(command.planned?.movements ?? []).map((entry) => entry.productId)];
   return [command.entityId];
 }
 export function nextReadyCommand(state: OfflineState, now: number) {

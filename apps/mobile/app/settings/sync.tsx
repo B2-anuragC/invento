@@ -1,3 +1,4 @@
+import { actionLabel } from '@/services/offline-actions';
 import { isDeviceOnly } from '@/services/runtime-mode';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -29,7 +30,7 @@ export default function SyncScreen() {
     <Pressable accessibilityRole="button" disabled={status.syncing} onPress={() => { if (appSession.current) void syncOffline(appSession.current, true); }} style={styles.primary}><Text style={{ color: '#FFFFFF' }}>{status.syncing ? 'Working…' : isDeviceOnly(appSession.current) ? 'Refresh local records' : 'Sync now'}</Text></Pressable>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {commands.map((command) => <View key={command.operationId} style={styles.card}>
-      <Text style={styles.name}>{String('name' in command.localRecord ? command.localRecord.name : command.entity === 'sale' ? 'Sale bill' : command.entity === 'purchase' ? 'Purchase bill' : 'Opening stock')} · {command.action}</Text>
+      <Text style={styles.name}>{command.planned ? actionLabel(command.planned) : `${String('name' in command.localRecord ? command.localRecord.name : command.entity === 'sale' ? 'Sale bill' : command.entity === 'purchase' ? 'Purchase bill' : 'Opening stock')} · ${command.action}`}</Text>
       <Text style={styles.meta}>{command.entity} · {command.state === 'conflict' ? 'Needs attention' : 'Waiting to synchronize'}</Text>
       {command.entity === 'sale' || command.entity === 'purchase' ? <Pressable accessibilityRole="button" onPress={() => router.push(command.entity === 'sale' ? `/sale/${command.entityId}` : `/purchase/${command.entityId}`)} style={styles.button}><Text>Review provisional bill →</Text></Pressable> : null}
       {command.error ? <Text style={styles.meta}>Last attempt: {command.error}</Text> : null}

@@ -8,26 +8,23 @@ import {
   type StockAdjustmentMode,
   type StockAdjustmentReason,
 } from '@invento/shared';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { FormError } from '@/components/form-error';
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
 import { adjustStock, appSession, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
 import { formatQuantity } from '@/services/format';
-import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
-import { ADJUST_OFFLINE_MESSAGE, sendStockNotice, stockChangePreview, stockSavedNotice } from '@/services/stock-adjustment';
+import { sendStockNotice, stockChangePreview, stockSavedNotice } from '@/services/stock-adjustment';
 
 const quantityLabels: Record<StockAdjustmentMode, string> = { count: 'Counted quantity', add: 'Quantity to add', remove: 'Quantity to remove' };
 
-/** Set the counted stock, or add or remove stock, with a reason. Needs a connection. */
+/** Set the counted stock, or add or remove stock, with a reason. Saved on the phone and sent with the next sync. */
 export default function AdjustStockScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ productId?: string }>();
-  const sync = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
-  const offline = Platform.OS !== 'web' && !sync.online;
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [stock, setStock] = useState<Record<string, InventoryRecord>>({});
   const [productId, setProductId] = useState(params.productId ?? '');
@@ -71,7 +68,6 @@ export default function AdjustStockScreen() {
   const save = async () => {
     const session = appSession.current;
     if (!session || !product || saving) return;
-    if (offline) { setError(ADJUST_OFFLINE_MESSAGE); return; }
     if (!plan) { setError(`Enter the ${quantityLabels[mode].toLowerCase()}.`); return; }
     if (!plan.ok) { setError(plan.error); return; }
     setSaving(true);
@@ -94,7 +90,6 @@ export default function AdjustStockScreen() {
     <AppScreen>
       <ScrollView contentContainerStyle={screenStyles.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <ScreenHeading title="Adjust stock" subtitle={product ? `${product.name} · ${product.sku}` : 'Choose the product you counted or want to correct'} />
-        {offline ? <Text accessibilityRole="alert" style={styles.offline}>{ADJUST_OFFLINE_MESSAGE}</Text> : null}
         {loading ? <ActivityIndicator color="#176B50" style={styles.loading} /> : null}
 
         {!loading && !product ? (
@@ -175,7 +170,7 @@ export default function AdjustStockScreen() {
 
                 {plan?.ok ? <Text style={styles.preview}>{stockChangePreview(plan, unit)}</Text> : null}
                 <FormError message={error} />
-                <ActionButton title={saving ? 'Saving…' : 'Save adjustment'} fullWidth disabled={saving || offline} onPress={() => void save()} />
+                <ActionButton title={saving ? 'Saving…' : 'Save adjustment'} fullWidth disabled={saving} onPress={() => void save()} />
               </>
             )}
           </>
@@ -188,7 +183,6 @@ export default function AdjustStockScreen() {
 
 const styles = StyleSheet.create({
   loading: { paddingVertical: 20 },
-  offline: { color: '#8A5A00', backgroundColor: '#FFF4D7', borderRadius: 11, padding: 12, fontSize: 13, lineHeight: 19, marginBottom: 14 },
   card: { backgroundColor: '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: '#E2E2E2', padding: 16, marginBottom: 18, gap: 8 },
   label: { color: '#737B77', fontSize: 12, fontWeight: '700' },
   stock: { color: '#1D2B25', fontSize: 26, fontWeight: '800' },

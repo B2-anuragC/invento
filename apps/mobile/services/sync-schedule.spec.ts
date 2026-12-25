@@ -6,18 +6,21 @@ const synced = (msAgo: number) => new Date(now - msAgo).toISOString();
 
 describe('syncDue', () => {
   it('waits until 30 minutes have passed since the last sync', () => {
-    expect(syncDue({ online: true, pending: 0, lastSync: synced(SYNC_INTERVAL_MS - 1000), lastAttempt: 0 }, now)).toBe(false);
-    expect(syncDue({ online: true, pending: 0, lastSync: synced(SYNC_INTERVAL_MS), lastAttempt: 0 }, now)).toBe(true);
+    expect(syncDue({ lastSync: synced(SYNC_INTERVAL_MS - 1000), lastAttempt: 0 }, now)).toBe(false);
+    expect(syncDue({ lastSync: synced(SYNC_INTERVAL_MS), lastAttempt: 0 }, now)).toBe(true);
   });
 
   it('counts a recent attempt even when the last successful sync is older', () => {
-    expect(syncDue({ online: true, pending: 0, lastSync: synced(2 * SYNC_INTERVAL_MS), lastAttempt: now - 60_000 }, now)).toBe(false);
+    expect(syncDue({ lastSync: synced(2 * SYNC_INTERVAL_MS), lastAttempt: now - 60_000 }, now)).toBe(false);
   });
 
-  it('syncs now when changes are waiting, the last try failed, or the device never synced', () => {
-    expect(syncDue({ online: true, pending: 2, lastSync: synced(1000), lastAttempt: now }, now)).toBe(true);
-    expect(syncDue({ online: false, pending: 0, lastSync: synced(1000), lastAttempt: now }, now)).toBe(true);
-    expect(syncDue({ online: true, pending: 0, lastSync: null, lastAttempt: now }, now)).toBe(true);
+  it('does not sync early for waiting changes or a failed try', () => {
+    expect(syncDue({ lastSync: synced(1000), lastAttempt: now }, now)).toBe(false);
+    expect(syncDue({ lastSync: synced(2 * SYNC_INTERVAL_MS), lastAttempt: now - 1000 }, now)).toBe(false);
+  });
+
+  it('syncs when the device never downloaded the business', () => {
+    expect(syncDue({ lastSync: null, lastAttempt: now }, now)).toBe(true);
   });
 });
 

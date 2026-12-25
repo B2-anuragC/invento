@@ -22,7 +22,7 @@ const toForm = (business: BusinessDetails): ShopDetailsForm => ({
   purchasePrefix: business.purchasePrefix ?? 'PUR',
 });
 
-/** Shop details printed on receipts and invoices. Saved online; owners and admins only. */
+/** Shop details printed on receipts and invoices. Saved on the phone and sent with the next sync; owners and admins only. */
 export default function ShopDetailsScreen() {
   const [form, setForm] = useState<ShopDetailsForm | null>(null);
   const [errors, setErrors] = useState<ShopDetailsErrors>({});

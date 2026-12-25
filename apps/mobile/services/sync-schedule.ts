@@ -1,22 +1,21 @@
-// When the phone talks to the server. Bills and other changes are saved on the
-// device first and sent right away; besides that, the app checks the server and
-// refreshes its copy only every SYNC_INTERVAL_MS, so a running app is not
-// calling the server every few seconds.
+// When the phone talks to the server: only to sync, once every SYNC_INTERVAL_MS
+// (or when someone taps Sync now). Everything else, saving bills included, works
+// on the phone's own copy; saved changes wait in its queue for the next sync.
 
-/** How often an open app syncs in the background. */
+/** How often the app syncs with the server. */
 export const SYNC_INTERVAL_MS = 30 * 60 * 1000;
 /** How long the server check waits before calling the server unreachable. */
 export const SERVER_CHECK_TIMEOUT_MS = 5000;
 
-export type SyncDueInput = { online: boolean; pending: number; lastSync: string | null; lastAttempt: number };
+export type SyncDueInput = { lastSync: string | null; lastAttempt: number };
 
 /**
- * Whether opening the app or getting the network back should sync now:
- * when changes are waiting, the last attempt failed, the device has never
- * synced, or the last sync is SYNC_INTERVAL_MS old.
+ * Whether the scheduled sync should run now: when the device has never
+ * downloaded the business, or SYNC_INTERVAL_MS has passed since the last sync
+ * or the last attempt (a failed attempt waits for the next slot too).
  */
 export function syncDue(input: SyncDueInput, now = Date.now()): boolean {
-  if (input.pending > 0 || !input.online || !input.lastSync) return true;
+  if (!input.lastSync) return true;
   const synced = Date.parse(input.lastSync);
   const last = Math.max(input.lastAttempt, Number.isNaN(synced) ? 0 : synced);
   return now - last >= SYNC_INTERVAL_MS;

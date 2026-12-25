@@ -3,6 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { deleteOfflineState, readOfflineState, writeOfflineState } from './offline-storage';
 import { acknowledgeCommand, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
 import { buildOfflineTransaction, productSignature, type TransactionKind, type TransactionRecord } from './offline-transactions';
+import type { PlannedAction } from './offline-actions';
 import type { AppSession, CreateSaleInput, CreatePurchaseInput, InventoryRecord, ProductRecord, SaleRecord, PurchaseRecord } from './api';
 
 type Transport = <T>(path: string, options: RequestInit, session: AppSession) => Promise<T>;
@@ -78,6 +79,10 @@ async function ensure(session: AppSession): Promise<OfflineState> {
     publish(session, { online: true, message: '' }); return state;
   })().finally(() => { bootstraps.delete(scope); }));
   return bootstraps.get(scope)!;
+}
+/** When this device last downloaded the business from the server (null before the first download). */
+export async function lastDownloadedAt(session: AppSession): Promise<string | null> {
+  return (await load(session).catch(() => null))?.snapshot.downloadedAt ?? null;
 }
 /**
  * Permissions downloaded with the business, for use while the server cannot be
@@ -180,6 +185,22 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
         if (!command) break;
         const { operationId, entityId, entity, action, baseRevision, payload } = command;
         try {
+          if (command.entity === 'action' && command.planned) {
+            const { request, bill } = command.planned;
+            let path = request.path;
+            if (bill) {
+              // A bill made on this phone has its server id once it has synced: find it by requestId.
+              const list = (bill.kind === 'sale' ? state.snapshot.sales : state.snapshot.purchases) as TransactionRecord[];
+              const synced = bill.id.startsWith('local_') ? list.find((entry) => !!bill.requestId && entry.requestId === bill.requestId) : { id: bill.id };
+              if (!synced) throw new Error('Waiting for its bill to sync first.');
+              path = path.replace('{bill}', encodeURIComponent(synced.id));
+            }
+            await transport(path, { method: request.method, body: JSON.stringify(request.body) }, session);
+            // The server's copy now includes the action: take it and drop the queued one together.
+            const confirmed = await transport<OfflineSnapshot>('/sync/snapshot', { method: 'GET' }, session);
+            await mutate(session, (draft) => { draft.snapshot = withKnownAliases(confirmed, draft.snapshot); draft.commands = draft.commands.filter((entry) => entry.operationId !== operationId); reconcileTransactions(draft); });
+            continue;
+          }
           if (isTransactionCommand(command)) {
             const input = command.payload as unknown as CreateSaleInput | CreatePurchaseInput;
             // Expectations are recorded one per item, in item order, so a product on
@@ -261,7 +282,8 @@ export async function saveOfflineCatalog(session: AppSession, entity: CatalogEnt
     state.commands.push({ operationId: randomUUID(), entityId, entity, action: previous ? 'update' : 'create', ...(previous ? { baseRevision: previous.revision } : {}), payload: clean, localRecord: record, state: 'pending', attempts: 0, retryAt: 0 });
     return record;
   });
-  void syncOffline(session); return result;
+  // Sent with the next scheduled sync (every 30 minutes) or Sync now.
+  return result;
 }
 
 export async function saveOfflineOpening(session: AppSession, productId: string, quantity: string): Promise<InventoryRecord> {
@@ -280,7 +302,7 @@ export async function saveOfflineOpening(session: AppSession, productId: string,
     state.commands.push({ operationId: randomUUID(), entityId: randomUUID(), entity: 'opening-stock', action: 'create', payload: { productId, quantity }, localRecord: stock, state: 'pending', attempts: 0, retryAt: 0 });
     return stock;
   });
-  void syncOffline(session); return record;
+  return record;
 }
 
 export async function retryOfflineConflict(session: AppSession, operationId: string) {
@@ -306,8 +328,24 @@ export async function saveOfflineTransaction(session: AppSession, kind: Transact
     state.commands.push({ operationId: randomUUID(), entityId: record.id, entity: kind, action: 'create', payload: { ...payload, expectedTotal: String(record.total) } as unknown as Record<string, unknown>, localRecord: record, movements, expectations, ...(learnedAliases.length ? { learnedAliases } : {}), state: 'pending', attempts: 0, retryAt: 0 });
     return record;
   });
-  void syncOffline(session);
   return record;
+}
+/**
+ * Does an action on the phone's copy and queues it for the next sync: `plan`
+ * checks it against the business as the phone shows it and works out its
+ * effect. Saving the same request again (same requestId) queues it only once.
+ */
+export async function saveOfflineAction(session: AppSession, permission: string, plan: (view: OfflineSnapshot) => PlannedAction): Promise<PlannedAction> {
+  await ensure(session);
+  return mutate(session, (state) => {
+    if (state.accessBlocked || !(state.snapshot.access.permissions as readonly string[] | undefined)?.includes(permission)) throw new Error('You do not have permission to do this.');
+    const action = plan(projectOffline(state));
+    const requestId = action.request.body.requestId;
+    if (requestId && state.commands.some((entry) => entry.planned?.request.path === action.request.path && entry.planned.request.body.requestId === requestId)) return action;
+    const queuedAt = new Date().toISOString();
+    state.commands.push({ operationId: randomUUID(), entityId: action.bill?.id ?? action.movements?.[0]?.productId ?? state.snapshot.business.id, entity: 'action', action: 'update', payload: {}, localRecord: (action.record ?? {}) as TransactionRecord, planned: action, queuedAt, state: 'pending', attempts: 0, retryAt: 0 });
+    return action;
+  });
 }
 export async function refreshOfflineSnapshot(session: AppSession) {
   await syncOffline(session, true);

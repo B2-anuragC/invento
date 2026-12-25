@@ -1,7 +1,7 @@
 import type { EffectiveAccess } from '@invento/shared';
 import { describe, expect, it, vi } from 'vitest';
 
-import { isServerUnreachable, liveOrCachedAccess, OFFLINE_WITHOUT_DOWNLOAD_MESSAGE, sameAccess } from './access-fallback';
+import { isServerUnreachable, liveOrCachedAccess, OFFLINE_WITHOUT_DOWNLOAD_MESSAGE, sameAccess, savedOrLiveAccess } from './access-fallback';
 
 const access = (role: string): EffectiveAccess => ({ userId: 'u', businessId: 'b', role, permissions: ['sales.create'], platformAccess: false });
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -63,5 +63,21 @@ describe('sameAccess', () => {
     expect(sameAccess(base, { ...base, businessId: 'other' })).toBe(false);
     expect(sameAccess(base, { ...base, userId: 'other' })).toBe(false);
     expect(sameAccess(base, { ...base, platformAccess: true })).toBe(false);
+  });
+});
+
+describe('savedOrLiveAccess', () => {
+  it('uses the saved permissions without asking the server', async () => {
+    const live = vi.fn(async () => access('LIVE'));
+    await expect(savedOrLiveAccess(async () => access('SAVED'), live)).resolves.toMatchObject({ role: 'SAVED' });
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it('asks the server when nothing is saved yet', async () => {
+    await expect(savedOrLiveAccess(async () => null, async () => access('LIVE'))).resolves.toMatchObject({ role: 'LIVE' });
+  });
+
+  it('keeps a server refusal when nothing is saved', async () => {
+    await expect(savedOrLiveAccess(async () => null, async () => { throw httpError(403); })).rejects.toMatchObject({ status: 403 });
   });
 });

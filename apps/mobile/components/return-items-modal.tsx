@@ -9,7 +9,7 @@ import { requestKey } from '@/services/transaction-accounting';
 /**
  * Chooses the lines and quantities that come back on a saved bill and issues
  * a credit note (sale) or debit note (purchase). The value first comes off
- * what is still owed; the rest is refunded in the chosen method. Needs a connection.
+ * what is still owed; the rest is refunded in the chosen method. Saved on the phone and sent with the next sync.
  */
 export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onReturned }: { bill: ReturnBill; number: string; units: Record<string, { unit?: string; label: string }>; paidMethod?: string; onClose: () => void; onReturned: (record: SaleRecord | PurchaseRecord) => void }) {
   const sale = bill.kind === 'sale';

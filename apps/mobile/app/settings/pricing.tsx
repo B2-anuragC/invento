@@ -35,7 +35,8 @@ export default function PricingAccessScreen() {
     }
     setLoading(true);
     setError('');
-    Promise.all([fetchPricingAccess(session), fetchBusinessUsers(session)])
+    // The setting lives on the phone; the staff list comes from the server and is left empty offline.
+    Promise.all([fetchPricingAccess(session), fetchBusinessUsers(session).catch(() => [])])
       .then(([pricing, members]) => {
         setAccess(pricing);
         setUsers(members);

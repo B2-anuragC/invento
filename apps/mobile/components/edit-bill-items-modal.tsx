@@ -35,7 +35,7 @@ function productFromLine(kind: 'sale' | 'purchase', record: Bill, productId: str
 /**
  * Changes the items, quantities, prices, discount (sales) and GST choice of a
  * saved bill, with a reason. Shows the new total and any refund before saving;
- * the server moves stock by the difference. Owners and admins; needs a connection.
+ * the server moves stock by the difference. Owners and admins; saved on the phone and sent with the next sync.
  */
 export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, onEdited }: { kind: 'sale' | 'purchase'; record: Bill; number: string; paidMethod?: string; onClose: () => void; onEdited: (record: Bill) => void }) {
   const sale = kind === 'sale';

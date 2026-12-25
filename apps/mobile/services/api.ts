@@ -5,17 +5,18 @@ import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, l
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
 import { deleteOfflineState, readOfflineState, writeOfflineState } from './offline-storage';
 import type { OfflineSnapshot } from './offline-model';
+import { planAdjustment, planBillEdit, planBillReturn, planBusinessDetails, planCancel, planPayment, planPricingAccess, type PlannedAction } from './offline-actions';
 import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
 import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile } from './file-storage';
 import type { LearnedAlias, ProductAliasRecord, SaleBillScan } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
-import { isServerUnreachable, liveOrCachedAccess } from './access-fallback';
+import { isServerUnreachable, savedOrLiveAccess } from './access-fallback';
 export type SellingOption = { id: string; name: string; unit: string; quantity: string; sellingPrice: string; piecesPerUnit?: number };
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { ADJUST_PENDING_MESSAGE } from './stock-adjustment';
 import { indiaDate, lowStockRows, rangeStart, todayBillTotals, topProductDays, topProductRows, type LowStockRow, type TopProductRow } from './dashboard-summary';
-import { cachedAccess, configureOffline, configureServerCheck, forgetOfflineBusinesses, getSyncStatus, syncOffline, refreshOfflineAccess, offlineView, saveOfflineCatalog, saveOfflineOpening, saveOfflineTransaction, refreshOfflineSnapshot, rememberConfirmedTransaction } from './offline-catalog';
+import { cachedAccess, configureOffline, configureServerCheck, forgetOfflineBusinesses, getSyncStatus, syncOffline, offlineView, saveOfflineAction, saveOfflineCatalog, saveOfflineOpening, saveOfflineTransaction, refreshOfflineSnapshot, rememberConfirmedTransaction } from './offline-catalog';
 export { hasOfflineBusiness, syncOffline } from './offline-catalog';
 const nativeOffline = Platform.OS !== 'web';
 
@@ -802,9 +803,10 @@ export async function updateCustomer(
   }, session);
 }
 
-export async function fetchInventory(session: AppSession, requireFresh = false): Promise<InventoryRecord[]> {
+export async function fetchInventory(session: AppSession): Promise<InventoryRecord[]> {
   await assertClientPermission(session, 'inventory.view');
-  if (nativeOffline) { if (requireFresh) void refreshOfflineSnapshot(session); return (await offlineView(session)).inventory; }
+  // Phones read their own copy; the scheduled sync keeps it fresh.
+  if (nativeOffline) return (await offlineView(session)).inventory;
   return request<InventoryRecord[]>('/inventory', { method: 'GET' }, session);
 }
 
@@ -989,6 +991,7 @@ export async function fetchReceiptShop(session: AppSession): Promise<BusinessDet
  */
 export async function cancelBill(session: AppSession, kind: 'sale' | 'purchase', id: string, input: { reason: string; refundMethod?: string }): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.cancel' : 'purchases.cancel');
+  if (nativeOffline) return offlineBillAction(session, kind, id, kind === 'sale' ? 'sales.cancel' : 'purchases.cancel', (view) => planCancel(view, kind, id, input));
   let record: SaleRecord | PurchaseRecord;
   try {
     record = await request<SaleRecord | PurchaseRecord>(`/${kind === 'sale' ? 'sales' : 'purchases'}/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify(input) }, session);
@@ -1000,6 +1003,22 @@ export async function cancelBill(session: AppSession, kind: 'sale' | 'purchase',
   return record;
 }
 
+/** Does a bill action on the phone (queued for the next sync) and returns the bill as the phone now shows it. */
+async function offlineBillAction(session: AppSession, kind: 'sale' | 'purchase', id: string, permission: string, plan: (view: OfflineSnapshot) => PlannedAction): Promise<SaleRecord | PurchaseRecord> {
+  try { await saveOfflineAction(session, permission, plan); }
+  catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not save this on your device.', 422); }
+  const bill = await deviceBill(session, kind, id);
+  if (!bill) throw new ApiError('Bill not found on this device.', 404);
+  return bill;
+}
+
+/** A synced bill from the phone's copy, or null when it is not on the phone. */
+async function deviceBill(session: AppSession, kind: 'sale' | 'purchase', id: string): Promise<SaleRecord | PurchaseRecord | null> {
+  if (!nativeOffline) return null;
+  const view = await offlineView(session).catch(() => null);
+  return ((kind === 'sale' ? view?.sales : view?.purchases) as (SaleRecord | PurchaseRecord)[] | undefined)?.find((bill) => bill.id === id) ?? null;
+}
+
 /**
  * The server's copy of a bill, to start a return from: the device copy may be
  * out of date (a return or payment recorded elsewhere since the last sync),
@@ -1008,6 +1027,9 @@ export async function cancelBill(session: AppSession, kind: 'sale' | 'purchase',
 export async function fetchBillForReturn(session: AppSession, kind: 'sale' | 'purchase', id: string): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.view' : 'purchases.view');
   if (id.startsWith('local_')) throw new Error('Wait for this bill to sync before returning items.');
+  // Phones start from their own copy; the server re-checks quantities when the return is saved.
+  const saved = await deviceBill(session, kind, id);
+  if (saved) return saved;
   try {
     return await request<SaleRecord | PurchaseRecord>(`/${kind === 'sale' ? 'sales' : 'purchases'}/${encodeURIComponent(id)}`, { method: 'GET' }, session);
   } catch (error) {
@@ -1023,6 +1045,7 @@ export async function fetchBillForReturn(session: AppSession, kind: 'sale' | 'pu
  */
 export async function recordBillReturn(session: AppSession, kind: 'sale' | 'purchase', id: string, input: { requestId: string; items: { itemId: string; quantity: string }[]; reason?: string; refundMethod?: string }): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.return' : 'purchases.return');
+  if (nativeOffline) return offlineBillAction(session, kind, id, kind === 'sale' ? 'sales.return' : 'purchases.return', (view) => planBillReturn(view, kind, id, input));
   if (id.startsWith('local_')) throw new Error('Wait for this bill to sync before returning items.');
   let record: SaleRecord | PurchaseRecord;
   try {
@@ -1042,6 +1065,9 @@ export async function recordBillReturn(session: AppSession, kind: 'sale' | 'purc
 export async function fetchBillForEdit(session: AppSession, kind: 'sale' | 'purchase', id: string): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.edit' : 'purchases.edit');
   if (id.startsWith('local_')) throw new Error('Wait for this bill to sync before editing its items.');
+  // Phones start from their own copy; the server refuses the edit if the bill's revision moved on.
+  const saved = await deviceBill(session, kind, id);
+  if (saved) return saved;
   try {
     return await request<SaleRecord | PurchaseRecord>(`/${kind === 'sale' ? 'sales' : 'purchases'}/${encodeURIComponent(id)}`, { method: 'GET' }, session);
   } catch (error) {
@@ -1058,6 +1084,7 @@ export async function fetchBillForEdit(session: AppSession, kind: 'sale' | 'purc
  */
 export async function editBillItems(session: AppSession, kind: 'sale' | 'purchase', id: string, input: SaleEditInput | PurchaseEditInput): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.edit' : 'purchases.edit');
+  if (nativeOffline) return offlineBillAction(session, kind, id, kind === 'sale' ? 'sales.edit' : 'purchases.edit', (view) => planBillEdit(view, kind, id, input));
   if (id.startsWith('local_')) throw new Error('Wait for this bill to sync before editing its items.');
   let record: SaleRecord | PurchaseRecord;
   try {
@@ -1078,17 +1105,21 @@ export async function editBillItems(session: AppSession, kind: 'sale' | 'purchas
  */
 export async function adjustStock(session: AppSession, input: Omit<StockAdjustmentInput, 'currentStock'>) {
   await assertClientPermission(session, 'inventory.adjust');
+  if (nativeOffline) {
+    // Worked out from the phone's stock and sent with the next sync; a count the server finds out of date is refused there.
+    let planned: ReturnType<typeof planAdjustment> | undefined;
+    try { await saveOfflineAction(session, 'inventory.adjust', (view) => { planned = planAdjustment(view, input); return planned.action; }); }
+    catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not adjust the stock on this device.', 422); }
+    const { plan } = planned!;
+    const movement = { id: `local_${Date.now()}`, productId: input.productId, type: plan.request.type, quantity: Math.abs(plan.change), balanceAfter: plan.after, note: plan.request.note ?? null, createdAt: new Date().toISOString() } as unknown as InventoryTransactionRecord;
+    return { plan, movement };
+  }
   try {
-    if (nativeOffline) {
-      await syncOffline(session, true);
-      if (getSyncStatus().pending > 0) throw new Error(ADJUST_PENDING_MESSAGE);
-    }
     const stock = await request<InventoryRecord>(`/products/${encodeURIComponent(input.productId)}/stock`, { method: 'GET' }, session);
     if (stock.createdAt === null) throw new Error('Record the opening stock for this product first, on its product page.');
     const plan = planStockAdjustment({ ...input, currentStock: stock.quantity });
     if (!plan.ok) throw new Error(plan.error);
     const movement = await request<InventoryTransactionRecord>('/inventory/adjustments', { method: 'POST', body: JSON.stringify(plan.request) }, session);
-    if (nativeOffline) await refreshOfflineSnapshot(session).catch(() => undefined);
     return { plan, movement };
   } catch (error) {
     if (isServerUnreachable(error)) throw new Error('Adjusting stock needs a connection. Try again when you are online.');
@@ -1098,8 +1129,11 @@ export async function adjustStock(session: AppSession, input: Omit<StockAdjustme
 
 export async function updateBusinessDetails(session: AppSession, input: BusinessDetailsInput): Promise<BusinessDetails> {
   await assertClientPermission(session, 'business.update');
-  const updated = await request<BusinessDetails>(`/businesses/${encodeURIComponent(session.businessId)}`, { method: 'PATCH', body: JSON.stringify(input) }, session);
-  if (nativeOffline) await refreshOfflineSnapshot(session).catch(() => undefined);
+  let updated: BusinessDetails;
+  if (nativeOffline) {
+    try { updated = (await saveOfflineAction(session, 'business.update', (view) => planBusinessDetails(view, input))).business!; }
+    catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not save the shop details on this device.', 422); }
+  } else updated = await request<BusinessDetails>(`/businesses/${encodeURIComponent(session.businessId)}`, { method: 'PATCH', body: JSON.stringify(input) }, session);
   if (appSession.current?.businessId === session.businessId && appSession.current.businessName !== updated.name) {
     appSession.current = { ...appSession.current, businessName: updated.name };
     await persistSession(appSession.current).catch(() => undefined);
@@ -1108,12 +1142,18 @@ export async function updateBusinessDetails(session: AppSession, input: Business
 }
 
 export async function fetchPricingAccess(session: AppSession): Promise<PricingAccess> {
-
+  // Phones keep the setting and the person's permissions with the business.
+  if (nativeOffline) return { ...(await offlineView(session)).access };
   return request<PricingAccess>(`/businesses/${encodeURIComponent(session.businessId)}/pricing-access`, { method: 'GET' }, session);
 }
 
 export async function updatePricingAccess(session: AppSession, membersCanViewPurchasePrice: boolean): Promise<Pick<PricingAccess, 'membersCanViewPurchasePrice'>> {
   await assertClientPermission(session, 'pricing.manage');
+  if (nativeOffline) {
+    try { await saveOfflineAction(session, 'pricing.manage', (view) => planPricingAccess(view, membersCanViewPurchasePrice)); }
+    catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not save this setting on this device.', 422); }
+    return { membersCanViewPurchasePrice };
+  }
   return request<Pick<PricingAccess, 'membersCanViewPurchasePrice'>>(
     `/businesses/${encodeURIComponent(session.businessId)}/pricing-access`,
     { method: 'PATCH', body: JSON.stringify({ membersCanViewPurchasePrice }) },
@@ -1140,6 +1180,8 @@ export async function fetchPurchase(session: AppSession, purchaseId: string): Pr
 
 export async function recordTransactionPayment(session: AppSession, kind: 'sale' | 'purchase', id: string, input: { amount: string; method: string; requestId: string; openingAmountPaid?: string; paidAt?: string }): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.payments' : 'purchases.payments');
+  // Phones record it on their copy, also for a bill not synced yet; it goes up after the bill.
+  if (nativeOffline) return offlineBillAction(session, kind, id, kind === 'sale' ? 'sales.payments' : 'purchases.payments', (view) => planPayment(view, kind, id, input));
   if (id.startsWith('local_')) throw new Error('Synchronize this transaction before recording another payment.');
   const saved = await request<SaleRecord | PurchaseRecord>(`/${kind}s/${encodeURIComponent(id)}/payments`, { method: 'POST', body: JSON.stringify(input) }, session);
   if (nativeOffline) { await rememberConfirmedTransaction(session, kind, saved).catch(() => undefined); await refreshOfflineSnapshot(session); }
@@ -1171,8 +1213,9 @@ export async function fetchEffectiveAccess(session: AppSession): Promise<Effecti
   // A device-only shop has one person, its owner, with every permission.
   if (isDeviceOnly(session)) return { userId: session.user.id, businessId: session.businessId, role: 'OWNER', permissions: [...DEFAULT_ROLE_PERMISSIONS.OWNER], platformAccess: false };
   const live = () => request<EffectiveAccess>(`/businesses/${encodeURIComponent(session.businessId)}/access/me`, {}, session);
-  // Native devices keep working offline with the permissions downloaded with the business.
-  return nativeOffline ? liveOrCachedAccess(live, () => cachedAccess(session)) : live();
+  // Native devices use the permissions saved with the business (refreshed by every
+  // sync), so screens do not wait on the server; the server still checks every change.
+  return nativeOffline ? savedOrLiveAccess(() => cachedAccess(session), live) : live();
 }
 export async function accessRequest<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
   const session = appSession.current;
@@ -1181,15 +1224,7 @@ export async function accessRequest<T = unknown>(path: string, options: RequestI
   return request<T>(`/businesses/${encodeURIComponent(session.businessId)}/access/${path}`, options, session);
 }
 export const GUEST_ACCOUNT_MESSAGE = 'Create an account to add staff and choose what they can do.';
-const accessSignatures = new Map<string, string>();
 async function assertClientPermission(session: AppSession, permission: Permission) {
   const access = await fetchEffectiveAccess(session);
   if (!access.permissions.includes(permission)) throw new ApiError(`Permission required: ${permission}`, 403);
-  const scope = `${session.user.id}:${session.businessId}`;
-  const signature = [...access.permissions].sort().join(',');
-  if (nativeOffline && accessSignatures.get(scope) !== signature) {
-    // Offline, the cached permissions are already in use; refresh the snapshot once reachable.
-    try { await refreshOfflineAccess(session); accessSignatures.set(scope, signature); }
-    catch (error) { if (!isServerUnreachable(error)) throw error; }
-  }
 }

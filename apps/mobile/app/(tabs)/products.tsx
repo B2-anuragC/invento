@@ -9,7 +9,7 @@ import { catalogFilterChips, filterButtonLabels } from '@/services/list-header';
 import { ProductThumbnail } from '@/components/product-photo';
 import { placeFirst, productInitials, readCatalogView, saveCatalogView, stockBadge } from '@/services/catalog-view';
 import { receiveAddedProduct } from '@/services/new-product';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -47,6 +47,8 @@ export default function ProductsScreen() {
   const [showFilters, setShowFilters] = useState(false);
   const [sortByPrice, setSortByPrice] = useState(false);
   const [loading, setLoading] = useState(true);
+  // After the first load, coming back to the tab refreshes the list without the spinner.
+  const loadedStatus = useRef<string | null>(null);
   const [error, setError] = useState('');
   const [salesError, setSalesError] = useState('');
 
@@ -85,11 +87,12 @@ export default function ProductsScreen() {
       }
 
       void readProductFavorites(session).then((value) => { if (active) setFavorites(value); }).catch(() => { if (active) setError('Could not load favorites.'); });
-      setLoading(true);
+      if (loadedStatus.current !== status) setLoading(true);
       setError('');
       Promise.all([fetchProducts(session, { status }), fetchInventory(session)])
         .then(([productData, inventoryData]) => {
           if (!active) return;
+          loadedStatus.current = status;
           setProducts(productData);
           setInventory(inventoryData.reduce<Record<string, InventoryRecord>>((balances, item) => {
             balances[item.productId] = item;
@@ -100,6 +103,7 @@ export default function ProductsScreen() {
         })
         .catch((loadError: unknown) => {
           if (!active) return;
+          loadedStatus.current = null;
           setProducts([]);
           setInventory({});
           setError(loadError instanceof Error ? loadError.message : 'Could not load products.');

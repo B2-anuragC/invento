@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton } from '@/components/invento-ui';
 import { signInError } from '@/services/auth-validation';
-import { appSession, fetchBusinesses, loginWithEmail, persistSession, loadSession, hasOfflineBusiness, startGuestSession, syncOffline, type AppSession } from '@/services/api';
+import { appSession, fetchBusinesses, loginWithEmail, persistSession, loadSession, hasOfflineBusiness, startGuestSession, type AppSession } from '@/services/api';
 import { LOCAL_ONLY } from '@/services/runtime-mode';
 
 // Guest shops are kept in the phone app's own database; web keeps sign-in only.
@@ -37,8 +37,8 @@ export default function LoginScreen() {
       try {
         if (await hasOfflineBusiness(session)) {
           if (!active) return;
+          // The scheduled sync (every 30 minutes) takes it from here.
           router.replace('/(tabs)');
-          void syncOffline(session);
           return;
         }
         const memberships = await fetchBusinesses(session);
