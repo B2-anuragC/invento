@@ -1,3 +1,4 @@
+import type { ScrollViewInstance } from 'react-native';
 import { readProductFavorites } from '@/services/product-favorites';
 import { BackButton } from '@/components/back-button';
 import { ProductThumbnail } from '@/components/product-photo';
@@ -97,7 +98,7 @@ export default function QuickBillScreen() {
   const [search, setSearch] = useState("");
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [reviewing, setReviewing] = useState(false);
-  const billScroll = useRef<ScrollView>(null);
+  const billScroll = useRef<ScrollViewInstance>(null);
   const scrollToReview = useRef(false);
   const [customerSearch, setCustomerSearch] = useState("");
   const [customerId, setCustomerId] = useState("");

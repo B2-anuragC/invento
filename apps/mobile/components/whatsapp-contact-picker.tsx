@@ -7,24 +7,33 @@ import { appSession, fetchCustomers, fetchSuppliers, type CustomerRecord, type S
 import { usePermissions } from '@/services/permissions';
 import { contactsWithoutNumber, whatsappContacts, type WhatsappContact } from '@/services/whatsapp-contacts';
 
+type Props = { visible: boolean; fileName: string; onPick: (contact: WhatsappContact) => void; onClose: () => void };
+
 /** Pick a customer or supplier to send a file to on WhatsApp. */
-export function WhatsappContactPicker({ visible, fileName, onPick, onClose }: { visible: boolean; fileName: string; onPick: (contact: WhatsappContact) => void; onClose: () => void }) {
+export function WhatsappContactPicker({ visible, ...props }: Props) {
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={props.onClose} statusBarTranslucent>
+      {/* Mounted only while open, so each opening loads the latest contacts. */}
+      {visible ? <PickerBody {...props} /> : null}
+    </Modal>
+  );
+}
+
+function PickerBody({ fileName, onPick, onClose }: Omit<Props, 'visible'>) {
   const insets = useSafeAreaInsets();
   const { can } = usePermissions();
+  const [session] = useState(() => appSession.current);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(!!session);
+  const error = session ? '' : 'Sign in to see your customers and suppliers.';
   const [query, setQuery] = useState('');
   const canCustomers = can('customers.view');
   const canSuppliers = can('suppliers.view');
 
   useEffect(() => {
-    if (!visible) return;
-    const session = appSession.current;
-    if (!session) { setError('Sign in to see your customers and suppliers.'); return; }
+    if (!session) return;
     let active = true;
-    setLoading(true); setError(''); setQuery('');
     void Promise.all([
       canCustomers ? fetchCustomers(session).catch(() => [] as CustomerRecord[]) : Promise.resolve([] as CustomerRecord[]),
       canSuppliers ? fetchSuppliers(session).catch(() => [] as SupplierRecord[]) : Promise.resolve([] as SupplierRecord[]),
@@ -33,14 +42,13 @@ export function WhatsappContactPicker({ visible, fileName, onPick, onClose }: { 
       setCustomers(nextCustomers); setSuppliers(nextSuppliers);
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [visible, canCustomers, canSuppliers]);
+  }, [session, canCustomers, canSuppliers]);
 
   const people = useMemo(() => whatsappContacts(customers, suppliers, query), [customers, suppliers, query]);
   const missing = useMemo(() => contactsWithoutNumber(customers, suppliers), [customers, suppliers]);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <View style={[styles.screen, { paddingTop: insets.top + 8, paddingBottom: insets.bottom }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + 8, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
           <View style={styles.fill}>
             <Text accessibilityRole="header" style={styles.title}>Send on WhatsApp</Text>
@@ -66,12 +74,11 @@ export function WhatsappContactPicker({ visible, fileName, onPick, onClose }: { 
                 <Ionicons name="logo-whatsapp" size={22} color="#1FA855" />
               </Pressable>
             )}
-            ListEmptyComponent={!error && (canCustomers || canSuppliers) ? <Text style={styles.empty}>{query ? 'No one matches that search.' : 'No customers or suppliers with a phone number yet.'}</Text> : null}
-            ListFooterComponent={missing > 0 && !query ? <Text style={styles.footer}>{missing} contact{missing === 1 ? ' has' : 's have'} no usable phone number and {missing === 1 ? 'is' : 'are'} not listed.</Text> : null}
+            ListEmptyComponent={!error && (canCustomers || canSuppliers) ? <Text style={styles.empty}>{query ? 'No one matches that search.' : 'No customers or suppliers with a phone number yet.'}</Text> : undefined}
+            ListFooterComponent={missing > 0 && !query ? <Text style={styles.footer}>{missing} contact{missing === 1 ? ' has' : 's have'} no usable phone number and {missing === 1 ? 'is' : 'are'} not listed.</Text> : undefined}
           />
         )}
-      </View>
-    </Modal>
+    </View>
   );
 }
 

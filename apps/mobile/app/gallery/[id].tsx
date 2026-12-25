@@ -119,7 +119,7 @@ export default function GalleryFileScreen() {
   const preview = (() => {
     if (kind === 'image') return headers ? <Image source={{ uri: driveContentUrl(id), headers }} style={StyleSheet.absoluteFill} contentFit="contain" transition={150} accessibilityLabel={file.name} /> : null;
     if (kind === 'pdf' && !pdfPreviewAvailable()) return <Text style={styles.light}>PDF preview needs the latest Invento app build. Open it in Google Drive instead.</Text>;
-    if (kind && localUri) return kind === 'pdf' ? <PdfPreview uri={localUri} name={file.name} /> : <SheetPreview uri={localUri} mimeType={file.mimeType} />;
+    if (kind && localUri) return kind === 'pdf' ? <PdfPreview key={localUri} uri={localUri} name={file.name} /> : <SheetPreview key={localUri} uri={localUri} mimeType={file.mimeType} />;
     if (kind === null && file.mimeType) return <Text style={styles.light}>This kind of file has no preview. Open it in Google Drive.</Text>;
     return null;
   })();

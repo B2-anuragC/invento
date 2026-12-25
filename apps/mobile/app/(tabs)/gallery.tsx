@@ -199,8 +199,8 @@ export default function GalleryScreen() {
             <Text style={styles.label}>No files yet</Text>
             <Text style={styles.meta}>Tap Add to take a photo or choose a file, or share photos, PDFs and spreadsheets to Invento from any app.</Text>
           </View>
-        )) : null}
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={appColors.primary} /> : null}
+        )) : undefined}
+        ListFooterComponent={loadingMore ? <ActivityIndicator color={appColors.primary} /> : undefined}
       />
 
       <Modal visible={addOpen} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setAddOpen(false)}>

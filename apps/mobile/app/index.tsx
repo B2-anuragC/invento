@@ -1,3 +1,4 @@
+import type { TextInputInstance } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -18,7 +19,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [error, setError] = useState('');
-  const passwordRef = useRef<TextInput>(null);
+  const passwordRef = useRef<TextInputInstance>(null);
   // On web this screen is mounted beneath deep links as the stack's initial route.
   // It must not navigate away from them, so it only routes once it is shown.
   const isFocused = useIsFocused();

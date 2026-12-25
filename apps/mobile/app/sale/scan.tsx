@@ -1,3 +1,4 @@
+import type { ScrollViewInstance } from 'react-native';
 import { BackButton } from '@/components/back-button';
 import { BillScanPreview, STATUS_COLOR, type PreviewLine } from '@/components/bill-scan-preview';
 import { CameraPhoto } from '@/components/camera-photo';
@@ -53,7 +54,7 @@ export default function ScanSaleBillScreen() {
   const [exit, setExit] = useState<(() => void) | null>(null);
   const attempt = useRef(0);
   const productsLoad = useRef<Promise<ProductRecord[]> | null>(null);
-  const list = useRef<ScrollView>(null);
+  const list = useRef<ScrollViewInstance>(null);
   const rowY = useRef<Record<string, number>>({});
   const deviceOnly = isDeviceOnly(appSession.current);
   // Profile → Bill scan: read on this phone with Gemini, or on the server.

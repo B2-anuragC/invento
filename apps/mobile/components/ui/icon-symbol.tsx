@@ -3,7 +3,7 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { SymbolWeight } from 'expo-symbols';
 import { ComponentProps } from 'react';
-import { OpaqueColorValue, type StyleProp, type TextStyle } from 'react-native';
+import type { ColorValue, StyleProp, TextStyle } from 'react-native';
 
 /**
  * Add your SF Symbols to Material Icons mappings here.
@@ -28,6 +28,10 @@ const MAPPING = {
 
 type IconSymbolName = keyof typeof MAPPING;
 
+// @expo/vector-icons' types predate React Native 0.88, whose ColorValue also
+// allows numbers; the Text the icon renders accepts every ColorValue.
+const iconColor = (color: ColorValue | null) => (color ?? undefined) as ComponentProps<typeof MaterialIcons>['color'];
+
 /**
  * An icon component that uses native SF Symbols on iOS, and Material Icons on Android and web.
  * This ensures a consistent look across platforms, and optimal resource usage.
@@ -41,10 +45,11 @@ export function IconSymbol({
 }: {
   name: IconSymbolName;
   size?: number;
-  color: string | OpaqueColorValue;
+  // The colour a tab bar or button passes; tab colours may be null.
+  color: ColorValue | null;
   style?: StyleProp<TextStyle>;
   weight?: SymbolWeight;
 }) {
   // Decorative: the tab or button label names it (see ./icon.tsx).
-  return <MaterialIcons aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" color={color} size={size} name={MAPPING[name]} style={style} />;
+  return <MaterialIcons aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" color={iconColor(color)} size={size} name={MAPPING[name]} style={style} />;
 }

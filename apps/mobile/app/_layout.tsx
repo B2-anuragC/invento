@@ -13,7 +13,8 @@ import { useEffect, useState } from "react";
 import "react-native-reanimated";
 
 export const unstable_settings = {
-  initialRouteName: "index",
+  // SDK 58: `anchor` replaces `initialRouteName` (the screen under deep links).
+  anchor: "index",
 };
 
 export default function RootLayout() {

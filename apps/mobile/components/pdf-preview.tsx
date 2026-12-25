@@ -12,7 +12,6 @@ export function PdfPreview({ uri, name }: { uri: string; name: string }) {
   const { width } = useWindowDimensions();
   useEffect(() => {
     let active = true;
-    setPages(null); setError('');
     pdfPageCount(uri).then((count) => { if (active) setPages(count); }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : 'This PDF could not be opened.'); });
     return () => { active = false; };
   }, [uri]);

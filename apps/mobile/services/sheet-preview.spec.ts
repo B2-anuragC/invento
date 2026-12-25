@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { describe, expect, it } from 'vitest';
 import { utils, write } from 'xlsx';
 import { columnLetter, previewSheets, PREVIEW_MAX_COLUMNS, PREVIEW_MAX_ROWS } from './sheet-preview';

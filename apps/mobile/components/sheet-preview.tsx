@@ -14,7 +14,6 @@ export function SheetPreview({ uri, mimeType }: { uri: string; mimeType: string 
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
-    setSheets(null); setError(''); setSelected(0);
     void (async () => {
       try {
         const base64 = await readBase64(uri);
