@@ -44,3 +44,8 @@ app-example
 
 # Gradle output of local native modules
 /modules/*/android/build/
+
+# Release signing: the upload key never lives in the repo.
+*upload*.keystore
+upload-key.properties
+*.jks

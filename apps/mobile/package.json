@@ -12,7 +12,8 @@
     "lint": "expo lint",
     "build:apk:local": "bash ./scripts/build-apk-local.sh",
     "test": "vitest run --config vitest.config.mts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:aab": "bash scripts/build-release-aab.sh"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

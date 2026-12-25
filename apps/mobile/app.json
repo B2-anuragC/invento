@@ -21,7 +21,12 @@
       "permissions": [
         "android.permission.CAMERA"
       ],
-      "package": "com.invento.app"
+      "package": "com.invento.app",
+      "versionCode": 1,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "output": "static",
@@ -60,6 +65,7 @@
       ],
       "./plugins/with-local-only-android",
       "./plugins/with-debug-keystore",
+      "./plugins/with-release-signing",
       [
         "expo-share-intent",
         {
