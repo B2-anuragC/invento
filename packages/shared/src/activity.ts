@@ -40,6 +40,8 @@ export const ACTIVITY_ACTIONS: Record<string, { type: ActivityType; label: strin
   STOCK_OPENING: { type: 'stock', label: 'Recorded opening stock' },
   STOCK_ADJUSTED: { type: 'stock', label: 'Adjusted stock' },
   SETTINGS_UPDATED: { type: 'settings', label: 'Changed shop settings' },
+  SHOP_EXPORTED: { type: 'settings', label: 'Downloaded a full backup' },
+  SHOP_RESTORED: { type: 'settings', label: 'Restored the shop from a backup' },
 };
 export type ActivityAction = keyof typeof ACTIVITY_ACTIONS;
 

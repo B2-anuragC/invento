@@ -22,7 +22,8 @@ async function send(path: string, init: RequestInit = {}) {
   const business = path.startsWith("/businesses/")
     ? decodeURIComponent(path.split("/")[2])
     : headers.get("X-Business-Id");
-  headers.set("Content-Type", "application/json");
+  // A FormData body sets its own multipart type (with the boundary).
+  if (!(typeof FormData !== "undefined" && init.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   if (platformSession && business)
     headers.set("X-Platform-Access", "business-management");
@@ -79,7 +80,7 @@ export async function deleteAccountWithPassword(email: string, password: string)
   }).catch((error) => { throw new Error(networkErrorMessage(error)); });
   return parse(response);
 }
-/** Emails a password reset code. The server answers the same whether or not the email has an account. */
+/** Emails a password reset code; fails with a plain message when no account uses the email. */
 export async function requestPasswordReset(email: string): Promise<void> {
   await parse<{ sent: true }>(
     await send("/auth/password-reset/send", { method: "POST", body: JSON.stringify({ email: email.trim() }) }),
@@ -152,6 +153,10 @@ export async function logout() {
     }).catch(() => {});
 }
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return parse<T>(await authorized(path, init));
+}
+/** Sends a signed-in request, renewing the session once on a 401; the response is not read. */
+async function authorized(path: string, init: RequestInit): Promise<Response> {
   let response = await send(path, init);
   if (response.status === 401 && refreshToken) {
     refreshing ??= (async () => {
@@ -182,5 +187,20 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     clearSession();
     onSessionExpired();
   }
-  return parse<T>(response);
+  return response;
+}
+/** The file name a download response suggests (Content-Disposition), or the fallback. */
+export function downloadName(response: Response, fallback: string): string {
+  const header = response.headers.get("Content-Disposition") ?? "";
+  return /filename="?([^";]+)"?/i.exec(header)?.[1] ?? fallback;
+}
+/** Downloads a file (not JSON) from a signed-in route; errors are read like any other call. */
+export async function apiDownload(path: string, init: RequestInit = {}, fallbackName = "download"): Promise<{ blob: Blob; name: string }> {
+  const response = await authorized(path, init);
+  if (!response.ok) await parse(response);
+  return { blob: await response.blob(), name: downloadName(response, fallbackName) };
+}
+/** Uploads a form (a file) to a signed-in route and returns its data. */
+export function apiUpload<T>(path: string, form: FormData, init: RequestInit = {}): Promise<T> {
+  return api<T>(path, { ...init, method: "POST", body: form });
 }

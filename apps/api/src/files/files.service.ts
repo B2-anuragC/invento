@@ -143,6 +143,34 @@ export class FilesService implements OnModuleInit, OnModuleDestroy {
     }
     return { data, manifest, mimeType: variant === 'thumbnail' ? 'image/webp' : manifest.mimeType };
   }
+  /**
+   * Puts a file from a shop backup into a business as it was: same content id
+   * (so the records' references stay valid), bytes already processed. Returns
+   * false when the business already holds that file. The S3 retry loop mirrors it.
+   */
+  async restore(businessId: string, file: { id: string; kind: string; name: string; mimeType: string; originalType?: string }, original: Buffer, thumbnail: Buffer): Promise<boolean> {
+    const kinds: UploadKind[] = ['product', 'customer', 'sale', 'purchase'];
+    if (!kinds.includes(file.kind as UploadKind) || typeof file.name !== 'string' || !file.name || file.name.length > 160 || typeof file.mimeType !== 'string' || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mimeType)) throw new BadRequestException('A file in the backup has invalid details.');
+    if (!original.length || original.length > maxBytes || !thumbnail.length || thumbnail.length > maxBytes) throw new BadRequestException('A file in the backup is empty or too large.');
+    const dir = this.directory(businessId, file.id);
+    try { await this.manifest(businessId, file.id); return false; } catch (error) { if (!(error instanceof NotFoundException)) throw error; }
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(join(dir, 'original'), original, { mode: 0o600 });
+      await writeFile(join(dir, 'thumbnail'), thumbnail, { mode: 0o600 });
+      await this.writeManifest(dir, { id: file.id, kind: file.kind as UploadKind, name: file.name, mimeType: file.mimeType, originalType: file.originalType || file.mimeType, size: original.length, url: `/files/${file.id}/original`, thumbnailUrl: `/files/${file.id}/thumbnail`, cloud: this.s3 ? 'pending' : 'disabled' });
+    } catch (error) {
+      // The folder did not exist before this call: leave nothing half-written.
+      await this.removeRestored(businessId, [file.id]).catch(() => undefined);
+      throw error;
+    }
+    return true;
+  }
+  /** Deletes files restore() wrote, when the restore they belonged to failed. */
+  async removeRestored(businessId: string, ids: string[]) {
+    const { rm } = await import('node:fs/promises');
+    for (const id of ids) await rm(this.directory(businessId, id), { recursive: true, force: true });
+  }
   private key(businessId: string, id: string, variant: string) { return [this.prefix, businessId, id, variant].filter(Boolean).join('/'); }
   private async mirror(businessId: string, manifest: Manifest) {
     if (!this.s3 || manifest.cloud === 'uploaded') return;

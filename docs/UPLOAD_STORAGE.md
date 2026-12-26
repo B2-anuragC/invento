@@ -89,3 +89,9 @@ applies the customer-photo migration and builds/starts the current backend.
 Keep the local upload volume even when cloud mirroring is enabled: sidecar
 metadata and any pending files live there. Uploads are immutable and replacement
 leaves prior files intact. Automatic orphan cleanup is not implemented.
+
+## Shop backups
+
+A full shop backup (`docs/features/shop-backup/README.md`) carries every file a
+shop's records refer to, as stored here (original and thumbnail). A restore writes
+them under the new shop with the same content id, so the records need no rewrite.

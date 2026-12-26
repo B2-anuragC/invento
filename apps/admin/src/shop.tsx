@@ -1,4 +1,5 @@
 import { CancelBill } from "./cancel-bill";
+import { ShopDataSection } from "./backup-panel";
 import { BillEdited, EditBillItems } from "./edit-bill-items";
 import { editedSummary } from "./bill-edit";
 import { BillNotes, ReturnItems } from "./return-items";
@@ -90,9 +91,10 @@ const sections = [
   "activity",
   "team",
   "settings",
+  "data",
 ];
 // One tab for members and roles; the old "roles" link opens it.
-const sectionTitles: Record<string, string> = { team: "Team and roles" };
+const sectionTitles: Record<string, string> = { team: "Team and roles", data: "Backup & restore" };
 const overviewTitles: Record<string, string> = {
   todaySales: "Sales today",
   todayPurchases: "Purchases today",
@@ -373,7 +375,7 @@ export function ShopWorkspace({
           </div>
           {!platform && (
             <a className="button-link" href="#/setup">
-              Add a business
+              Add or restore a business
             </a>
           )}
         </div>
@@ -474,10 +476,13 @@ function Shop({
     activity: "audit.view",
     team: "members.view",
     settings: "business.update",
+    data: "business.update",
   };
   const can = (p: Permission) => !!access.data?.permissions.includes(p);
   // Members or roles alone are enough for the Team and roles tab.
-  const visible = sections.filter((s) => can(sectionPermission[s]) || (s === "team" && can("roles.view")));
+  // Backups hold every price and contact: the shop's owner only, never platform support.
+  const isOwner = !platform && access.data?.role === "OWNER";
+  const visible = sections.filter((s) => (s === "data" ? isOwner : can(sectionPermission[s]) || (s === "team" && can("roles.view"))));
   const requested = section === "roles" ? "team" : section;
   const active = visible.includes(requested) ? requested : visible[0];
   const shopName = business.data ? String(business.data.name) : undefined;
@@ -550,6 +555,8 @@ function Shop({
           </div>
           {active === "activity" ? (
             <ShopActivity id={id} />
+          ) : active === "data" ? (
+            <ShopDataSection shop={{ id, slug: business.data ? String(business.data.slug) : undefined }} refresh={() => setRevision((v) => v + 1)} />
           ) : active === "team" ? (
             <AccessManagement
               id={id}

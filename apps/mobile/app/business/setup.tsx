@@ -134,6 +134,16 @@ export default function BusinessSetupScreen() {
         ))}
         {!loading && !businessesLoadFailed && businesses.length === 0 ? <Text style={styles.empty}>{appSession.current?.mode === 'guest' ? 'No shop on this phone yet.' : 'No business is linked to this account yet.'}</Text> : null}
 
+        {!loading && !businessesLoadFailed && appSession.current?.mode !== 'guest' ? (
+          <Pressable accessibilityRole="button" onPress={() => router.push('/business/restore')} style={styles.businessRow}>
+            <View style={styles.businessText}>
+              <Text style={styles.businessName}>Restore from a backup</Text>
+              <Text style={styles.businessMeta}>Open a full backup (.zip) as a new shop</Text>
+            </View>
+            <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.chevron}>›</Text>
+          </Pressable>
+        ) : null}
+
         {!loading && !businessesLoadFailed ? <View style={styles.createSection}>
           <Text style={styles.sectionTitle}>Create a business</Text>
           <Text style={styles.formHint}>Use your shop name. You can update the details later.</Text>

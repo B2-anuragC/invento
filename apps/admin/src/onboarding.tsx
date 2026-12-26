@@ -8,6 +8,7 @@ import {
   shopIdFrom,
 } from "@invento/shared";
 import { createShop, register, type PanelAccess } from "./api";
+import { BackupRestore } from "./backup-panel";
 import { nextShopId } from "./registration";
 
 /** The two-column page shared by sign-in, create account and shop setup. */
@@ -228,6 +229,7 @@ export function ShopSetupPage({
           {busy ? "Creating…" : "Create shop"}
         </button>
       </form>
+      <BackupRestore target={{ kind: "new", onRestored: onCreated }} />
     </AuthLayout>
   );
 }

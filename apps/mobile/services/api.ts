@@ -1302,3 +1302,10 @@ async function assertClientPermission(session: AppSession, permission: Permissio
 export function accountEmailRequest<T>(path: string, method: 'GET' | 'POST', body?: unknown, session?: AppSession | null): Promise<T> {
   return request<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, session);
 }
+
+/** Full shop backups (owners only): JSON calls under /backup, signed in and renewed like any other request. */
+export async function backupRequest<T = unknown>(path: string, options: RequestInit, session: AppSession): Promise<T> {
+  if (isDeviceOnly(session)) throw new Error(GUEST_BACKUP_MESSAGE);
+  return request<T>(`/backup${path}`, options, session);
+}
+export const GUEST_BACKUP_MESSAGE = 'This shop is kept only on this phone. Create an account and move the shop online first, then you can download a full backup.';

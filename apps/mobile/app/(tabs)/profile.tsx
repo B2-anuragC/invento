@@ -14,7 +14,7 @@ import { logoutDialog } from '@/services/unsaved-changes';
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { can } = usePermissions();
+  const { can, access } = usePermissions();
   const [loggingOut, setLoggingOut] = useState(false);
   const [profile, setProfile] = useState(() => appSession.current?.user ?? null);
   const [name, setName] = useState(() => appSession.current?.user.name ?? '');
@@ -197,6 +197,7 @@ export default function ProfileScreen() {
               ...(guest ? [] : [{ title: 'Team and roles', detail: 'Who can use this shop and what they can do', route: '/settings/access' }]),
               { title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' },
               ...(Platform.OS === 'android' ? [{ title: 'Google Drive', detail: 'Where the Gallery saves photos and files', route: '/settings/google-drive' }] : []),
+              ...(!guest && access?.role === 'OWNER' ? [{ title: 'Backup & restore', detail: 'Download the whole shop as one file, or restore one', route: '/settings/data' }] : []),
               ...(Platform.OS !== 'web' ? [{ title: 'Bill scan', detail: 'Read bills on this phone with your Gemini key', route: '/settings/bill-scan' }] : []),
             ].filter(item => { const required = clientRoutePermissions(item.route); return !required.length || required.some(can); }).map((item) => (
               <Pressable key={item.route} accessibilityRole="button" onPress={() => router.push(item.route as Parameters<typeof router.push>[0])} style={styles.row}>

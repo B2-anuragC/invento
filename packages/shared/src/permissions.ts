@@ -112,6 +112,8 @@ export function clientRoutePermissions(path: string): Permission[] {
   if (path.includes("settings/access")) return ["members.view", "roles.view"];
   if (path.includes("settings/pricing")) return ["pricing.manage"];
   if (path.includes("settings/shop")) return ["business.update"];
+  // Backups are owner-only; screens also check the role, which no permission expresses.
+  if (path.includes("settings/data")) return ["business.update"];
   if (path.includes("settings/bill-scan")) return ["sales.create"];
   if (path.startsWith("/inventory/")) return ["inventory.adjust"];
   if (path.startsWith("/product/"))

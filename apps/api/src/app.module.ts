@@ -24,6 +24,7 @@ import { SyncModule } from './sync/sync.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { SaleScansModule } from './sale-scans/sale-scans.module.js';
 import { ProductAliasesModule } from './product-aliases/product-aliases.module.js';
+import { BackupModule } from './backup/backup.module.js';
 
 @Module({
   imports: [
@@ -57,6 +58,7 @@ import { ProductAliasesModule } from './product-aliases/product-aliases.module.j
     ImportsModule,
     SaleScansModule,
     ProductAliasesModule,
+    BackupModule,
   ],
   controllers: [AppController],
   providers: [AppService],

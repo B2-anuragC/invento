@@ -13,12 +13,13 @@ import { PrismaService } from '../prisma/prisma.service.js';
 export class BusinessesService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(userId: string, input: { name: string; slug: string; email?: string; phone?: string; address?: string }) {
+  /** Pass `client` (a transaction) to create the shop as part of a larger change, such as restoring a backup. */
+  async create(userId: string, input: { name: string; slug: string; email?: string; phone?: string; address?: string }, client?: Prisma.TransactionClient) {
     // Normalized rather than rejected: moving a guest shop replays the slug the
     // phone made earlier, and older clients may send other formats.
     const slug = shopIdFrom(input.slug);
     if (slug.length < SHOP_ID_MIN) throw new BadRequestException(SHOP_ID_RULE_MESSAGE);
-    return this.prisma.$transaction(async (tx) => {
+    return inTransaction(client ?? this.prisma, async (tx) => {
       await lockAuthorizationChanges(tx);
       const account = await tx.user.findUnique({ where: { id: userId }, select: { isActive: true } });
       if (!account?.isActive) throw new ForbiddenException('Account is inactive.');
