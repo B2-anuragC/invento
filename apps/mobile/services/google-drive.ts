@@ -114,14 +114,30 @@ export async function disconnectDrive(): Promise<void> {
 
 // ---- Requests -------------------------------------------------------------
 
+// The Android sign-in module keeps one pending getTokens call: a second call
+// made before the first settles rejects the first (ASYNC_OP_IN_PROGRESS). The
+// Gallery asks for a token per thumbnail at once, so every caller shares the
+// call that is already running.
+let tokenRequest: Promise<string> | null = null;
+
+async function requestToken(): Promise<string> {
+  try {
+    return (await GoogleSignin.getTokens()).accessToken;
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (/network|connect|timeout|unreachable/i.test(message)) {
+      throw new DriveRequestError('Could not reach Google. Check the internet connection.', 0);
+    }
+    console.warn('[google-drive] getTokens failed', cause);
+    throw new DriveRequestError('Google Drive needs you to sign in again. Reconnect it in Settings › Google Drive.', 401);
+  }
+}
+
 async function accessToken(): Promise<string> {
   configure();
   if (!(await currentDriveAccount())) throw new DriveRequestError('Connect Google Drive first.', 401);
-  try {
-    return (await GoogleSignin.getTokens()).accessToken;
-  } catch {
-    throw new DriveRequestError('Could not reach Google. Check the internet connection.', 0);
-  }
+  tokenRequest ??= requestToken().finally(() => { tokenRequest = null; });
+  return tokenRequest;
 }
 
 /** Headers for loading a Drive image or thumbnail with expo-image. */

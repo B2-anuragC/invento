@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { readBase64 } from '@/services/gallery-share';
+import { PinchZoomArea } from '@/components/zoom';
 import * as FileSystem from 'expo-file-system/legacy';
 import { columnLetter, previewSheets, PREVIEW_MAX_COLUMNS, PREVIEW_MAX_ROWS, SheetTooLargeError, tooLargeToPreview, type PreviewSheet } from '@/services/sheet-preview';
 
 const COLUMN_WIDTH = 120;
 const NUMBER_WIDTH = 44;
 const ROW_HEIGHT = 34;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2.5;
 
 /** A read-only spreadsheet (Excel or CSV): a tab per sheet and its cells in a grid. */
 export function SheetPreview({ uri, mimeType }: { uri: string; mimeType: string }) {
   const [sheets, setSheets] = useState<PreviewSheet[] | null>(null);
   const [selected, setSelected] = useState(0);
   const [error, setError] = useState('');
+  const [zoom, setZoom] = useState(1);
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -35,7 +39,15 @@ export function SheetPreview({ uri, mimeType }: { uri: string; mimeType: string 
   }, [uri, mimeType]);
 
   const sheet = sheets?.[selected];
-  const tableWidth = NUMBER_WIDTH + (sheet?.columns ?? 0) * COLUMN_WIDTH;
+  // Zoom lays the grid out bigger or smaller, so it stays sharp and scrolls as usual.
+  const size = useMemo(() => ({
+    column: { width: COLUMN_WIDTH * zoom, paddingHorizontal: 6 * zoom },
+    number: { width: NUMBER_WIDTH * zoom },
+    row: { height: ROW_HEIGHT * zoom },
+    head: { fontSize: 12 * zoom },
+    text: { fontSize: 13 * zoom },
+  }), [zoom]);
+  const tableWidth = (NUMBER_WIDTH + (sheet?.columns ?? 0) * COLUMN_WIDTH) * zoom;
   const header = useMemo(() => Array.from({ length: sheet?.columns ?? 0 }, (_, index) => columnLetter(index)), [sheet?.columns]);
 
   if (error) return <View style={styles.center}><Text accessibilityRole="alert" style={styles.meta}>{error}</Text></View>;
@@ -58,27 +70,31 @@ export function SheetPreview({ uri, mimeType }: { uri: string; mimeType: string 
           Showing the first {Math.min(sheet.totalRows, PREVIEW_MAX_ROWS)} rows and {Math.min(sheet.totalColumns, PREVIEW_MAX_COLUMNS)} columns. Open in Google Drive to see everything.
         </Text>
       ) : null}
-      <ScrollView horizontal bounces={false} style={styles.fill}>
-        <View style={{ width: tableWidth }}>
-          <View style={[styles.row, styles.headRow]}>
-            <View style={[styles.cell, styles.numberCell]} />
-            {header.map((label) => <View key={label} style={[styles.cell, styles.headCell]}><Text style={styles.headText}>{label}</Text></View>)}
+      <PinchZoomArea zoom={zoom} min={MIN_ZOOM} max={MAX_ZOOM} step={0.25} onZoom={setZoom} label="sheet">
+        <ScrollView horizontal bounces={false} style={styles.fill}>
+          <View style={{ width: tableWidth }}>
+            <View style={[styles.row, size.row, styles.headRow]}>
+              <View style={[styles.cell, size.column, styles.numberCell, size.number]} />
+              {header.map((label) => <View key={label} style={[styles.cell, size.column, styles.headCell]}><Text style={[styles.headText, size.head]}>{label}</Text></View>)}
+            </View>
+            <FlatList
+              data={sheet.rows}
+              keyExtractor={(_, index) => String(index)}
+              initialNumToRender={30}
+              windowSize={9}
+              extraData={zoom}
+              getItemLayout={(_, index) => ({ length: ROW_HEIGHT * zoom, offset: ROW_HEIGHT * zoom * index, index })}
+              ListFooterComponent={<View style={styles.footer} />}
+              renderItem={({ item, index }) => (
+                <View style={[styles.row, size.row, index === 0 && styles.firstRow]}>
+                  <View style={[styles.cell, size.column, styles.numberCell, size.number]}><Text style={[styles.headText, size.head]}>{index + 1}</Text></View>
+                  {item.map((value, column) => <View key={column} style={[styles.cell, size.column]}><Text numberOfLines={1} style={[styles.cellText, size.text, index === 0 && styles.bold]}>{value}</Text></View>)}
+                </View>
+              )}
+            />
           </View>
-          <FlatList
-            data={sheet.rows}
-            keyExtractor={(_, index) => String(index)}
-            initialNumToRender={30}
-            windowSize={9}
-            getItemLayout={(_, index) => ({ length: ROW_HEIGHT, offset: ROW_HEIGHT * index, index })}
-            renderItem={({ item, index }) => (
-              <View style={[styles.row, index === 0 && styles.firstRow]}>
-                <View style={[styles.cell, styles.numberCell]}><Text style={styles.headText}>{index + 1}</Text></View>
-                {item.map((value, column) => <View key={column} style={styles.cell}><Text numberOfLines={1} style={[styles.cellText, index === 0 && styles.bold]}>{value}</Text></View>)}
-              </View>
-            )}
-          />
-        </View>
-      </ScrollView>
+        </ScrollView>
+      </PinchZoomArea>
     </View>
   );
 }
@@ -103,4 +119,6 @@ const styles = StyleSheet.create({
   headText: { color: '#6B7280', fontSize: 12, fontWeight: '600' },
   cellText: { color: '#111827', fontSize: 13 },
   bold: { fontWeight: '700' },
+  // Room under the last row for the zoom buttons.
+  footer: { height: 64 },
 });

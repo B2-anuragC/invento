@@ -1,4 +1,5 @@
 import { StoredImage } from '@/components/stored-image';
+import { ZoomableView } from '@/components/zoom';
 import { Ionicons } from '@/components/ui/icon';
 import { boxLayout, type ReviewStatus } from '@/services/bill-scan';
 import { fileSource } from '@/services/file-storage';
@@ -59,6 +60,7 @@ export function BillScanPreview(props: { uri: string; image: { width: number; he
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const missing = props.lines.filter((line) => !line.box).length;
+  const fullHeight = window.height - insets.top - insets.bottom - 64;
   return (
     <View>
       <BoxedPhoto {...props} />
@@ -68,9 +70,11 @@ export function BillScanPreview(props: { uri: string; image: { width: number; he
       {missing ? <Text style={styles.note}>{missing} line{missing === 1 ? '' : 's'} could not be placed on the photo.</Text> : null}
       <Modal visible={expanded} animationType="fade" onRequestClose={() => setExpanded(false)}>
         <View style={[styles.full, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-          <BoxedPhoto {...props} onSelect={(id) => { props.onSelect(id); setExpanded(false); }} height={window.height - insets.top - insets.bottom - 64} />
+          <ZoomableView contentSize={props.image} label="bill photo" style={{ height: fullHeight, flex: 0 }}>
+            <BoxedPhoto {...props} onSelect={(id) => { props.onSelect(id); setExpanded(false); }} height={fullHeight} />
+          </ZoomableView>
           <Pressable accessibilityRole="button" onPress={() => setExpanded(false)} style={styles.close}>
-            <Text style={styles.closeText}>Close · tap a box to go to its line</Text>
+            <Text style={styles.closeText}>Close · pinch to zoom · tap a box to go to its line</Text>
           </Pressable>
         </View>
       </Modal>

@@ -60,6 +60,29 @@ class InventoNativeModule : Module() {
       true
     }
 
+    /**
+     * Opens the file in another app on the phone (a PDF reader, Excel, a photo
+     * editor), chosen from Android's "Open with" list. The other app may only
+     * read the file. The file must be in the app's cache folder.
+     */
+    AsyncFunction("openWith") { fileUri: String, mimeType: String, title: String ->
+      val file = fileFrom(fileUri)
+      val uri = FileProvider.getUriForFile(context, "${context.packageName}.InventoFileProvider", file)
+      val view = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mimeType.ifBlank { "*/*" })
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(view, title).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+      val activity = appContext.currentActivity
+      try {
+        if (activity != null) activity.startActivity(chooser)
+        else context.startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      } catch (error: ActivityNotFoundException) {
+        throw CodedException("ERR_NO_APP", "No app on this phone can open this file.", error)
+      }
+      true
+    }
+
     /** How many pages a PDF has. */
     AsyncFunction("pdfPageCount") { fileUri: String ->
       synchronized(pdfLock) { openPdf(fileUri) { renderer -> renderer.pageCount } }

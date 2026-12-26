@@ -30,6 +30,11 @@ export async function downloadDriveFile(file: { id: string; name: string }): Pro
     await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
     throw new Error(result.status === 404 ? 'That file is no longer in Google Drive.' : `Google Drive answered with error ${result.status}.`);
   }
+  const saved = await FileSystem.getInfoAsync(target);
+  if (!saved.exists || saved.size === 0) {
+    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
+    throw new Error('This file is empty (0 bytes) in Google Drive. Delete it and add the file again.');
+  }
   return target;
 }
 
@@ -51,6 +56,15 @@ export async function sendOnWhatsapp(localUri: string, mimeType: string, number:
 export async function shareElsewhere(localUri: string, mimeType: string, name: string): Promise<void> {
   if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this phone.');
   await Sharing.shareAsync(localUri, { mimeType, dialogTitle: name });
+}
+
+/** Whether this app build can hand a file to another app ("Open with"). */
+export const openWithAvailable = () => typeof InventoNative?.openWith === 'function';
+
+/** Android's "Open with" list for the file, so it opens in another app on the phone. */
+export async function openInAnotherApp(localUri: string, mimeType: string, name: string): Promise<void> {
+  if (!InventoNative?.openWith) throw new Error('Opening in another app needs the latest Invento app build.');
+  await InventoNative.openWith(localUri, mimeType, `Open ${name} with`);
 }
 
 export const pdfPreviewAvailable = () => !!InventoNative;

@@ -43,6 +43,19 @@ describe('Drive upload queue', () => {
     expect(files.size).toBe(2);
   });
 
+  it('skips an empty file, whether the picker or the copy says 0 bytes', async () => {
+    const queue = createUploadQueue({ ...deps(), keepFile: async (file, id) => { const uri = `file:///app/drive-uploads/${id}`; files.add(uri); return { uri, size: file.name === 'Blank.pdf' ? 0 : 1000 }; } });
+    const result = await queue.add([
+      { uri: 'content://shared/1', name: 'Empty.pdf', mimeType: 'application/pdf', size: 0 },
+      { uri: 'content://shared/2', name: 'Blank.pdf', mimeType: 'application/pdf' },
+      { uri: 'content://shared/3', name: 'Bill.pdf', mimeType: 'application/pdf' },
+    ]);
+    expect(result.added.map((item) => item.name)).toEqual(['Bill.pdf']);
+    expect(result.skipped.map((skip) => skip.name)).toEqual(['Empty.pdf', 'Blank.pdf']);
+    expect(result.skipped[0].reason).toMatch(/empty/);
+    expect(files.size).toBe(1);
+  });
+
   it('uploads waiting files and deletes the copy only after Drive has it', async () => {
     const queue = createUploadQueue(deps());
     await queue.add([{ uri: 'a', name: 'One.jpg', mimeType: 'image/jpeg' }, { uri: 'b', name: 'Two.pdf', mimeType: 'application/pdf' }]);

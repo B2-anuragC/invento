@@ -57,6 +57,10 @@ export function createUploadQueue(deps: UploadQueueDeps) {
     for (const listener of listeners) listener(next);
   };
 
+  // An empty file (0 bytes) is not a photo or document: saving it to Drive
+  // leaves a tile that never opens.
+  const EMPTY_FILE = 'The file is empty (0 bytes). Pick it again from where it was saved.';
+
   async function add(files: IncomingFile[]): Promise<AddResult> {
     const added: QueuedUpload[] = [];
     const skipped: AddResult['skipped'] = [];
@@ -64,11 +68,13 @@ export function createUploadQueue(deps: UploadQueueDeps) {
       const mimeType = galleryMimeType(file.mimeType, file.name);
       const name = galleryFileName(file.name, mimeType || 'application/octet-stream', deps.now());
       if (!isGalleryFileType(mimeType)) { skipped.push({ name, reason: 'Only photos, PDF, Excel and CSV files can be saved.' }); continue; }
+      if (file.size === 0) { skipped.push({ name, reason: EMPTY_FILE }); continue; }
       if (file.size && file.size > DRIVE_MAX_FILE_BYTES) { skipped.push({ name, reason: 'Files up to 20 MB can be saved.' }); continue; }
       const id = deps.newId();
       try {
         const copy = await deps.keepFile({ ...file, name, mimeType }, id);
         const size = copy.size ?? file.size ?? undefined;
+        if (size === 0) { await deps.deleteFile(copy.uri).catch(() => undefined); skipped.push({ name, reason: EMPTY_FILE }); continue; }
         if (size && size > DRIVE_MAX_FILE_BYTES) { await deps.deleteFile(copy.uri).catch(() => undefined); skipped.push({ name, reason: 'Files up to 20 MB can be saved.' }); continue; }
         added.push({ id, name, mimeType, localUri: copy.uri, ...(size ? { size } : {}), addedAt: deps.now().toISOString(), attempts: 0 });
       } catch {

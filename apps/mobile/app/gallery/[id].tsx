@@ -8,9 +8,10 @@ import { HeaderIconButton, ListHeader } from '@/components/screen-heading';
 import { PdfPreview } from '@/components/pdf-preview';
 import { SheetPreview } from '@/components/sheet-preview';
 import { WhatsappContactPicker } from '@/components/whatsapp-contact-picker';
+import { ZoomableView } from '@/components/zoom';
 import { deleteDriveFile, driveContentUrl, driveImageHeaders, getDriveFile } from '@/services/google-drive';
 import { galleryFileKind, type DriveFile } from '@/services/google-drive-core';
-import { downloadDriveFile, installedWhatsapp, pdfPreviewAvailable, sendOnWhatsapp, shareElsewhere, type WhatsappApp } from '@/services/gallery-share';
+import { downloadDriveFile, installedWhatsapp, openInAnotherApp, openWithAvailable, pdfPreviewAvailable, sendOnWhatsapp, shareElsewhere, type WhatsappApp } from '@/services/gallery-share';
 import type { WhatsappContact } from '@/services/whatsapp-contacts';
 
 const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) ?? '';
@@ -33,6 +34,7 @@ export default function GalleryFileScreen() {
   const insets = useSafeAreaInsets();
   const [file, setFile] = useState<Pick<DriveFile, 'id' | 'name' | 'mimeType' | 'webViewLink'>>({ id, name: one(params.name), mimeType: one(params.mimeType), webViewLink: one(params.link) || undefined });
   const [headers, setHeaders] = useState<Record<string, string> | null>(null);
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
   const [localUri, setLocalUri] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -79,6 +81,16 @@ export default function GalleryFileScreen() {
     finally { if (mounted.current) setBusy(''); }
   };
 
+  const openElsewhere = async () => {
+    setError(''); setBusy('Preparing…');
+    try { await openInAnotherApp(await copy(), file.mimeType, file.name); }
+    catch (cause) {
+      const code = typeof cause === 'object' && cause && 'code' in cause ? (cause as { code: unknown }).code : null;
+      setError(code === 'ERR_NO_APP' ? 'No app on this phone can open this file. Install one, or open it in Google Drive.' : cause instanceof Error ? cause.message : 'Could not open the file in another app.');
+    }
+    finally { if (mounted.current) setBusy(''); }
+  };
+
   const openPicker = () => {
     if (!installedWhatsapp().length) {
       Alert.alert('WhatsApp is not installed', 'Install WhatsApp or WhatsApp Business on this phone to send files to a chat, or share the file another way.', [
@@ -117,7 +129,11 @@ export default function GalleryFileScreen() {
 
   const driveLink = file.webViewLink || `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
   const preview = (() => {
-    if (kind === 'image') return headers ? <Image source={{ uri: driveContentUrl(id), headers }} style={StyleSheet.absoluteFill} contentFit="contain" transition={150} accessibilityLabel={file.name} /> : null;
+    if (kind === 'image') return headers ? (
+      <ZoomableView contentSize={imageSize} label="photo">
+        <Image source={{ uri: driveContentUrl(id), headers }} style={StyleSheet.absoluteFill} contentFit="contain" transition={150} accessibilityLabel={file.name} onLoad={(event) => setImageSize({ width: event.source.width, height: event.source.height })} />
+      </ZoomableView>
+    ) : null;
     if (kind === 'pdf' && !pdfPreviewAvailable()) return <Text style={styles.light}>PDF preview needs the latest Invento app build. Open it in Google Drive instead.</Text>;
     if (kind && localUri) return kind === 'pdf' ? <PdfPreview key={localUri} uri={localUri} name={file.name} /> : <SheetPreview key={localUri} uri={localUri} mimeType={file.mimeType} />;
     if (kind === null && file.mimeType) return <Text style={styles.light}>This kind of file has no preview. Open it in Google Drive.</Text>;
@@ -132,6 +148,7 @@ export default function GalleryFileScreen() {
           back
           backFallback="/(tabs)/gallery"
           actions={<>
+            {openWithAvailable() ? <HeaderIconButton icon="apps-outline" label="Open in another app" onPress={() => void openElsewhere()} disabled={!!busy || !file.name} /> : null}
             <HeaderIconButton icon="open-outline" label="Open in Google Drive" onPress={() => void Linking.openURL(driveLink)} />
             <HeaderIconButton icon="trash-outline" label="Delete from Drive" onPress={() => setConfirmDelete(true)} disabled={!!busy} />
           </>}
