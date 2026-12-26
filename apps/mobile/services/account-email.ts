@@ -44,7 +44,7 @@ export function confirmVerificationCode(session: AppSession, code: string) {
   return call<{ emailVerified: boolean }>('/auth/verify-email/confirm', 'POST', { code }, session);
 }
 
-/** Asks for a reset code. The answer is the same whether or not the email has an account. */
+/** Emails a reset code; fails with the server's plain message when no account uses the email. */
 export async function requestPasswordReset(email: string): Promise<void> {
   await call<{ sent: true }>('/auth/password-reset/send', 'POST', { email: email.trim() });
 }

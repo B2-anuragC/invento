@@ -1,5 +1,6 @@
 // Email verification and forgotten-password reset, both by a 6-digit code sent by email.
-import { BadRequestException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { NO_ACCOUNT_FOR_EMAIL_MESSAGE } from '@invento/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { codeEmail, EmailService } from '../email/email.service.js';
 import { AuthService } from './auth.service.js';
@@ -46,27 +47,20 @@ export class AccountEmailService {
   }
 
   /**
-   * Starts a password reset. The answer is the same, and comes back as fast,
-   * whether or not an account has this email: the lookup and the email happen
-   * after the response, so neither its content nor its timing tells who has
-   * an account.
+   * Emails a password reset code. An email no active account uses gets a 404
+   * saying so: registration already tells which emails are taken, so a vague
+   * answer hid nothing and left people waiting for a code that never came.
+   * The email is sent before answering, so a failed send is reported too.
+   * Requests stay limited per network and per email (AuthController).
    */
-  requestPasswordReset(email: string) {
+  async requestPasswordReset(rawEmail: string) {
     this.email.ensureAvailable();
-    void this.deliverPasswordReset(email).catch((error: unknown) => {
-      this.logger.warn(`Could not send a password reset email: ${error instanceof Error ? error.message : String(error)}`);
-    });
-    return { sent: true };
-  }
-
-  /** Emails a reset code when an active account has this email; does nothing otherwise. */
-  async deliverPasswordReset(rawEmail: string) {
     const email = rawEmail.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({ where: { email }, select: { id: true, name: true, email: true, isActive: true } });
-    if (!user?.isActive) return false;
+    if (!user?.isActive) throw new NotFoundException(NO_ACCOUNT_FOR_EMAIL_MESSAGE);
     const code = await this.codes.issue(user.id, 'RESET_PASSWORD');
     await this.email.send(codeEmail({ to: user.email, name: user.name, code, purpose: 'RESET_PASSWORD', minutes: EMAIL_CODE_MINUTES }));
-    return true;
+    return { sent: true };
   }
 
   /** Sets a new password with a reset code and signs in: every other session ends. */

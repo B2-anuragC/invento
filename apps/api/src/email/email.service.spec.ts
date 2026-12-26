@@ -12,7 +12,7 @@ describe('EmailService', () => {
   };
 
   it('posts the message to Brevo with the key and sender', async () => {
-    const { email, fetch } = service({ BREVO_API_KEY: 'xkeysib-test', EMAIL_FROM: 'Invento <no-reply@invento.test>', NODE_ENV: 'production' });
+    const { email, fetch } = service({ BREVO_API_KEY: 'xkeysib-test', BREVO_EMAIL_FROM: 'Invento <no-reply@invento.test>', NODE_ENV: 'production' });
     await email.send(message);
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
@@ -24,14 +24,14 @@ describe('EmailService', () => {
   });
 
   it('turns a Brevo refusal or network failure into a 503', async () => {
-    const refused = service({ BREVO_API_KEY: 'xkeysib-test', EMAIL_FROM: 'a@b.test' }, vi.fn(async () => new Response('{"code":"unauthorized","message":"Key not found"}', { status: 401 })));
+    const refused = service({ BREVO_API_KEY: 'xkeysib-test', BREVO_EMAIL_FROM: 'a@b.test' }, vi.fn(async () => new Response('{"code":"unauthorized","message":"Key not found"}', { status: 401 })));
     await expect(refused.email.send(message)).rejects.toBeInstanceOf(ServiceUnavailableException);
-    const down = service({ BREVO_API_KEY: 'xkeysib-test', EMAIL_FROM: 'a@b.test' }, vi.fn(async () => { throw new TypeError('fetch failed'); }));
+    const down = service({ BREVO_API_KEY: 'xkeysib-test', BREVO_EMAIL_FROM: 'a@b.test' }, vi.fn(async () => { throw new TypeError('fetch failed'); }));
     await expect(down.email.send(message)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('refuses in production without a key, and never calls Brevo', async () => {
-    const { email, fetch } = service({ NODE_ENV: 'production', EMAIL_FROM: 'a@b.test' });
+    const { email, fetch } = service({ NODE_ENV: 'production', BREVO_EMAIL_FROM: 'a@b.test' });
     expect(email.configured).toBe(false);
     expect(() => email.ensureAvailable()).toThrow(EMAIL_NOT_SET_UP_MESSAGE);
     await expect(email.send(message)).rejects.toThrow(EMAIL_NOT_SET_UP_MESSAGE);
@@ -53,7 +53,7 @@ describe('parseSender', () => {
     expect(parseSender(' "Invento Shop" <codes@gmail.com> ')).toEqual({ name: 'Invento Shop', email: 'codes@gmail.com' });
     expect(parseSender('')).toBeNull();
     expect(parseSender('Invento')).toBeNull();
-    expect(new EmailService(new ConfigService({ BREVO_API_KEY: 'k', EMAIL_FROM: 'not an email' })).configured).toBe(false);
+    expect(new EmailService(new ConfigService({ BREVO_API_KEY: 'k', BREVO_EMAIL_FROM: 'not an email' })).configured).toBe(false);
   });
 });
 

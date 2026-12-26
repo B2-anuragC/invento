@@ -117,7 +117,7 @@ export class AuthController {
     return this.accountEmail.confirmVerification(req.user.id, dto.code);
   }
 
-  /** Emails a reset code. The answer is the same whether or not the email has an account. */
+  /** Emails a reset code; 404 when no active account uses the email. */
   @Post('password-reset/send')
   sendPasswordReset(@Req() req: Request, @Body() dto: PasswordResetSendDto) {
     const email = dto.email.trim().toLowerCase();

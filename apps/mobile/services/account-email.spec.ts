@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PASSWORD_RULE_MESSAGE } from '@invento/shared';
+import { NO_ACCOUNT_FOR_EMAIL_MESSAGE, PASSWORD_RULE_MESSAGE } from '@invento/shared';
 
 const api = vi.hoisted(() => ({
   appSession: { current: null as unknown },
@@ -34,6 +34,11 @@ describe('account email', () => {
     api.accountEmailRequest.mockRejectedValueOnce(new ApiError('newPassword is not strong enough', 422));
     await expect(resetPasswordAndSignIn('a@b.c', '123456', 'weak')).rejects.toThrow(PASSWORD_RULE_MESSAGE);
     expect(api.persistSession).not.toHaveBeenCalled();
+  });
+
+  it('passes on the server saying no account uses the email', async () => {
+    api.accountEmailRequest.mockRejectedValueOnce(new ApiError(NO_ACCOUNT_FOR_EMAIL_MESSAGE, 404));
+    await expect(requestPasswordReset('nobody@example.com')).rejects.toThrow(NO_ACCOUNT_FOR_EMAIL_MESSAGE);
   });
 
   it('asks the server whether the email is verified, never for a guest shop', async () => {

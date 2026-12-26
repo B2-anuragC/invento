@@ -1,3 +1,4 @@
+import { NO_ACCOUNT_FOR_EMAIL_MESSAGE } from '@invento/shared';
 import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AccountEmailService, WRONG_CODE_MESSAGE } from './account-email.service.js';
@@ -10,7 +11,7 @@ import { EmailService } from '../email/email.service.js';
 const config = new ConfigService({
   NODE_ENV: 'production',
   BREVO_API_KEY: 'xkeysib-test',
-  EMAIL_FROM: 'Invento <no-reply@invento.test>',
+  BREVO_EMAIL_FROM: 'Invento <no-reply@invento.test>',
   JWT_ACCESS_SECRET: 'test-access-secret-12345678901234567890',
   JWT_REFRESH_SECRET: 'test-refresh-secret-12345678901234567890',
 });
@@ -33,35 +34,33 @@ async function setup(options: { verified?: boolean; codeOk?: boolean } = {}) {
 }
 
 describe('Password reset', () => {
-  it('answers the same for a known and an unknown email, and emails only the known one', async () => {
+  it('emails a reset code to an account, and says plainly when no account uses the email', async () => {
     const { service, send, codes } = await setup();
-    const deliver = vi.spyOn(service, 'deliverPasswordReset');
-    expect(service.requestPasswordReset('owner@example.com')).toEqual({ sent: true });
-    expect(service.requestPasswordReset('nobody@example.com')).toEqual({ sent: true });
-    // The lookup runs after the answer, so timing says nothing either.
-    await Promise.all(deliver.mock.results.map((r) => r.value));
-    expect(deliver.mock.results.map((r) => r.value)).toHaveLength(2);
-    expect(await deliver.mock.results[0].value).toBe(true);
-    expect(await deliver.mock.results[1].value).toBe(false);
-    expect(codes.issue).toHaveBeenCalledOnce();
+    expect(await service.requestPasswordReset(' OWNER@example.com ')).toEqual({ sent: true });
     expect(codes.issue).toHaveBeenCalledWith('user-1', 'RESET_PASSWORD');
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0][0]).toMatchObject({ to: 'owner@example.com' });
     expect(send.mock.calls[0][0].text).toContain('123456');
+    await expect(service.requestPasswordReset('nobody@example.com')).rejects.toMatchObject({ status: 404, message: NO_ACCOUNT_FOR_EMAIL_MESSAGE });
+    expect(codes.issue).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
   });
 
-  it('does not throw to the caller when sending fails after the answer', async () => {
+  it('reports a failed send instead of claiming the code was sent', async () => {
     const { service, send } = await setup();
-    send.mockRejectedValue(new Error('Brevo down'));
-    expect(service.requestPasswordReset('owner@example.com')).toEqual({ sent: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    send.mockRejectedValue(Object.assign(new Error('Could not send the email. Try again in a few minutes.'), { status: 503 }));
+    await expect(service.requestPasswordReset('owner@example.com')).rejects.toThrow('Could not send the email');
   });
 
   it('answers 503 for everyone in production when email is not set up', async () => {
+    // Prisma loads apps/api/.env into process.env, which ConfigService reads first: blank the real keys here.
+    vi.stubEnv('BREVO_API_KEY', '');
+    vi.stubEnv('BREVO_EMAIL_FROM', '');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const { prisma, codes } = await setup();
     const email = new EmailService(new ConfigService({ NODE_ENV: 'production' }));
     const service = new AccountEmailService(prisma as never, codes as never, email, {} as never);
-    expect(() => service.requestPasswordReset('nobody@example.com')).toThrow('Email is not set up on this server.');
+    await expect(service.requestPasswordReset('nobody@example.com')).rejects.toThrow('Email is not set up on this server.');
   });
 
   it('with the right code sets the password, verifies the email, ends every session and signs in', async () => {
@@ -88,7 +87,7 @@ describe('Password reset', () => {
 
   it('limits reset emails per email address, whether or not it has an account', async () => {
     const { service, prisma } = await setup();
-    vi.spyOn(service, 'deliverPasswordReset').mockResolvedValue(false);
+    vi.spyOn(service, 'requestPasswordReset').mockResolvedValue({ sent: true });
     const controller = new AuthController({} as never, prisma as never, new AuthRateLimiter(), service);
     for (let i = 0; i < AUTH_LIMITS.codeEmailsPerAccount.attempts; i += 1) controller.sendPasswordReset({ ip: `10.0.0.${i}` } as never, { email: 'nobody@example.com' });
     expect(() => controller.sendPasswordReset({ ip: '10.0.0.99' } as never, { email: 'NOBODY@example.com' })).toThrow(expect.objectContaining({ status: 429 }));

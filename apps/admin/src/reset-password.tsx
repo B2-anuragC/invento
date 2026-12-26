@@ -2,7 +2,9 @@ import { useState } from "react";
 import {
   cleanEmailCode,
   forgotPasswordError,
+  NO_ACCOUNT_FOR_EMAIL_MESSAGE,
   PASSWORD_RULE_HINT,
+  resetCodeSentNotice,
   resetPasswordError,
 } from "@invento/shared";
 import { requestPasswordReset, resetPassword, type PanelAccess } from "./api";
@@ -72,6 +74,12 @@ export function ResetPasswordPage({
             {error && (
               <p role="alert" className="error">
                 {error}
+                {error === NO_ACCOUNT_FOR_EMAIL_MESSAGE && (
+                  <>
+                    {" "}
+                    <a href="#/register">Create an account</a>
+                  </>
+                )}
               </p>
             )}
             <button className="primary" disabled={busy}>
@@ -82,8 +90,7 @@ export function ResetPasswordPage({
       ) : (
         <>
           <p className="success" role="status">
-            If {email.trim()} has an Invento account, we sent it a 6-digit
-            code. It works for 15 minutes. Check your spam folder too.
+            {resetCodeSentNotice(email)}
           </p>
           <form
             noValidate

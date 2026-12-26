@@ -1,7 +1,7 @@
 // Sends email from the server through Brevo's transactional email API
 // (https://developers.brevo.com/reference/sendtransacemail) with global fetch, so
 // no SDK is needed. The app never sends email and never sees the key.
-// BREVO_API_KEY is the key; EMAIL_FROM is a sender address verified in Brevo,
+// BREVO_API_KEY is the key; BREVO_EMAIL_FROM is a sender address verified in Brevo,
 // either "you@example.com" or "Invento <you@example.com>". Without both, the
 // message is printed to the console outside production (local development
 // works), and refused with 503 in production.
@@ -32,7 +32,7 @@ export class EmailService {
   constructor(private readonly config: ConfigService) {}
 
   private get apiKey() { return this.config.get<string>('BREVO_API_KEY')?.trim() || ''; }
-  private get sender() { return parseSender(this.config.get<string>('EMAIL_FROM') ?? ''); }
+  private get sender() { return parseSender(this.config.get<string>('BREVO_EMAIL_FROM') ?? ''); }
   private get production() { return this.config.get<string>('NODE_ENV') === 'production'; }
 
   /** True when emails really go out. */
@@ -47,7 +47,7 @@ export class EmailService {
     if (!this.configured) {
       this.ensureAvailable();
       // Development only (ensureAvailable throws in production): the code is shown so sign-up and reset can be tried locally.
-      this.logger.warn(`Email not sent (set BREVO_API_KEY and EMAIL_FROM to send it). To: ${message.to} | ${message.subject}\n${message.text}`);
+      this.logger.warn(`Email not sent (set BREVO_API_KEY and BREVO_EMAIL_FROM to send it). To: ${message.to} | ${message.subject}\n${message.text}`);
       return;
     }
     let response: Response;

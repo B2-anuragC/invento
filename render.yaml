@@ -64,10 +64,10 @@ services:
       - key: BILL_SCAN_PROVIDER
         sync: false
       # Email (Brevo, sent by the server only): verification and password-reset
-      # codes. EMAIL_FROM is a sender verified in Brevo, like "Invento <you@gmail.com>".
+      # codes. BREVO_EMAIL_FROM is a sender verified in Brevo, like "Invento <you@gmail.com>".
       - key: BREVO_API_KEY
         sync: false
-      - key: EMAIL_FROM
+      - key: BREVO_EMAIL_FROM
         sync: false
 
   - type: web

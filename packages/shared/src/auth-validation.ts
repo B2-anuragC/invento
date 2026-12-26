@@ -7,6 +7,10 @@
 export const PASSWORD_RULE_HINT = 'At least 8 characters, with uppercase and lowercase letters, a number, and a symbol.';
 export const PASSWORD_RULE_MESSAGE = 'Use a stronger password: at least 8 characters, with uppercase and lowercase letters, a number, and a symbol.';
 export const EMAIL_TAKEN_MESSAGE = 'An account with this email already exists.';
+/** Forgot password with an email no account uses. Says so plainly (registration already tells which emails are taken). */
+export const NO_ACCOUNT_FOR_EMAIL_MESSAGE = 'No Invento account uses this email. Check the spelling, or create an account.';
+/** Shown once the reset code has been emailed. */
+export const resetCodeSentNotice = (email: string) => `We sent a 6-digit code to ${email.trim()}. It works for 15 minutes. Check your spam folder too.`;
 
 export function signInError(input: { email: string; password: string }): string {
   if (!input.email.trim()) return 'Enter your email address.';

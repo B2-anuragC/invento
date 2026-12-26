@@ -5,7 +5,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton } from '@/components/invento-ui';
-import { cleanEmailCode, forgotPasswordError, PASSWORD_RULE_HINT, resetPasswordError } from '@invento/shared';
+import { cleanEmailCode, forgotPasswordError, NO_ACCOUNT_FOR_EMAIL_MESSAGE, PASSWORD_RULE_HINT, resetCodeSentNotice, resetPasswordError } from '@invento/shared';
 
 import { requestPasswordReset, resetPasswordAndSignIn } from '@/services/account-email';
 
@@ -35,7 +35,7 @@ export default function ResetPasswordScreen() {
     try {
       await requestPasswordReset(email);
       setStep('code');
-      setNotice(`If ${email.trim()} has an Invento account, we sent it a 6-digit code. It works for 15 minutes. Check your spam folder too.`);
+      setNotice(resetCodeSentNotice(email));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not send the code. Try again.');
     } finally {
@@ -87,6 +87,7 @@ export default function ResetPasswordScreen() {
                 autoFocus
               />
               <ActionButton fullWidth title={loading ? 'Sending…' : 'Send code'} onPress={() => void sendCode()} disabled={loading} />
+              {error === NO_ACCOUNT_FOR_EMAIL_MESSAGE ? <ActionButton fullWidth variant="secondary" title="Create an account" onPress={() => router.replace('/auth/register')} disabled={loading} /> : null}
             </>
           ) : (
             <>
