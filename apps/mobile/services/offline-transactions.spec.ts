@@ -11,13 +11,8 @@ import { projectOffline, type LocalRecord, type OfflineSnapshot } from "./offlin
 import { buildOfflineTransaction } from "./offline-transactions";
 const disk = vi.hoisted(() => new Map<string, string>());
 const fault = vi.hoisted(() => ({ storage: false }));
-vi.mock("./offline-storage", () => ({
-  readOfflineState: async (scope: string) => disk.get(scope) ?? null,
-  writeOfflineState: async (scope: string, value: string) => {
-    if (fault.storage) throw new Error("Storage full");
-    disk.set(scope, value);
-  },
-}));
+const rows = vi.hoisted(() => new Map<string, string>());
+vi.mock("./offline-storage", async () => (await import("./test-support/memory-storage")).memoryStorage(disk, fault, rows));
 vi.mock("expo-crypto", () => ({ randomUUID: () => crypto.randomUUID() }));
 
 const session = { user: { id: "cashier" }, businessId: "shop" } as AppSession;
@@ -41,14 +36,20 @@ describe("Durable offline transactions", () => {
   let api: typeof import("./offline-catalog");
   let snapshot: OfflineSnapshot;
   let online: boolean, loseResponse: boolean, rejectSale: boolean, aliasesMissing: boolean;
+  let rejectStatus = 409, rejectMessage = "Insufficient server stock";
+  let downloads: string[] = [], changedSales: SaleRecord[] = [];
   let sent: { path: string; input: Record<string, unknown> }[];
   const transport = async <T>(
     path: string,
     options: RequestInit,
   ): Promise<T> => {
     if (!online) throw new TypeError("Offline");
-    if (path === "/sync/snapshot")
+    if (path.startsWith("/sync/snapshot")) {
+      downloads.push(path);
+      // A change-only download (since=) carries no records unless a test sets changed ones.
+      if (path.includes("since=")) return JSON.parse(JSON.stringify({ ...snapshot, sales: changedSales, purchases: [], products: [], customers: [], suppliers: [], inventory: [], delta: true })) as T;
       return JSON.parse(JSON.stringify(snapshot)) as T;
+    }
     const input = JSON.parse(String(options.body));
     sent.push({ path, input });
     if (path === "/sync/push") {
@@ -69,8 +70,8 @@ describe("Durable offline transactions", () => {
       return saved as T;
     }
     if (rejectSale && path === "/sales")
-      throw Object.assign(new Error("Insufficient server stock"), {
-        status: 409,
+      throw Object.assign(new Error(rejectMessage), {
+        status: rejectStatus,
       });
     const kind = path === "/sales" ? "sale" : "purchase";
     const collection = kind === "sale" ? snapshot.sales : snapshot.purchases;
@@ -105,10 +106,13 @@ describe("Durable offline transactions", () => {
   beforeEach(async () => {
     vi.resetModules();
     disk.clear();
+    rows.clear();
+    downloads = []; changedSales = [];
     fault.storage = false;
     online = true;
     loseResponse = false;
     rejectSale = false;
+    rejectStatus = 409; rejectMessage = "Insufficient server stock";
     aliasesMissing = false;
     sent = [];
     snapshot = {
@@ -270,7 +274,7 @@ describe("Durable offline transactions", () => {
     ]);
     expect(await api.offlineCommands(session)).toHaveLength(0);
   });
-  it("retains rejected bills and stock reservations, blocks dependent bills, and retries the same request", async () => {
+  it("retains rejected bills and stock reservations, still sends later bills, and retries the same request", async () => {
     await api.saveOfflineTransaction(session, "sale", sale());
     await api.syncOffline(session);
     await api.saveOfflineTransaction(session, "sale", sale("request_sale_2"));
@@ -283,18 +287,45 @@ describe("Durable offline transactions", () => {
       state: "conflict",
       error: "Insufficient server stock",
     });
-    expect(commands[1].state).toBe("pending");
-    expect(sent.filter((request) => request.path === "/sales")).toHaveLength(1);
+    // A refused bill no longer holds back the next bill: it is sent on its own (and refused here too).
+    expect(commands[1].state).toBe("conflict");
+    expect(sent.filter((request) => request.path === "/sales")).toHaveLength(2);
     expect((await api.offlineView(session)).inventory[0].quantity).toBe(6);
     rejectSale = false;
     await api.retryOfflineConflict(session, commands[0].operationId);
+    await api.retryOfflineConflict(session, commands[1].operationId);
     await api.syncOffline(session, true);
     expect(await api.offlineCommands(session)).toHaveLength(0);
     expect(
       sent
         .filter((request) => request.path === "/sales")
         .map((request) => request.input.requestId),
-    ).toEqual(["request_sale_1", "request_sale_1", "request_sale_2"]);
+    ).toEqual(["request_sale_1", "request_sale_2", "request_sale_1", "request_sale_2"]);
+  });
+  it("marks only the refused item when the person's role no longer allows it, and keeps the shop usable", async () => {
+    await api.saveOfflineTransaction(session, "sale", sale());
+    online = true;
+    rejectSale = true; rejectStatus = 403; rejectMessage = "Permission required: sales.create";
+    await api.syncOffline(session, true);
+    const [command] = await api.offlineCommands(session);
+    expect(command.state).toBe("conflict");
+    expect(command.error).toMatch(/role no longer allows/);
+    // The rest of the app still works: access was not marked as revoked.
+    await expect(api.offlineView(session)).resolves.toBeTruthy();
+    expect(await api.hasOfflineBusiness(session)).toBe(true);
+  });
+  it("discards a refused bill so the queue can empty", async () => {
+    await api.saveOfflineTransaction(session, "sale", sale());
+    online = true;
+    rejectSale = true;
+    await api.syncOffline(session, true);
+    const [command] = await api.offlineCommands(session);
+    expect(command.state).toBe("conflict");
+    expect((await api.previewOfflineDiscard(session, command.operationId)).map((entry) => entry.operationId)).toEqual([command.operationId]);
+    await api.discardOfflineCommand(session, command.operationId);
+    expect(await api.offlineCommands(session)).toHaveLength(0);
+    // The phone now shows the server's stock again (the provisional sale is gone).
+    expect(Number((await api.offlineView(session)).inventory[0].quantity)).toBe(10);
   });
   it("stops changed tax and selling options for review before upload", async () => {
     await api.saveOfflineTransaction(session, "sale", sale());
@@ -453,12 +484,52 @@ describe("Durable offline transactions", () => {
     expect(options.movements[0].quantity).toBe(-1);
     expect(options.record).toMatchObject({ total: '28.32' });
   });
+  it('downloads only what changed once the server gives a cursor, and everything again a day later', async () => {
+    snapshot.cursor = "2026-12-25T10:00:00.000Z";
+    online = true;
+    // The copy downloaded before had no cursor (an older server): this download is whole and keeps the cursor.
+    await api.syncOffline(session, true);
+    expect(downloads.at(-1)).toBe("/sync/snapshot");
+    changedSales = [{ id: "server_sale", requestId: "elsewhere", total: "5.00", items: [], customer: { id: "customer", name: "Customer" }, saleDate: "2026-12-25" } as unknown as SaleRecord];
+    await api.syncOffline(session, true);
+    expect(downloads.at(-1)).toBe(`/sync/snapshot?since=${encodeURIComponent(snapshot.cursor)}`);
+    const view = await api.offlineView(session);
+    expect(view.sales.map((entry) => entry.id)).toContain("server_sale");
+    expect(view.products).toHaveLength(snapshot.products.length);
+  });
+  it('writes only the rows that changed when a bill is saved', async () => {
+    await api.saveOfflineTransaction(session, 'sale', sale()); await api.syncOffline(session);
+    const before = new Map(rows);
+    await api.saveOfflineTransaction(session, 'sale', sale('request_sale_2'));
+    const changed = [...rows].filter(([key, value]) => before.get(key) !== value).map(([key]) => key.split('|').slice(1).join('|'));
+    expect(changed).toEqual(['v|commands']);
+  });
+  it('confirms a bill by the accepted request for a role that may create sales but not list them', async () => {
+    snapshot.access = { ...snapshot.access, permissions: snapshot.access.permissions!.filter((permission) => permission !== 'sales.view') };
+    await api.saveOfflineTransaction(session, 'sale', sale());
+    online = true; await api.syncOffline(session, true);
+    expect(await api.offlineCommands(session)).toHaveLength(0);
+    await api.syncOffline(session, true);
+    expect(sent.filter((request) => request.path === '/sales')).toHaveLength(1);
+  });
   it('upgrades an existing catalog database without losing queued transactions', async () => {
     await api.saveOfflineTransaction(session, 'sale', sale()); await api.syncOffline(session);
-    for (const [key, value] of disk.entries()) { const previous = JSON.parse(value); previous.version = 1; disk.set(key, JSON.stringify(previous)); }
+    // An older app kept the whole business as one value (and an older outbox as version 1).
+    const scope = `${session.user.id}:${session.businessId}`;
+    const legacy = { version: 1, snapshot: JSON.parse(JSON.stringify(snapshot)), commands: await api.offlineCommands(session) };
+    rows.clear(); disk.set(scope, JSON.stringify(legacy));
     vi.resetModules(); api = await import('./offline-catalog'); api.configureOffline(transport, () => session);
     expect((await api.offlineView(session)).sales).toHaveLength(1);
-    expect([...disk.values()].map((value) => JSON.parse(value).version)).toEqual([2]);
+    expect(await api.offlineCommands(session)).toHaveLength(1);
+    // Converted to one row per record, in one write, and the old value removed with it.
+    expect(disk.has(scope)).toBe(false);
+    expect(JSON.parse(rows.get(`${scope}|v|state`)!).version).toBe(2);
+    expect(rows.has(`${scope}|r|products|product`)).toBe(true);
+    // After a restart it reads the rows, and the queued sale still syncs once.
+    vi.resetModules(); api = await import('./offline-catalog'); api.configureOffline(transport, () => session);
+    online = true; await api.syncOffline(session, true);
+    expect(await api.offlineCommands(session)).toHaveLength(0);
+    expect(sent.filter((request) => request.path === '/sales')).toHaveLength(1);
   });
   it('does not republish unchanged sync status when a subscribed screen reads the outbox', async () => {
     const listener = vi.fn(); const unsubscribe = api.subscribeSyncStatus(listener);
@@ -472,8 +543,9 @@ describe("Durable offline transactions", () => {
   });
   it('Sync now recovers an old persisted backend-version rejection with the original bill identity', async () => {
     await api.saveOfflineTransaction(session, 'sale', sale()); await api.syncOffline(session);
-    for (const [key, value] of disk.entries()) {
-      const saved = JSON.parse(value); saved.commands[0].state = 'conflict'; saved.commands[0].error = 'property expectedTotal should not exist'; disk.set(key, JSON.stringify(saved));
+    for (const [key, value] of rows.entries()) {
+      if (!key.endsWith('|v|commands')) continue;
+      const saved = JSON.parse(value); saved[0].state = 'conflict'; saved[0].error = 'property expectedTotal should not exist'; rows.set(key, JSON.stringify(saved));
     }
     vi.resetModules(); api = await import('./offline-catalog'); api.configureOffline(transport, () => session);
     expect((await api.offlineCommands(session))[0].error).toContain('Backend update required');

@@ -20,4 +20,6 @@ export class InventoryAdjustmentDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(500) note?: string;
   @ApiPropertyOptional({ example: '12.000', description: 'Stock the adjustment was worked out from (for a stock count). Refused with 409 when the stock has changed since.' })
   @IsOptional() @IsDecimal(quantityOptions) @Matches(/^\d+(?:\.\d{1,3})?$/) expectedQuantity?: string;
+  @ApiPropertyOptional({ description: 'Sent again with a retry of the same adjustment: the adjustment is applied once.' })
+  @IsOptional() @IsString() @MaxLength(100) requestId?: string;
 }

@@ -18,6 +18,8 @@ export interface ApplyMovementInput {
   userId: string;
   /** Stock (in the product's unit, or in pieces when `unit` is PIECE) the caller worked the movement out from; refused when it has changed since. */
   expectedQuantity?: Prisma.Decimal | string;
+  /** For an adjustment sent from a phone: a repeat of the same request is not applied twice. */
+  requestId?: string;
 }
 
 export interface OpeningStockInput {
@@ -39,20 +41,38 @@ export class InventoryService {
     return this.recordOpeningStock({ businessId, productId: input.productId, quantity: input.quantity, note: input.note, userId });
   }
 
-  async adjust(userId: string, businessId: string, input: { productId: string; type: (typeof adjustmentTypes)[number]; quantity: string; unit?: 'PIECE'; note?: string; expectedQuantity?: string }) {
+  async adjust(userId: string, businessId: string, input: { productId: string; type: (typeof adjustmentTypes)[number]; quantity: string; unit?: 'PIECE'; note?: string; expectedQuantity?: string; requestId?: string }) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'inventory.adjust');
     const product = await this.requireProduct(businessId, input.productId);
+    // A retry after a lost response returns the adjustment already made instead of making it again.
+    const previous = async () => {
+      if (!input.requestId) return null;
+      const row = await this.prisma.inventoryTransaction.findUnique({ where: { businessId_requestId: { businessId, requestId: input.requestId } } });
+      if (row && row.productId !== input.productId) throw new ConflictException('This request was already used for another product.');
+      return row ? this.display(row, product.piecesPerUnit) : null;
+    };
+    const done = await previous();
+    if (done) return done;
 
     const type = InventoryTransactionType[input.type];
     const delta = new Prisma.Decimal(input.quantity);
     if (delta.lessThanOrEqualTo(0)) throw new BadRequestException('Adjustment quantity must be greater than zero.');
 
-    return inTransaction(this.prisma, async (tx) => {
-      const movement = await this.applyMovement({ businessId, productId: input.productId, type, quantity: delta, unit: input.unit, note: input.note, userId, expectedQuantity: input.expectedQuantity }, tx);
-      // In the product's own unit (boxes, not pieces), as the stock screen shows it.
-      await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'STOCK_ADJUSTED', entityType: 'stock', entityId: input.productId, summary: stockSummary(product, type, movement.quantity, movement.balanceAfter.minus(movement.quantity), movement.balanceAfter) }));
-      return movement;
-    });
+    try {
+      return await inTransaction(this.prisma, async (tx) => {
+        const movement = await this.applyMovement({ businessId, productId: input.productId, type, quantity: delta, unit: input.unit, note: input.note, userId, expectedQuantity: input.expectedQuantity, requestId: input.requestId }, tx);
+        // In the product's own unit (boxes, not pieces), as the stock screen shows it.
+        await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'STOCK_ADJUSTED', entityType: 'stock', entityId: input.productId, summary: stockSummary(product, type, movement.quantity, movement.balanceAfter.minus(movement.quantity), movement.balanceAfter) }));
+        return movement;
+      });
+    } catch (error) {
+      // The same request arriving twice at once: the second waits on the stock row lock, then hits the unique key.
+      if (input.requestId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const raced = await previous();
+        if (raced) return raced;
+      }
+      throw error;
+    }
   }
 
   async list(userId: string, businessId: string) {
@@ -205,6 +225,7 @@ export class InventoryService {
           quantity: signedDelta,
           balanceAfter,
           note: input.note,
+          requestId: input.requestId,
           createdByUserId: input.userId,
         },
       });

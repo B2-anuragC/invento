@@ -15,7 +15,7 @@ export function PurchaseAttachment({ value, onChange, onBusy, disabled }: { valu
     if (!onChange || disabled || busy) return;
     setBusy(true); onBusy?.(true); setError('');
     try {
-      const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+      const result = await DocumentPicker.getDocumentAsync({ type: ['image/*', 'application/pdf', 'text/csv', 'text/comma-separated-values', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'], copyToCacheDirectory: true, multiple: false });
       if (result.canceled) return;
       const asset = result.assets[0];
       onChange(await storePickedFile({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType ?? 'application/octet-stream', size: asset.size, file: asset.file }, 'purchase'));

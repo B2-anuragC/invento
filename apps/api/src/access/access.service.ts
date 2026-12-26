@@ -17,6 +17,8 @@ import {
   UpdateMemberDto,
   UpdateRoleDto,
 } from './access.dto.js';
+export const MEMBER_EMAIL_NOT_VERIFIED_MESSAGE =
+  'This person needs to verify their email in Invento before they can be added.';
 const userSelect = {
   id: true,
   name: true,
@@ -252,12 +254,16 @@ export class AccessManagementService {
       async (tx, actor) => {
         const user = await tx.user.findUnique({
           where: { email: input.email.trim().toLowerCase() },
-          select: userSelect,
+          select: { ...userSelect, emailVerifiedAt: true },
         });
         if (!user?.isActive)
           throw new NotFoundException(
             'An existing active account is required.',
           );
+        // Anyone can sign up with any address, so only an account that proved it
+        // owns the email can receive a membership sent to that email.
+        if (!user.emailVerifiedAt)
+          throw new BadRequestException(MEMBER_EMAIL_NOT_VERIFIED_MESSAGE);
         if (user.id === actorId)
           throw new ForbiddenException('Cannot change your own membership.');
         const existing = await tx.businessUser.findUnique({

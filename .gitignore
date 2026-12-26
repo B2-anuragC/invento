@@ -21,3 +21,6 @@ apps/api/uploads/
 # Generated Expo caches and operating-system metadata
 **/.expo/
 **/.DS_Store
+
+# TypeScript incremental build state
+*.tsbuildinfo

@@ -1,5 +1,6 @@
+import { randomUUID } from 'expo-crypto';
 import type { PurchaseEditInput, SaleEditInput } from './bill-edit';
-import { DEFAULT_ROLE_PERMISSIONS, planStockAdjustment, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
+import { DEFAULT_ROLE_PERMISSIONS, PASSWORD_RULE_MESSAGE, planStockAdjustment, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
 import { isDeviceOnly, LOCAL_ONLY } from './runtime-mode';
 import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, localSession } from './local-api';
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
@@ -7,7 +8,7 @@ import { deleteOfflineState, readOfflineState, writeOfflineState } from './offli
 import type { OfflineSnapshot } from './offline-model';
 import { planAdjustment, planBillEdit, planBillReturn, planBusinessDetails, planCancel, planPayment, planPricingAccess, type PlannedAction } from './offline-actions';
 import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
-import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile } from './file-storage';
+import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile, whileMovingFiles } from './file-storage';
 import type { LearnedAlias, ProductAliasRecord, SaleBillScan } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
 import { isServerUnreachable, savedOrLiveAccess } from './access-fallback';
@@ -429,6 +430,27 @@ function getErrorMessage(value: unknown): string | null {
   return null;
 }
 
+/**
+ * The server replaces the refresh token on every renewal, so the old one stops
+ * working at once. If the new one is not saved, the next app start offers the
+ * old one and the person is signed out. Saving is retried, and a session that
+ * still could not be saved is saved again before the next request.
+ */
+let unsavedSession: AppSession | null = null;
+async function saveRenewedSession(session: AppSession) {
+  for (const wait of [0, 250, 1000]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    try { await persistSession(session); unsavedSession = null; return; } catch { /* retried below */ }
+  }
+  unsavedSession = session;
+}
+async function saveUnsavedSession() {
+  const pending = unsavedSession;
+  // Only the session still in use: a sign-out or account switch since then replaces it.
+  if (!pending || appSession.current?.refreshToken !== pending.refreshToken) { unsavedSession = null; return; }
+  try { await persistSession(pending); unsavedSession = null; } catch { /* kept for the next request */ }
+}
+
 async function renewSession(session: AppSession): Promise<AppSession> {
   if (!refreshRequest) {
     refreshRequest = request<LoginResponse>(
@@ -440,8 +462,8 @@ async function renewSession(session: AppSession): Promise<AppSession> {
       const current = appSession.current;
       const refreshed = { ...(current?.user.id === session.user.id ? current : session), ...tokens };
       appSession.current = refreshed;
-      // A device storage failure must not invalidate successfully rotated tokens.
-      await persistSession(refreshed).catch(() => undefined);
+      // A device storage failure must not invalidate successfully rotated tokens: keep them and save again later.
+      await saveRenewedSession(refreshed);
       return refreshed;
     }).finally(() => {
       refreshRequest = null;
@@ -460,6 +482,7 @@ async function request<T>(
 ): Promise<T> {
   if (isDeviceOnly(session)) return localRequest<T>(path, options, session);
   if (!API_BASE_URL) throw new Error('Set EXPO_PUBLIC_API_URL to the API address before using server mode.');
+  if (unsavedSession) await saveUnsavedSession();
   if (session) session = latestSession(session);
   if (session && path !== '/files' && typeof options.body === 'string') options = { ...options, body: JSON.stringify(await resolveUploadPayload(JSON.parse(options.body), session)) };
   const headers = new Headers(options.headers ?? {});
@@ -582,6 +605,7 @@ export async function moveGuestShopToAccount(guest: AppSession, account: AppSess
   if (isDeviceOnly(account)) throw new Error('Sign in to an account first.');
   // Changes still in the phone's outbox go into the guest shop first.
   await syncOffline(guest, true);
+  if (getSyncStatus().conflicts > 0) throw new Error('Some changes on this phone need attention. Open Sync status in Profile to retry or discard them, then move the shop.');
   if (getSyncStatus().pending > 0) throw new Error('Some changes are still being saved on this phone. Try again in a moment.');
   const entries = await guestJournal(guest.businessId);
   if (entries[0]?.path !== '/businesses' || entries[0].method !== 'POST') throw new Error('This shop has no record of its changes on this phone, so it cannot be moved to an account.');
@@ -593,14 +617,15 @@ export async function moveGuestShopToAccount(guest: AppSession, account: AppSess
   // While uploading, the account is the app's session, so a renewed token is kept for it.
   appSession.current = account;
   try {
-    state = await uploadGuestJournal({
+    // Photos and attachments saved in the guest shop go up with the account's session.
+    state = await whileMovingFiles({ userId: guest.user.id, businessId: guest.businessId }, () => uploadGuestJournal({
       entries,
       state,
       send: (upload, businessId) => request(upload.path, { method: upload.method, ...(upload.body ? { body: JSON.stringify(upload.body) } : {}) }, { ...(appSession.current ?? account), businessId: businessId ?? '' }),
       save: (next) => writeOfflineState(key, JSON.stringify(next)),
       onProgress,
       localLines: (billId) => [...device.sales, ...device.purchases].find((bill) => bill.id === billId)?.items as { id: string; productId: string; quantity: string }[] | undefined,
-    });
+    }));
   } catch (error) {
     appSession.current = guest;
     throw error;
@@ -638,6 +663,27 @@ export type DeletedAccount = { deleted: true; shops: { businessId: string; name:
  * then removes everything this phone kept for it, unsynced changes included,
  * and signs out. Needs a connection: the account lives on the server.
  */
+/**
+ * Changes the account's password. Other devices are signed out at once; this
+ * phone gets a new session from the server and stays signed in.
+ */
+export async function changePassword(session: AppSession, currentPassword: string, newPassword: string): Promise<void> {
+  if (isDeviceOnly(session)) throw new Error('A guest shop has no account or password.');
+  let tokens: LoginResponse;
+  try {
+    tokens = await request<LoginResponse>('/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }, session);
+  } catch (error) {
+    if (isServerUnreachable(error)) throw new Error('Changing your password needs a connection. Try again when you are online.');
+    // The server's check of the new password names the field; say what it needs instead.
+    if (error instanceof Error && /newPassword/.test(error.message)) throw new Error(PASSWORD_RULE_MESSAGE);
+    throw error;
+  }
+  const current = appSession.current;
+  const renewed = { ...(current?.user.id === session.user.id ? current : session), accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
+  appSession.current = renewed;
+  await saveRenewedSession(renewed);
+}
+
 export async function deleteAccount(session: AppSession, password: string): Promise<DeletedAccount> {
   if (isDeviceOnly(session)) throw new Error('A guest shop has no account. Use Delete guest shop instead.');
   let result: DeletedAccount;
@@ -1127,10 +1173,12 @@ export async function editBillItems(session: AppSession, kind: 'sale' | 'purchas
  */
 export async function adjustStock(session: AppSession, input: Omit<StockAdjustmentInput, 'currentStock'>) {
   await assertClientPermission(session, 'inventory.adjust');
+  // One id per adjustment: the server applies a repeat of it (a retry after a lost response) only once.
+  const requestId = randomUUID();
   if (nativeOffline) {
     // Worked out from the phone's stock and sent with the next sync; a count the server finds out of date is refused there.
     let planned: ReturnType<typeof planAdjustment> | undefined;
-    try { await saveOfflineAction(session, 'inventory.adjust', (view) => { planned = planAdjustment(view, input); return planned.action; }); }
+    try { await saveOfflineAction(session, 'inventory.adjust', (view) => { planned = planAdjustment(view, input, requestId); return planned.action; }); }
     catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not adjust the stock on this device.', 422); }
     const { plan } = planned!;
     const movement = { id: `local_${Date.now()}`, productId: input.productId, type: plan.request.type, quantity: Math.abs(plan.change), balanceAfter: plan.after, note: plan.request.note ?? null, createdAt: new Date().toISOString() } as unknown as InventoryTransactionRecord;
@@ -1141,7 +1189,7 @@ export async function adjustStock(session: AppSession, input: Omit<StockAdjustme
     if (stock.createdAt === null) throw new Error('Record the opening stock for this product first, on its product page.');
     const plan = planStockAdjustment({ ...input, currentStock: stock.quantity });
     if (!plan.ok) throw new Error(plan.error);
-    const movement = await request<InventoryTransactionRecord>('/inventory/adjustments', { method: 'POST', body: JSON.stringify(plan.request) }, session);
+    const movement = await request<InventoryTransactionRecord>('/inventory/adjustments', { method: 'POST', body: JSON.stringify({ ...plan.request, requestId }) }, session);
     return { plan, movement };
   } catch (error) {
     if (isServerUnreachable(error)) throw new Error('Adjusting stock needs a connection. Try again when you are online.');
@@ -1249,4 +1297,8 @@ export const GUEST_ACCOUNT_MESSAGE = 'Create an account to add staff and choose 
 async function assertClientPermission(session: AppSession, permission: Permission) {
   const access = await fetchEffectiveAccess(session);
   if (!access.permissions.includes(permission)) throw new ApiError(`Permission required: ${permission}`, 403);
+}
+/** Account email requests (verify the email, reset a forgotten password): used by services/account-email.ts. */
+export function accountEmailRequest<T>(path: string, method: 'GET' | 'POST', body?: unknown, session?: AppSession | null): Promise<T> {
+  return request<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, session);
 }

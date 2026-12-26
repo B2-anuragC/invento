@@ -1,9 +1,11 @@
 import { usePermissions } from '@/services/permissions';
-import { ListingLayout, ListingViewButton, type ListingView } from '@/components/listing-layout';
-import { ChipRow, HeaderIconButton, ListHeader, SearchField, StickyBar, screenStyles } from '@/components/screen-heading';
+import { ListingRow, ListingViewButton, StickyBarList, useListingGrid, type ListingView } from '@/components/listing-layout';
+import { chunkRows } from '@/services/list-rows';
+import { matchesContactSearch } from '@/services/search-helpers';
+import { ChipRow, HeaderIconButton, ListHeader, SearchField, StickyBar } from '@/components/screen-heading';
 import { ProductPhoto, ProductThumbnail, type ProductPhotoValue } from '@/components/product-photo';
 import { SupplierCatalogFields } from '@/components/supplier-catalog-fields';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -25,6 +27,10 @@ type PersonFilter = 'All' | 'Customers' | 'Suppliers';
 type ContactKind = 'customer' | 'supplier';
 type ContactFields = { name: string; contactName: string; phone: string; email: string; address: string; gstin: string };
 type PersonItem = { imageThumbnail?: string | null; id: string; name: string; phone?: string | null; contactName?: string | null; kind: ContactKind };
+type DirectoryEntry =
+  | { type: 'heading'; key: string; kind: ContactKind }
+  | { type: 'empty'; key: string; kind: ContactKind }
+  | { type: 'row'; key: string; items: PersonItem[] };
 const emptyContact: ContactFields = { name: '', contactName: '', phone: '', email: '', address: '', gstin: '' };
 
 export default function PeopleDirectoryScreen() {
@@ -69,12 +75,26 @@ export default function PeopleDirectoryScreen() {
   }, [can]);
   useFocusEffect(useCallback(() => { loadDirectory(); }, [loadDirectory]));
 
-  const people: PersonItem[] = [
+  // "98765 43210" or "+91 98765…" finds a contact saved as 9876543210.
+  const people: PersonItem[] = useMemo(() => [
     // The built-in walk-in customer is not a contact to manage.
     ...(filter !== 'Suppliers' ? customers.filter((item) => !item.isWalkIn).map((item) => ({ ...item, kind: 'customer' as const })) : []),
     ...(filter !== 'Customers' ? suppliers.map((item) => ({ ...item, kind: 'supplier' as const })) : []),
-  ].filter((item) => `${item.name} ${item.contactName ?? ''} ${item.phone ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()))
-    .sort((left, right) => left.name.localeCompare(right.name));
+  ].filter((item) => matchesContactSearch(search, `${item.name} ${item.contactName ?? ''}`, item.phone))
+    .sort((left, right) => left.name.localeCompare(right.name)), [customers, suppliers, filter, search]);
+
+  const grid = useListingGrid(listingView);
+  const entries = useMemo(() => {
+    const list: DirectoryEntry[] = [];
+    for (const kind of ['customer', 'supplier'] as const) {
+      if (filter === (kind === 'customer' ? 'Suppliers' : 'Customers')) continue;
+      const items = people.filter((item) => item.kind === kind);
+      list.push({ type: 'heading', key: `heading-${kind}`, kind });
+      if (!loading && filter === (kind === 'customer' ? 'Customers' : 'Suppliers') && items.length === 0) list.push({ type: 'empty', key: `empty-${kind}`, kind });
+      chunkRows(items, grid.columns).forEach((row) => list.push({ type: 'row', key: `${kind}-${row.map((item) => item.id).join('|')}`, items: row }));
+    }
+    return list;
+  }, [people, filter, loading, grid.columns]);
 
   const saveContact = async () => {
     const session = appSession.current;
@@ -119,63 +139,48 @@ export default function PeopleDirectoryScreen() {
 
   return (
     <AppScreen>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets stickyHeaderIndices={[1]}>
-        <ListHeader title="People" actions={<>
+      <StickyBarList
+        header={<ListHeader title="People" actions={<>
           <ListingViewButton value={listingView} onChange={setListingView} />
           {can('customers.create') || can('suppliers.create') ? <HeaderIconButton variant="primary" icon="add" text="Add" label="Add person" onPress={() => openCreate()} /> : null}
-        </>} />
-        <StickyBar>
+        </>} />}
+        bar={<StickyBar>
           <SearchField accessibilityLabel="Search by name or phone" value={search} onChangeText={setSearch} placeholder="Search by name or phone" />
           <ChipRow label="Show" options={(['All', 'Customers', 'Suppliers'] as PersonFilter[]).map((value) => ({ key: value, label: value, selected: filter === value, onPress: () => setFilter(value) }))} />
-        </StickyBar>
-        {filter !== 'Suppliers' ? (
-          <View style={styles.group}>
-            <View style={styles.groupHeading}>
-              <Text style={styles.groupTitle}>Customers</Text>
-              <Pressable disabled={!can('customers.create')} style={!can('customers.create') ? { display: 'none' } : undefined} onPress={() => openCreate('customer')}><Text style={styles.addLink}>+ Add customer</Text></Pressable>
-            </View>
-            {!loading && filter === 'Customers' && people.filter((item) => item.kind === 'customer').length === 0 ? (
-              <Text style={styles.emptyGroup}>No customers match your search.</Text>
-            ) : null}
-            <ListingLayout view={listingView}>{people.filter((item) => item.kind === 'customer').map((item) => (
-              <Pressable key={`customer-${item.id}`} onPress={() => router.push(`/people/customers/${item.id}`)} style={[styles.personCard, isGrid && styles.gridCard]}>
-                <View style={[styles.avatar, isGrid && styles.gridAvatar]}>{item.imageThumbnail ? <ProductThumbnail uri={item.imageThumbnail} size={44} /> : <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.avatarText}>♙</Text>}</View>
-                <View style={[styles.personCopy, isGrid && styles.gridCopy]}>
-                  <Text numberOfLines={isGrid ? 2 : 1} style={[styles.personName, isGrid && styles.gridName]}>{item.name}</Text>
-                  <Text numberOfLines={1} style={styles.personMeta}>{item.phone || item.contactName || 'Customer contact'}</Text>
-                </View>
-                {!isGrid ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.chevron}>›</Text> : null}
-              </Pressable>
-            ))}</ListingLayout>
-          </View>
-        ) : null}
-        {filter !== 'Customers' ? (
-          <View style={styles.group}>
-            <View style={styles.groupHeading}>
-              <Text style={styles.groupTitle}>Suppliers</Text>
-              <Pressable disabled={!can('suppliers.create')} style={!can('suppliers.create') ? { display: 'none' } : undefined} onPress={() => openCreate('supplier')}><Text style={styles.addLink}>+ Add supplier</Text></Pressable>
-            </View>
-            {!loading && filter === 'Suppliers' && people.filter((item) => item.kind === 'supplier').length === 0 ? (
-              <Text style={styles.emptyGroup}>No suppliers match your search.</Text>
-            ) : null}
-            <ListingLayout view={listingView}>{people.filter((item) => item.kind === 'supplier').map((item) => (
-              <Pressable key={`supplier-${item.id}`} onPress={() => router.push(`/people/suppliers/${item.id}`)} style={[styles.personCard, isGrid && styles.gridCard]}>
-                <View style={[styles.avatar, styles.supplierAvatar, isGrid && styles.gridAvatar]}><Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={[styles.avatarText, styles.supplierAvatarText]}>▰</Text></View>
-                <View style={[styles.personCopy, isGrid && styles.gridCopy]}>
-                  <Text numberOfLines={isGrid ? 2 : 1} style={[styles.personName, isGrid && styles.gridName]}>{item.name}</Text>
-                  <Text numberOfLines={1} style={styles.personMeta}>{item.phone || item.contactName || 'Supplier contact'}</Text>
-                </View>
-                {!isGrid ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.chevron}>›</Text> : null}
-              </Pressable>
-            ))}</ListingLayout>
-          </View>
-        ) : null}
-        {loading ? <ActivityIndicator color={appColors.primary} style={styles.loading} /> : null}
-        {error && !modalVisible ? <Text style={styles.error}>{error}</Text> : null}
-        {!loading && !error && people.length === 0 ? (
-          <Text style={styles.empty}>{search ? 'No people match your search.' : 'Add a customer or supplier to get started.'}</Text>
-        ) : null}
-      </ScrollView>
+        </StickyBar>}
+        onContentWidth={grid.onContentWidth}
+        data={entries}
+        keyExtractor={(entry) => entry.key}
+        renderItem={(entry) => {
+          if (entry.type === 'heading') {
+            const permission = entry.kind === 'customer' ? 'customers.create' : 'suppliers.create';
+            return <View style={[styles.groupHeading, styles.group]}>
+              <Text accessibilityRole="header" style={styles.groupTitle}>{entry.kind === 'customer' ? 'Customers' : 'Suppliers'}</Text>
+              {can(permission) ? <Pressable accessibilityRole="button" onPress={() => openCreate(entry.kind)} style={styles.addButton}><Text style={styles.addLink}>+ Add {entry.kind}</Text></Pressable> : null}
+            </View>;
+          }
+          if (entry.type === 'empty') return <Text style={styles.emptyGroup}>No {entry.kind === 'customer' ? 'customers' : 'suppliers'} match your search.</Text>;
+          return <ListingRow cardWidth={grid.cardWidth}>{entry.items.map((item) => (
+            <Pressable key={`${item.kind}-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.kind}${item.phone ? `, ${item.phone}` : ''}`} onPress={() => router.push(item.kind === 'customer' ? `/people/customers/${item.id}` : `/people/suppliers/${item.id}`)} style={[styles.personCard, isGrid && styles.gridCard]}>
+              {item.kind === 'customer'
+                ? <View style={[styles.avatar, isGrid && styles.gridAvatar]}>{item.imageThumbnail ? <ProductThumbnail uri={item.imageThumbnail} size={44} /> : <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.avatarText}>♙</Text>}</View>
+                : <View style={[styles.avatar, styles.supplierAvatar, isGrid && styles.gridAvatar]}><Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={[styles.avatarText, styles.supplierAvatarText]}>▰</Text></View>}
+              <View style={[styles.personCopy, isGrid && styles.gridCopy]}>
+                <Text numberOfLines={isGrid ? 2 : 1} style={[styles.personName, isGrid && styles.gridName]}>{item.name}</Text>
+                <Text numberOfLines={1} style={styles.personMeta}>{item.phone || item.contactName || (item.kind === 'customer' ? 'Customer contact' : 'Supplier contact')}</Text>
+              </View>
+              {!isGrid ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.chevron}>›</Text> : null}
+            </Pressable>
+          ))}</ListingRow>;
+        }}
+        footer={<View>
+          {loading ? <ActivityIndicator color={appColors.primary} style={styles.loading} /> : null}
+          {error && !modalVisible ? <Text style={styles.error}>{error}</Text> : null}
+          {!loading && !error && people.length === 0 ? (
+            <Text style={styles.empty}>{search ? 'No people match your search.' : 'Add a customer or supplier to get started.'}</Text>
+          ) : null}
+        </View>}
+      />
       <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={() => setModalVisible(false)}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalBackdrop}>
           <ScrollView style={styles.modalScroll} contentContainerStyle={[styles.modalCard, { paddingBottom: 20 + insets.bottom }]} keyboardShouldPersistTaps="handled">
@@ -233,6 +238,7 @@ const styles = StyleSheet.create({
   groupHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
   groupTitle: { color: '#24332A', fontSize: 18, fontWeight: '800' },
   addLink: { color: '#176B50', fontSize: 12, fontWeight: '700' },
+  addButton: { minHeight: 44, justifyContent: 'center' },
   personCard: { minHeight: 74, flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E1E1E1', borderRadius: 14, paddingHorizontal: 13, paddingVertical: 11, marginBottom: 10 },
   avatar: { width: 42, height: 42, borderRadius: 12, backgroundColor: '#E7F2ED', alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#176B50', fontSize: 21 },

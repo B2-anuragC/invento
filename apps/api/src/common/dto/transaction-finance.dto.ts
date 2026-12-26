@@ -15,6 +15,7 @@ export class TransactionFinanceDto {
 export class CancelTransactionDto {
   @ApiProperty({ description: 'Why the bill is cancelled; kept with the bill.' }) @IsString() @MaxLength(200) @Matches(/\S/, { message: 'Enter why this bill is cancelled.' }) reason!: string;
   @ApiPropertyOptional({ enum: PaymentMethod, description: 'How money already paid is refunded; defaults to how it was paid.' }) @ValidateIf((_o, v) => v !== undefined) @IsEnum(PaymentMethod) refundMethod?: PaymentMethod;
+  @ApiPropertyOptional({ description: 'When the person did this on the phone (it may sync later); defaults to now. Not in the future or before the bill date.' }) @ValidateIf((_o, v) => v !== undefined) @IsDateString({ strict: true }) cancelledAt?: string;
 }
 
 export class RecordPaymentDto {

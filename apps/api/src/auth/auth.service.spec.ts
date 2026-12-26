@@ -56,6 +56,32 @@ describe('AuthService', () => {
     expect(result.refreshToken).toBeTruthy();
   });
 
+  describe('changePassword', () => {
+    const changing = async () => {
+      const user = { id: 'user-1', name: 'Owner', email: 'owner@example.com', isActive: true, sessionVersion: 3, passwordHash: await hashPassword('Old password 1!') };
+      const tx = { user: { update: vi.fn(async ({ data }) => ({ ...user, passwordHash: data.passwordHash, sessionVersion: user.sessionVersion + 1 })) }, refreshToken: { updateMany: vi.fn(), create: vi.fn() } };
+      const prisma = { user: { findUnique: vi.fn(async () => user) }, $transaction: vi.fn(async (callback) => callback(tx)) };
+      return { prisma, tx };
+    };
+    it('checks the current password, signs out every other session and returns a new one for this device', async () => {
+      const { prisma, tx } = await changing();
+      const session = await new AuthService(prisma as never, config).changePassword('user-1', 'Old password 1!', 'New password 2!');
+      expect(session.accessToken).toBeTruthy();
+      const update = tx.user.update.mock.calls[0][0];
+      expect(update.data.sessionVersion).toEqual({ increment: 1 });
+      expect(await verifyPassword('New password 2!', update.data.passwordHash)).toBe(true);
+      expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({ where: { userId: 'user-1', revokedAt: null }, data: { revokedAt: expect.any(Date) } });
+      expect(tx.refreshToken.create).toHaveBeenCalledOnce();
+    });
+    it('refuses a wrong current password and the same password again, changing nothing', async () => {
+      const { prisma, tx } = await changing();
+      const service = new AuthService(prisma as never, config);
+      await expect(service.changePassword('user-1', 'Wrong 1!', 'New password 2!')).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.changePassword('user-1', 'Old password 1!', 'Old password 1!')).rejects.toBeInstanceOf(ConflictException);
+      expect(tx.user.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('register', () => {
     const registering = (existing: object | null = null) => ({
       user: {
@@ -93,7 +119,7 @@ describe('AuthService', () => {
       const prisma = registering();
       const result = await new AuthService(prisma as never, config).register({ ...input, isPlatformAdmin: true } as never);
       expect(prisma.user.create.mock.calls[0][0].data).not.toHaveProperty('isPlatformAdmin');
-      expect(Object.keys(result.user).sort()).toEqual(['avatarUrl', 'email', 'id', 'name', 'phone']);
+      expect(Object.keys(result.user).sort()).toEqual(['avatarUrl', 'email', 'emailVerified', 'id', 'name', 'phone']);
       expect(prisma.refreshToken.create).toHaveBeenCalledOnce();
     });
   });

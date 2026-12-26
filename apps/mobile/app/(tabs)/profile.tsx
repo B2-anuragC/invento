@@ -1,13 +1,16 @@
 import { usePermissions, clientRoutePermissions } from '@/services/permissions';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'expo-router';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton, AppScreen, ConfirmationDialog, ListCard } from '@/components/invento-ui';
 import { GuestStrip } from '@/components/guest-strip';
+import { VerifyEmailCard } from '@/components/verify-email-card';
 import { appSession, deleteGuestShop, logoutSession, persistSession, updateProfile } from '@/services/api';
 import { phoneError as validatePhone } from '@/services/contact-validation';
+import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
+import { logoutDialog } from '@/services/unsaved-changes';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -106,6 +109,9 @@ export default function ProfileScreen() {
     }
   };
 
+  // Unsent changes are named in the log-out confirmation, kept up to date while it is open.
+  const unsyncedChanges = useSyncExternalStore(subscribeSyncStatus, () => getSyncStatus().pending, () => getSyncStatus().pending);
+  const logoutWording = logoutDialog(unsyncedChanges);
   const handleLogout = async () => {
     setConfirming(null);
     if (loggingOut) return;
@@ -126,6 +132,7 @@ export default function ProfileScreen() {
       <ScrollView contentContainerStyle={[styles.content, screenStyles.content]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <ScreenHeading title="Your account" subtitle="Profile, business and preferences" />
         <GuestStrip />
+        {guest ? null : <VerifyEmailCard />}
 
         <View style={styles.card}>
           <Text style={styles.avatar}>{profile?.name?.slice(0, 1).toUpperCase() ?? 'I'}</Text>
@@ -208,12 +215,15 @@ export default function ProfileScreen() {
             <ActionButton title="Edit profile" variant="secondary" onPress={beginEditing} />
           )}
           {Platform.OS !== 'web' ? <ActionButton title="Sync status" variant="secondary" onPress={() => router.push('/settings/sync')} /> : null}
-          <ActionButton title={loggingOut ? 'Signing out…' : guest ? 'Leave guest mode' : 'Log out'} onPress={() => guest ? setConfirming('logout') : void handleLogout()} disabled={loggingOut || saving} />
+          <ActionButton title={loggingOut ? 'Signing out…' : guest ? 'Leave guest mode' : 'Log out'} onPress={() => setConfirming('logout')} disabled={loggingOut || saving} />
           {guest ? <ActionButton title="Create account and move this shop" onPress={() => router.push('/guest/account')} disabled={loggingOut || saving} /> : null}
           {guest ? <ActionButton title="Delete guest shop" variant="danger" onPress={() => setConfirming('delete')} disabled={loggingOut || saving} /> : null}
+          {guest ? null : <ActionButton title="Change password" variant="secondary" onPress={() => router.push('/settings/password')} disabled={loggingOut || saving} />}
           {guest ? null : <ActionButton title="Delete account" variant="danger" onPress={() => router.push('/settings/delete-account')} disabled={loggingOut || saving} />}
         </View>
-        <ConfirmationDialog visible={confirming === 'logout'} title="Leave guest mode?" message="Your guest shop stays on this phone. Choose Continue as guest on the sign-in screen to open it again." confirmLabel="Leave guest mode" cancelLabel="Stay" onConfirm={() => void handleLogout()} onCancel={() => setConfirming(null)} />
+        {guest
+          ? <ConfirmationDialog visible={confirming === 'logout'} title="Leave guest mode?" message="Your guest shop stays on this phone. Choose Continue as guest on the sign-in screen to open it again." confirmLabel="Leave guest mode" cancelLabel="Stay" onConfirm={() => void handleLogout()} onCancel={() => setConfirming(null)} />
+          : <ConfirmationDialog visible={confirming === 'logout'} danger={logoutWording.danger} title={logoutWording.title} message={logoutWording.message} confirmLabel={logoutWording.confirmLabel} cancelLabel={logoutWording.cancelLabel} onConfirm={() => void handleLogout()} onCancel={() => setConfirming(null)} />}
         <ConfirmationDialog danger visible={confirming === 'delete'} title={`Delete ${appSession.current?.businessName ?? 'your guest shop'}?`} message="This deletes the shop from this phone with all its products, customers, suppliers, stock, bills and payments. It was never uploaded, so it cannot be brought back." confirmLabel="Delete shop" cancelLabel="Keep shop" onConfirm={() => void handleDeleteGuestShop()} onCancel={() => setConfirming(null)} />
       </ScrollView>
     </AppScreen>

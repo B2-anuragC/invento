@@ -66,7 +66,8 @@ makes several DB queries, so distance between the two adds up quickly.
    curl https://invento-api.onrender.com/api/health
    # {"status":"ok","database":"connected",...}
    ```
-   - Open `https://invento-api.onrender.com/docs` (Swagger).
+   - Swagger UI (`/docs`) is off in production; set `API_DOCS=true` on the API to show it.
+   - If the admin site is not at `https://invento-admin.onrender.com`, set `CORS_ORIGINS` on the API to its address.
    - Sign up, create a product with a photo, then confirm the object appears in
      Supabase Storage under `invento/<businessId>/…`.
 6. **Platform admin**: grant the first admin user with

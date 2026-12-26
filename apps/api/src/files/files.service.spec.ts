@@ -46,12 +46,28 @@ describe('Physical upload storage', () => {
     await expect(service.store('business-a', { name: 'big.pdf', mimeType: 'application/pdf', base64: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') }, 'purchase')).rejects.toThrow('10 MB');
   });
   it('keeps non-image reference bytes physically and generates a preview', async () => {
-    const result = await service.store('business-a', { name: 'note.txt', mimeType: 'text/plain', base64: Buffer.from('Invoice note').toString('base64') }, 'purchase');
+    const result = await service.store('business-a', { name: 'bill.csv', mimeType: 'application/octet-stream', base64: Buffer.from('Item,Qty\nGlass,2').toString('base64') }, 'purchase');
+    expect(result.mimeType).toBe('text/csv');
     const original = await service.read('business-a', result.url.split('/')[2], 'original');
-    expect(original.data.toString()).toBe('Invoice note');
+    expect(original.data.toString()).toBe('Item,Qty\nGlass,2');
     const thumb = await service.read('business-a', result.url.split('/')[2], 'thumbnail');
     expect((await sharp(thumb.data).metadata()).format).toBe('webp');
     await expect(service.store('business-a', { name: 'bad.pdf', mimeType: 'application/pdf', base64: 'aGVsbG8=' }, 'purchase')).rejects.toThrow('valid PDF');
+  });
+  it('accepts only PDF, Excel and CSV purchase references, judged by their bytes', async () => {
+    const b64 = (value: Buffer | string) => Buffer.from(value).toString('base64');
+    const xlsx = await service.store('business-a', { name: 'bill.xlsx', mimeType: 'application/octet-stream', base64: b64(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(20)])) }, 'purchase');
+    expect(xlsx.mimeType).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    const xls = await service.store('business-a', { name: 'bill.xls', mimeType: 'application/vnd.ms-excel', base64: b64(Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(20)])) }, 'purchase');
+    expect(xls.mimeType).toBe('application/vnd.ms-excel');
+    const refused = 'Attach a photo, PDF, Excel';
+    await expect(service.store('business-a', { name: 'page.html', mimeType: 'text/html', base64: b64('<script>alert(1)</script>') }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'note.txt', mimeType: 'text/plain', base64: b64('Invoice note') }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', base64: b64(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0])) }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'fake.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', base64: b64('not a zip') }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'binary.csv', mimeType: 'text/csv', base64: b64(Buffer.from([0x41, 0x00, 0x42])) }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'latin.csv', mimeType: 'text/csv', base64: b64(Buffer.from([0x41, 0xff, 0x42])) }, 'purchase')).rejects.toThrow(refused);
+    await expect(service.store('business-a', { name: 'page.csv', mimeType: 'text/html', base64: b64('a,b') }, 'purchase')).rejects.toThrow(refused);
   });
   it('retains local files on S3 failure and retries both private objects', async () => {
     process.env.S3_BUCKET = 'test-bucket'; service = new FilesService();

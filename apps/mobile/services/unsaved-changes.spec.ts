@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { discardBillDialog, formSnapshot, hasUnsavedChanges } from './unsaved-changes';
+import { discardBillDialog, formSnapshot, hasUnsavedChanges, logoutDialog } from './unsaved-changes';
 
 describe('formSnapshot', () => {
   it('ignores the order fields were set in, at any depth', () => {
@@ -36,5 +36,20 @@ describe('discardBillDialog', () => {
     expect(discardBillDialog('purchase', { itemCount: 1, hasFile: true }).message).toMatch(/^1 item and the attached bill will be removed\./);
     expect(discardBillDialog('purchase', { itemCount: 0 }).message).toMatch(/^This purchase will be removed\./);
     expect(discardBillDialog('purchase', { itemCount: 2 }).confirmLabel).toBe('Discard purchase');
+  });
+});
+
+describe('logoutDialog', () => {
+  it('says how many changes have not reached the server', () => {
+    const one = logoutDialog(1);
+    expect(one.message).toContain('1 change has not reached the server');
+    expect(one.message).toContain('same person signs in again');
+    expect(one.danger).toBe(true);
+    expect(logoutDialog(3).message).toContain('3 changes have not reached the server');
+  });
+  it('always warns that signing in needs a connection', () => {
+    const none = logoutDialog(0);
+    expect(none.message).toBe('Signing in again needs an internet connection.');
+    expect(none.danger).toBe(false);
   });
 });

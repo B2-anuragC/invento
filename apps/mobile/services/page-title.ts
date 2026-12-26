@@ -15,6 +15,7 @@ const FIXED: Record<string, string> = {
   '/profile': 'Your account',
   '/auth/login': 'Sign in',
   '/auth/register': 'Create your account',
+  '/auth/reset-password': 'Reset password',
   '/business/setup': 'Choose your shop',
   '/sale/quick': 'New sale',
   '/sale/create': 'New sale',

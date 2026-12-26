@@ -78,10 +78,12 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const [data, setData] = useState(initialData);
+  // A new receipt from the parent replaces the shown one (adjusted while rendering instead of in an effect).
+  const [shownSource, setShownSource] = useState(initialData);
+  if (shownSource !== initialData) { setShownSource(initialData); setData(initialData); }
   const [shop, setShop] = useState<BusinessDetails | null>(null);
   const methods = paymentMethodsSummary(data.payments, data.paymentMethod);
   const sync = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
-  useEffect(() => { setData(initialData); }, [initialData]);
   useEffect(() => {
     const session = appSession.current;
     if (!session) return;

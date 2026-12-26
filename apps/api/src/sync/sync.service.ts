@@ -45,6 +45,20 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** How far a change-only download reaches back before the last one's start (longer than any write transaction). */
+export const SYNC_CURSOR_OVERLAP_MS = 2 * 60_000;
+/** A cursor older than this gets a full download instead (the phone was away a long time). */
+const MAX_CURSOR_AGE_MS = 30 * 24 * 60 * 60_000;
+/** What an invoice prints for the other party, for roles that cannot open contacts. */
+const invoiceContactFields = { id: true, name: true, gstin: true } as const;
+function parseCursor(since?: string): Date | null {
+  if (!since) return null;
+  const time = Date.parse(since);
+  if (!Number.isFinite(time)) throw new BadRequestException('since must be a cursor from an earlier snapshot.');
+  if (time > Date.now() || Date.now() - time > MAX_CURSOR_AGE_MS) return null;
+  return new Date(time);
+}
+
 @Injectable()
 export class SyncService {
   constructor(
@@ -52,23 +66,39 @@ export class SyncService {
     private readonly files?: FilesService,
   ) {}
 
-  async snapshot(userId: string, businessId: string) {
+  /**
+   * The business as the phone keeps it. With `since` (the cursor of the
+   * phone's last download) only records changed after it are sent, so a sync
+   * moves what changed instead of every bill ever made; the phone merges them
+   * by id. Records are never hard-deleted (only deactivated or cancelled), so
+   * a change list is complete; shop details, permissions, aliases and recent
+   * stock activity are small and always sent whole.
+   */
+  async snapshot(userId: string, businessId: string, since?: string) {
+    const changedSince = parseCursor(since);
+    // Taken before reading, and moved back by the overlap, so a write that
+    // committed while this snapshot was being read is sent again next time.
+    const cursor = new Date(Date.now() - SYNC_CURSOR_OVERLAP_MS).toISOString();
+    const changed = changedSince ? { updatedAt: { gt: changedSince } } : {};
     return this.prisma.$transaction(
       async (tx) => {
         const membership = await this.membership(tx, userId, businessId);
         const business = await tx.business.findUniqueOrThrow({
           where: { id: businessId },
         });
-        const products = await tx.product.findMany({ where: { businessId } });
+        const products = await tx.product.findMany({ where: { businessId, ...changed } });
         const visibleProducts = !membership.permissions.includes('pricing.view')
           ? products.map(({ purchasePrice: _price, ...product }) => product)
           : products;
         const inventory = new InventoryService(tx as PrismaService);
+        // A role that cannot see customers gets only what an invoice prints for the buyer.
+        const customer = membership.permissions.includes('customers.view') ? true : { select: invoiceContactFields };
+        const supplier = membership.permissions.includes('suppliers.view') ? true : { select: invoiceContactFields };
         const sales = await tx.sale.findMany({
-          where: { businessId },
+          where: { businessId, ...changed },
           include: {
             payments: true,
-            customer: true,
+            customer,
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
@@ -80,10 +110,10 @@ export class SyncService {
           orderBy: { saleDate: 'desc' },
         });
         const purchases = await tx.purchase.findMany({
-          where: { businessId },
+          where: { businessId, ...changed },
           include: {
             payments: true,
-            supplier: true,
+            supplier,
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
@@ -130,18 +160,24 @@ export class SyncService {
             ? (await tx.productAlias.findMany({ where: { businessId } })).map(toAliasRecord)
             : [],
           customers: membership.permissions.includes('customers.view')
-            ? await tx.customer.findMany({ where: { businessId } })
+            ? await tx.customer.findMany({ where: { businessId, ...changed } })
             : [],
           suppliers: membership.permissions.includes('suppliers.view')
-            ? await tx.supplier.findMany({ where: { businessId } })
+            ? await tx.supplier.findMany({ where: { businessId, ...changed } })
             : [],
           inventory: membership.permissions.includes('inventory.view')
-            ? await inventory.list(userId, businessId)
+            ? changedSince
+              ? (await inventory.list(userId, businessId)).filter((row) => row.updatedAt && new Date(row.updatedAt) > changedSince)
+              : await inventory.list(userId, businessId)
             : [],
           inventoryActivity: membership.permissions.includes('inventory.view')
             ? await inventory.activity(userId, businessId)
             : [],
           downloadedAt: new Date().toISOString(),
+          /** Records above are only those changed since the cursor sent (merge them by id). */
+          delta: !!changedSince,
+          /** Send this back as `since` for the next download. */
+          cursor,
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },

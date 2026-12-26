@@ -35,3 +35,20 @@ export function discardBillDialog(kind: 'sale' | 'purchase', contents: DiscardBi
     cancelLabel: 'Keep editing',
   };
 }
+
+/**
+ * Wording for the "Log out" confirmation. Changes that have not reached the
+ * server stay on this phone and are sent once the same person signs in again.
+ */
+export function logoutDialog(pending: number) {
+  const unsynced = pending > 0
+    ? `${pending} ${pending === 1 ? 'change has' : 'changes have'} not reached the server yet. ${pending === 1 ? 'It stays' : 'They stay'} on this phone and ${pending === 1 ? 'is' : 'are'} sent when the same person signs in again. `
+    : '';
+  return {
+    title: 'Log out?',
+    message: `${unsynced}Signing in again needs an internet connection.`,
+    confirmLabel: 'Log out',
+    cancelLabel: 'Stay signed in',
+    danger: pending > 0,
+  };
+}

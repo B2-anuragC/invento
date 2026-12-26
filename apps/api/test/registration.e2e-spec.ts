@@ -5,6 +5,7 @@ import request from 'supertest';
 import { EMAIL_TAKEN_MESSAGE, SHOP_ID_TAKEN_MESSAGE } from '@invento/shared';
 import { AppModule } from '../src/app.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { EmailService, type EmailMessage } from '../src/email/email.service.js';
 import { globalValidationPipe } from '../src/common/pipes/validation.pipe.js';
 import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter.js';
 import { ResponseInterceptor } from '../src/common/interceptors/response.interceptor.js';
@@ -96,6 +97,53 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')(
         const response = await server().post('/api/auth/register').send({ name: 'Registration Test', email, password, ...extra }).expect(422);
         expect(response.body.error.details.map((detail: { message: string }) => detail.message)).toContain(`property ${Object.keys(extra)[0]} should not exist`);
         expect(await db.user.findUnique({ where: { email } })).toBeNull();
+      }
+    });
+
+    it('verifies the email by code, refuses invites before that, and resets a forgotten password', async () => {
+      const sent: EmailMessage[] = [];
+      const send = vi.spyOn(app.get(EmailService), 'send').mockImplementation(async (message) => { sent.push(message); });
+      const codeFor = async (to: string) => {
+        await vi.waitFor(() => expect(sent.some((m) => m.to === to)).toBe(true));
+        const message = [...sent].reverse().find((m) => m.to === to)!;
+        return /\b(\d{6})\b/.exec(message.text)![1];
+      };
+      try {
+        const owner = await register();
+        await db.user.update({ where: { id: owner.id }, data: { emailVerifiedAt: new Date() } });
+        const shop = await createShop(owner.token, `reg-${randomUUID()}`);
+        const staff = await register();
+        expect((await call('get', '/auth/me', staff.token).expect(200)).body.data.emailVerified).toBe(false);
+
+        // Not verified yet: the owner cannot add them.
+        const refused = await server().post(`/api/businesses/${shop.body.data.id}/access/members`).set('Authorization', `Bearer ${owner.token}`).set('X-Business-Id', shop.body.data.id).send({ email: staff.email, role: 'VIEWER' });
+        expect(refused.status).toBe(400);
+        expect(JSON.stringify(refused.body)).toContain('verify their email');
+
+        // Sign-up already emailed a code.
+        const code = await codeFor(staff.email);
+        await call('post', '/auth/verify-email/confirm', staff.token).send({ code: code === '000000' ? '000001' : '000000' }).expect(400);
+        await call('post', '/auth/verify-email/confirm', staff.token).send({ code }).expect(201);
+        expect((await call('get', '/auth/me', staff.token).expect(200)).body.data.emailVerified).toBe(true);
+        await server().post(`/api/businesses/${shop.body.data.id}/access/members`).set('Authorization', `Bearer ${owner.token}`).set('X-Business-Id', shop.body.data.id).send({ email: staff.email, role: 'VIEWER' }).expect(201);
+
+        // Forgotten password: the same answer for an unknown email.
+        sent.length = 0;
+        const unknown = await server().post('/api/auth/password-reset/send').send({ email: freshEmail() }).expect(201);
+        const known = await server().post('/api/auth/password-reset/send').send({ email: staff.email.toUpperCase() }).expect(201);
+        expect(known.body.data).toEqual(unknown.body.data);
+        const resetCode = await codeFor(staff.email);
+        const newPassword = 'Reset-test-password-456!';
+        await server().post('/api/auth/password-reset/confirm').send({ email: staff.email, code: resetCode === '000000' ? '000001' : '000000', newPassword }).expect(400);
+        const session = await server().post('/api/auth/password-reset/confirm').send({ email: staff.email, code: resetCode, newPassword }).expect(201);
+        expect(session.body.data.accessToken).toBeTruthy();
+        // The old session and password stop working; the code works once.
+        await call('get', '/auth/me', staff.token).expect(401);
+        await server().post('/api/auth/login').send({ email: staff.email, password }).expect(401);
+        await server().post('/api/auth/login').send({ email: staff.email, password: newPassword }).expect(201);
+        await server().post('/api/auth/password-reset/confirm').send({ email: staff.email, code: resetCode, newPassword }).expect(400);
+      } finally {
+        send.mockRestore();
       }
     });
 

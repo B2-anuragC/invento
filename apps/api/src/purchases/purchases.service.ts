@@ -30,6 +30,7 @@ import { applyBillEdit } from '../common/bill-edits.js';
 import type { EditPurchaseItemsDto } from './dto/purchase.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
+import { pageAfter } from '../common/list-page.js';
 
 type PurchaseItemInput = {
   productId: string;
@@ -489,7 +490,7 @@ export class PurchasesService {
   async list(
     userId: string,
     businessId: string,
-    query: { supplierId?: string; search?: string },
+    query: { supplierId?: string; search?: string; take?: number; before?: string },
   ) {
     const membership = await requireBusinessPermission(
       this.prisma,
@@ -497,9 +498,14 @@ export class PurchasesService {
       businessId,
       'purchases.view',
     );
+    const cursor = query.before
+      ? await this.prisma.purchase.findFirst({ where: { id: query.before, businessId }, select: { id: true, purchaseDate: true } })
+      : undefined;
+    if (query.before && !cursor) return [];
     const purchases = await this.prisma.purchase.findMany({
       where: {
         businessId,
+        ...pageAfter('purchaseDate', cursor),
         ...(query.supplierId ? { supplierId: query.supplierId } : {}),
         ...(query.search
           ? {
@@ -543,7 +549,8 @@ export class PurchasesService {
         // Credit and debit note numbers show in the lists.
         ...billReturnsInclude,
       },
-      orderBy: { purchaseDate: 'desc' },
+      orderBy: [{ purchaseDate: 'desc' }, { id: 'desc' }],
+      ...(query.take ? { take: Math.min(query.take, 200) } : {}),
     });
     return this.applyPriceVisibility(businessId, membership, purchases.map(withReturns));
   }

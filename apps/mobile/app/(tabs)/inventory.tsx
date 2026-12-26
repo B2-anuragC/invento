@@ -1,7 +1,8 @@
-import { ChipRow, HeaderIconButton, ListHeader, SearchField, StatStrip, StickyBar, screenStyles } from '@/components/screen-heading';
-import { useCallback, useRef, useState } from 'react';
+import { ChipRow, HeaderIconButton, ListHeader, SearchField, StatStrip, StickyBar } from '@/components/screen-heading';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { RefreshingNote, StickyBarList, cardCellStyle } from '@/components/listing-layout';
 
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
 import { appSession, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
@@ -73,40 +74,43 @@ export default function InventoryScreen() {
     }, [loadInventory]),
   );
 
-  const stockItems: StockItem[] = products.map((product) => ({
+  // Sorted once per load; typing in the search only filters.
+  const stockItems: StockItem[] = useMemo(() => products.map((product) => ({
     id: product.id,
     name: product.name,
     quantity: Number(inventory[product.id]?.quantity ?? 0),
     minimumStock: Number(product.minimumStock),
     unit: product.unit,
-  }));
+  })).sort((left, right) => {
+    const leftRisk = left.quantity <= 0 ? 0 : left.quantity < left.minimumStock ? 1 : 2;
+    const rightRisk = right.quantity <= 0 ? 0 : right.quantity < right.minimumStock ? 1 : 2;
+    if (leftRisk !== rightRisk) return leftRisk - rightRisk;
+    return left.name.localeCompare(right.name);
+  }), [products, inventory]);
 
-  const filteredStockItems = stockItems
-    .filter((item) => {
-      if (filter === 'Low stock' && !(item.quantity > 0 && item.quantity < item.minimumStock)) return false;
-      if (filter === 'Out of stock' && item.quantity > 0) return false;
-      const query = search.trim().toLowerCase();
-      if (!query) return true;
-      return (
-        item.name.toLowerCase().includes(query) ||
-        formatUnitLabel(item.unit).includes(query)
-      );
-    })
-    .sort((left, right) => {
-      const leftRisk = left.quantity <= 0 ? 0 : left.quantity < left.minimumStock ? 1 : 2;
-      const rightRisk = right.quantity <= 0 ? 0 : right.quantity < right.minimumStock ? 1 : 2;
-      if (leftRisk !== rightRisk) return leftRisk - rightRisk;
-      return left.name.localeCompare(right.name);
-    });
+  const query = search.trim().toLowerCase();
+  const filteredStockItems = useMemo(() => stockItems.filter((item) => {
+    if (filter === 'Low stock' && !(item.quantity > 0 && item.quantity < item.minimumStock)) return false;
+    if (filter === 'Out of stock' && item.quantity > 0) return false;
+    if (!query) return true;
+    return (
+      item.name.toLowerCase().includes(query) ||
+      formatUnitLabel(item.unit).includes(query)
+    );
+  }), [stockItems, filter, query]);
 
-  const value = stockValue(products, Object.values(inventory), can('pricing.view'));
-  const outOfStockCount = stockItems.filter((item) => item.quantity <= 0).length;
-  const reorderCount = stockItems.filter((item) => item.quantity <= 0 || item.quantity < item.minimumStock).length;
+  const canViewPricing = can('pricing.view');
+  const value = useMemo(() => stockValue(products, Object.values(inventory), canViewPricing), [products, inventory, canViewPricing]);
+  const outOfStockCount = useMemo(() => stockItems.filter((item) => item.quantity <= 0).length, [stockItems]);
+  const reorderCount = useMemo(() => stockItems.filter((item) => item.quantity <= 0 || item.quantity < item.minimumStock).length, [stockItems]);
 
+  const emptyText = !loading && !error && filteredStockItems.length === 0
+    ? (search || filter !== 'All' ? 'No items match these filters.' : 'No active products yet. Add a product from your catalog to get started.')
+    : '';
   return (
     <AppScreen>
-      <ScrollView contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets stickyHeaderIndices={[1]}>
-        <View>
+      <StickyBarList
+        header={<View>
           <ListHeader title="Inventory" back actions={<HeaderIconButton permission="inventory.adjust" icon="swap-vertical-outline" text="Adjust" label="Adjust stock" onPress={() => router.push('/inventory/adjust')} />} />
           {notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
           <StatStrip
@@ -124,18 +128,21 @@ export default function InventoryScreen() {
               <ActionButton title="Retry" variant="secondary" onPress={() => void loadInventory()} />
             </View>
           ) : null}
-        </View>
-        <StickyBar>
+        </View>}
+        bar={<StickyBar>
           <SearchField accessibilityLabel="Search inventory" value={search} onChangeText={setSearch} placeholder="Search product or unit" />
           <ChipRow label="Filter stock" options={(['All', 'Low stock', 'Out of stock'] as const).map((value) => ({ key: value, label: value, selected: filter === value, onPress: () => setFilter(value) }))} />
-        </StickyBar>
-        <View style={styles.listCard}>
+        </StickyBar>}
+        // Reloading keeps the rows on screen with a small note; the spinner is only for the first load.
+        top={loading && filteredStockItems.length ? <RefreshingNote visible label="Updating stock…" /> : loading || emptyText ? <View style={styles.listCard}>
           {loading ? <ActivityIndicator color="#176B50" style={styles.stateMessage} /> : null}
-          {!loading && !error && filteredStockItems.length === 0 ? (
-            <Text style={styles.stateMessage}>{search || filter !== 'All' ? 'No items match these filters.' : 'No active products yet. Add a product from your catalog to get started.'}</Text>
-          ) : null}
-          {filteredStockItems.map((item) => (
-            <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`View ${item.name}`} onPress={() => router.push(`/product/${item.id}`)} style={styles.row}>
+          {emptyText ? <Text style={styles.stateMessage}>{emptyText}</Text> : null}
+        </View> : null}
+        data={filteredStockItems}
+        keyExtractor={(item) => item.id}
+        renderItem={(item, { index, count }) => (
+          <View style={cardCellStyle(index, count)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`View ${item.name}`} onPress={() => router.push(`/product/${item.id}`)} style={[styles.row, index === count - 1 && styles.lastRow]}>
               <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>
@@ -148,15 +155,16 @@ export default function InventoryScreen() {
                 </Text>
               </View>
             </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+          </View>
+        )}
+      />
     </AppScreen>
   );
 }
 
 const styles = StyleSheet.create({
   listCard: { backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 4, borderWidth: 1, borderColor: '#E5E7EB' },
+  lastRow: { borderBottomWidth: 0 },
   notice: { backgroundColor: '#E9F9F1', color: '#0F766E', borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 19, marginBottom: 8 },
   errorState: {
     gap: 10,

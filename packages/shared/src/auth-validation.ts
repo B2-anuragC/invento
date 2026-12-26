@@ -20,3 +20,28 @@ export function registerError(input: { name: string; email: string; password: st
   if (!input.password) return 'Create a password.';
   return '';
 }
+
+/** Codes sent by email (verify the address, reset the password) are 6 digits. */
+export const EMAIL_CODE_LENGTH = 6;
+
+/** Keeps only digits, at most 6: for a code field that accepts pasted text like "123 456". */
+export function cleanEmailCode(value: string): string {
+  return value.replace(/\D/g, '').slice(0, EMAIL_CODE_LENGTH);
+}
+
+export function emailCodeError(code: string): string {
+  return /^\d{6}$/.test(code.trim()) ? '' : 'Enter the 6-digit code from the email.';
+}
+
+export function forgotPasswordError(input: { email: string }): string {
+  if (!input.email.trim()) return 'Enter the email address of your account.';
+  return '';
+}
+
+export function resetPasswordError(input: { code: string; password: string; repeat: string }): string {
+  const code = emailCodeError(input.code);
+  if (code) return code;
+  if (!input.password) return 'Choose a new password.';
+  if (input.password !== input.repeat) return 'The two passwords are not the same.';
+  return '';
+}

@@ -48,6 +48,8 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')(
         email,
       };
       ids.push(result.id);
+      // Members can only be added once their email is verified (a code sent by email).
+      await db.user.update({ where: { id: result.id }, data: { emailVerifiedAt: new Date() } });
       return result;
     }
     beforeAll(async () => {

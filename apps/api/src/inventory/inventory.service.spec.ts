@@ -41,6 +41,8 @@ function createFakePrisma(options: { role?: string; isActive?: boolean; product?
           return data;
         }),
         findMany: vi.fn(async () => store.transactions),
+        findUnique: vi.fn(async ({ where }: { where: { businessId_requestId: { businessId: string; requestId: string } } }) =>
+          (store.transactions as { businessId: string; requestId?: string }[]).find((row) => row.businessId === where.businessId_requestId.businessId && row.requestId === where.businessId_requestId.requestId) ?? null),
       },
     };
   }
@@ -113,6 +115,21 @@ describe('InventoryService', () => {
 
     const current = await service.get('user-a', 'business-a', 'product-a');
     expect(current.quantity.toString()).toBe('125');
+  });
+
+  it('applies an adjustment sent again with the same requestId only once (a retry after a lost response)', async () => {
+    const { prisma, store } = createFakePrisma();
+    const service = new InventoryService(prisma as never);
+    await service.openingStock('user-a', 'business-a', { productId: 'product-a', quantity: '10.000' });
+    const first = await service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'DAMAGE', quantity: '5', requestId: 'adjust-1' });
+    const again = await service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'DAMAGE', quantity: '5', requestId: 'adjust-1' });
+    expect(first.balanceAfter.toString()).toBe('5');
+    expect(again.balanceAfter.toString()).toBe('5');
+    expect(store.inventory?.quantity.toString()).toBe('5');
+    // A retried stock count is answered with the count already made, not refused as out of date.
+    await service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_IN', quantity: '1', expectedQuantity: '5', requestId: 'count-1' });
+    await expect(service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_IN', quantity: '1', expectedQuantity: '5', requestId: 'count-1' })).resolves.toBeTruthy();
+    expect(store.inventory?.quantity.toString()).toBe('6');
   });
 
   it('rejects an adjustment that would make stock negative and leaves stock unchanged', async () => {

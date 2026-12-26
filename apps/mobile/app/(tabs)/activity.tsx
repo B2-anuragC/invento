@@ -6,12 +6,14 @@ import { indiaDate } from '@/services/dashboard-summary';
 import { readDraft, clearDraft, type TransactionDraft } from '@/services/transaction-drafts';
 import { paymentBalance, isOverdue, countedAmount, netAmount } from '@/services/transaction-accounting';
 import { returnSummary } from '@/services/bill-returns';
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { RefreshingNote, StickyBarList } from '@/components/listing-layout';
+import { withDayHeadings } from '@/services/list-rows';
 import { Ionicons } from '@/components/ui/icon';
 import { ActionButton, AppScreen } from '@/components/invento-ui';
-import { ChipRow, FilterButton, FilterSheet, ListHeader, SearchField, SheetChoices, StatStrip, StickyBar, screenStyles } from '@/components/screen-heading';
+import { ChipRow, FilterButton, FilterSheet, ListHeader, SearchField, SheetChoices, StatStrip, StickyBar } from '@/components/screen-heading';
 import { activeFilterChips, activeFilterCount, filterButtonLabels } from '@/services/list-header';
 import { appSession, fetchSales, fetchPurchases, type SaleRecord, type PurchaseRecord } from '@/services/api';
 import { formatDate, formatMoney as money, plural } from '@/services/format';
@@ -37,12 +39,16 @@ export default function ActivityScreen() {
   const [status, setStatus] = useState('All statuses');
   const [drafts, setDrafts] = useState<TransactionDraft[]>([]);
   const [showFilters, setShowFilters] = useState(false);
+  // After the first load, coming back keeps the list (and its scroll) while it reloads.
+  const [refreshing, setRefreshing] = useState(false);
+  const loaded = useRef(false);
   useFocusEffect(useCallback(() => {
     let active = true;
     const session = appSession.current;
     if (!session) { setLoading(false); setError('Sign in to view activity.'); return; }
     if (!permissionKey) return;
-    setLoading(true); setError('');
+    if (loaded.current) setRefreshing(true); else setLoading(true);
+    setError('');
     Promise.all([can('sales.view') ? fetchSales(session) : [], can('purchases.view') ? fetchPurchases(session) : [], can('sales.create') ? readDraft(session, 'sale') : null, can('purchases.create') ? readDraft(session, 'purchase') : null, can('sales.create') ? readDraft(session, 'sale', 'quick') : null]).then(async ([saleData, purchaseData, saleDraft, purchaseDraft, quickDraft]) => {
       const pending: TransactionDraft[] = [];
       for (const draft of [saleDraft, purchaseDraft, ...(quickDraft ? [{ ...quickDraft, source: 'quick' as const }] : [])]) {
@@ -50,9 +56,9 @@ export default function ActivityScreen() {
         const saved = (draft.kind === 'sale' ? saleData : purchaseData).some((record) => record.requestId === draft.requestId);
         if (saved) await clearDraft(session, draft.kind, draft.source === 'quick' ? 'quick' : 'standard'); else pending.push(draft);
       }
-      if (active) { setSales(saleData); setPurchases(purchaseData); setDrafts(pending); }
-    }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load activity.'); }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+      if (active) { loaded.current = true; setSales(saleData); setPurchases(purchaseData); setDrafts(pending); }
+    }).catch((reason: unknown) => { if (active && !loaded.current) setError(reason instanceof Error ? reason.message : 'Could not load activity.'); }).finally(() => { if (active) { setLoading(false); setRefreshing(false); } });
+    return () => { active = false; setRefreshing(false); };
     // Retry intentionally reruns this request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retry, sync.syncing, permissionKey]));
@@ -66,7 +72,8 @@ export default function ActivityScreen() {
   const saleTotal = records.filter((record) => record.kind === 'Sale').reduce((sum, record) => sum + countedAmount(record), 0);
   const purchaseRecords = records.filter((record) => record.kind === 'Purchase');
   const purchaseHidden = purchaseRecords.some((record) => record.total == null);
-  let lastDay = '';
+  // A heading before the first bill of each day (India time).
+  const entries = useMemo(() => withDayHeadings(records, (record) => indiaDate(record.date), (record) => `${record.kind}:${record.id}`), [records]);
   const rangeText = range.kind === 'custom' ? (activityRangeLabel(bounds) || 'Custom dates') : activityRangeOptions.find((option) => option.kind === range.kind)?.label ?? '';
   const sheetFilters = activeFilterChips([
     { key: 'status', value: status, defaultValue: 'All statuses' },
@@ -74,28 +81,32 @@ export default function ActivityScreen() {
   ]);
   const filterLabels = filterButtonLabels(activeFilterCount({ status, range: range.kind }, { status: 'All statuses', range: 'all' }));
   const purchaseTotal = purchaseHidden ? 'Restricted' : money(purchaseRecords.reduce((sum, record) => sum + countedAmount(record), 0));
-  return <AppScreen><ScrollView contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" stickyHeaderIndices={[1]}>
-    <View>
+  return <AppScreen><StickyBarList
+    header={<View>
       <ListHeader title="Activity" back />
       {!loading && !error ? <StatStrip items={[{ label: 'Shown', value: String(records.length), tone: 'blue' }, { label: 'Sales', value: money(saleTotal) }, { label: 'Purchases', value: purchaseTotal, tone: 'amber' }]} note={records.some((record) => record.syncState) ? 'Totals include bills saved on this device and not yet synced.' : null} /> : null}
-    </View>
-    <StickyBar>
+    </View>}
+    bar={<StickyBar>
       <SearchField accessibilityLabel="Search activity" value={search} onChangeText={setSearch} placeholder="Transaction, customer or supplier" trailing={<FilterButton text={filterLabels.text} accessibilityLabel={filterLabels.accessibilityLabel} active={sheetFilters.length > 0} onPress={() => setShowFilters(true)} />} />
       <ChipRow label="Filter activity" options={[['All', 'All'], ['Sale', 'Sales'], ['Purchase', 'Purchases']].map(([value, label]) => ({ key: value, label, selected: filter === value, onPress: () => setFilter(value) }))} clearable={sheetFilters} onClear={(key) => (key === 'status' ? setStatus('All statuses') : setRange({ kind: 'all' }))} />
-    </StickyBar>
-    {loading ? <ActivityIndicator color="#176B50" /> : error ? <View style={styles.card}><Text accessibilityRole="alert">{error}</Text><ActionButton title="Try again" onPress={() => setRetry((value) => value + 1)} /></View> : <>
-      {!records.length ? <View style={styles.card}><Text style={styles.name}>No matching transactions</Text><Text style={styles.meta}>Try another search or date range, or record a new sale or purchase.</Text></View> : null}
-      {records.map((record) => { const currentDay = indiaDate(record.date); const heading = currentDay !== lastDay; lastDay = currentDay; return <View key={`${record.kind}:${record.id}`}>
-        {heading ? <Text style={styles.section}>Transactions · {formatDate(currentDay)}</Text> : null}
-        <Pressable accessibilityRole="button" onPress={() => router.push(record.kind === 'Sale' ? `/sale/${record.id}` : `/purchase/${record.id}`)} style={styles.card}>
-          <View style={styles.row}><Ionicons name={record.kind === 'Sale' ? 'arrow-up-outline' : 'arrow-down-outline'} size={24} color="#176B50" /><View style={{ flex: 1 }}><Text style={styles.name}>{record.name}</Text><Text style={styles.meta}>{record.kind} · {transactionNumber(record.kind === 'Sale' ? 'sale' : 'purchase', { id: record.id, documentNumber: record.documentNumber, invoiceNumber: record.kind === 'Sale' ? record.invoice : null })}</Text></View><Ionicons name="chevron-forward" size={20} color="#176B50" /></View>
-          <View style={styles.between}><Text style={styles.amount}>{record.total == null ? 'Restricted price' : money(netAmount(record) ?? 0)}</Text><Text style={styles.badge}>{record.syncState === 'conflict' ? 'Needs attention' : record.syncState ? 'Pending sync' : 'Saved'}</Text></View><Text style={styles.meta}>{plural(record.items, 'item')} · {record.note}</Text>{record.status === 'CANCELLED' ? <Text style={[styles.meta, { color: '#A74737', fontWeight: '700' }]}>Cancelled</Text> : null}{record.returned ? <Text style={[styles.meta, { color: '#9C5B12', fontWeight: '700' }]}>{record.returned}</Text> : null}
-          <View style={[styles.between, { borderTopWidth: 1, borderColor: '#E0E6E2', paddingTop: 10 }]}><Text style={styles.meta}>{record.kind === 'Sale' ? 'To collect' : 'To pay'}</Text><Text style={styles.link}>{paymentBalance(record) == null ? 'Not confirmed' : money(paymentBalance(record)!)}</Text></View>{record.dueDate ? <Text style={[styles.meta, isOverdue(record) && { color: '#A74737' }]}>Due {record.dueDate.slice(0, 10)} · {isOverdue(record) ? 'Overdue' : paymentBalance(record) === 0 ? 'Settled' : 'Not overdue'}</Text> : null}
-        </Pressable>
-      </View>; })}
-      {['All statuses', 'Drafts'].includes(status) ? <><Text style={styles.section}>Unsaved drafts</Text>{drafts.filter((draft) => (filter === 'All' || draft.kind === filter.toLowerCase()) && inActivityRange(draft.updatedAt, bounds) && draft.contactName.toLowerCase().includes(search.trim().toLowerCase())).map((draft) => <View key={`${draft.kind}:${draft.source ?? 'standard'}`} style={styles.card}><View style={styles.between}><Text style={styles.name}>{draft.source === 'quick' ? 'New sale' : draft.kind === 'sale' ? 'Sale form' : 'New purchase'} · {draft.contactName || 'No contact yet'}</Text><Text style={[styles.badge, { backgroundColor: '#FFF3DB', color: '#9C640A' }]}>Not saved</Text></View><Text style={styles.meta}>{plural(Object.keys(draft.quantities).length, 'item')} · No invoice issued · Excluded from saved totals</Text><Pressable accessibilityRole="button" onPress={() => router.push(draft.source === 'quick' ? '/sale/quick' : draft.kind === 'sale' ? '/sale/create' : '/purchase/create')} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.link}>Continue draft →</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (appSession.current) void clearDraft(appSession.current, draft.kind, draft.source === 'quick' ? 'quick' : 'standard').then(() => setDrafts((current) => current.filter((entry) => entry.kind !== draft.kind || entry.source !== draft.source))).catch(() => setError('Could not discard this draft.')); }} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.meta}>Discard draft</Text></Pressable></View>)}{!drafts.length ? <Text style={styles.meta}>No unsaved drafts on this device.</Text> : null}</> : null}
-    </>}
-  </ScrollView>
+    </StickyBar>}
+    top={refreshing && records.length ? <RefreshingNote visible label="Updating activity…" /> : loading ? <ActivityIndicator color="#176B50" /> : error ? <View style={styles.card}><Text accessibilityRole="alert">{error}</Text><ActionButton title="Try again" onPress={() => setRetry((value) => value + 1)} /></View> : !records.length ? <View style={styles.card}><Text style={styles.name}>No matching transactions</Text><Text style={styles.meta}>Try another search or date range, or record a new sale or purchase.</Text></View> : null}
+    data={loading || error ? [] : entries}
+    keyExtractor={(entry) => entry.key}
+    renderItem={(entry) => {
+      if (entry.type === 'day') return <Text accessibilityRole="header" style={styles.section}>Transactions · {formatDate(entry.day)}</Text>;
+      const record = entry.item;
+      const number = transactionNumber(record.kind === 'Sale' ? 'sale' : 'purchase', { id: record.id, documentNumber: record.documentNumber, invoiceNumber: record.kind === 'Sale' ? record.invoice : null });
+      const amount = record.total == null ? 'Restricted price' : money(netAmount(record) ?? 0);
+      const balance = paymentBalance(record);
+      return <Pressable accessibilityRole="button" accessibilityLabel={`${record.kind} ${number}, ${record.name}, ${amount}${record.status === 'CANCELLED' ? ', cancelled' : ''}`} onPress={() => router.push(record.kind === 'Sale' ? `/sale/${record.id}` : `/purchase/${record.id}`)} style={styles.card}>
+        <View style={styles.row}><Ionicons name={record.kind === 'Sale' ? 'arrow-up-outline' : 'arrow-down-outline'} size={24} color="#176B50" /><View style={{ flex: 1 }}><Text style={styles.name}>{record.name}</Text><Text style={styles.meta}>{record.kind} · {number}</Text></View><Ionicons name="chevron-forward" size={20} color="#176B50" /></View>
+        <View style={styles.between}><Text style={styles.amount}>{amount}</Text><Text style={styles.badge}>{record.syncState === 'conflict' ? 'Needs attention' : record.syncState ? 'Pending sync' : 'Saved'}</Text></View><Text style={styles.meta}>{plural(record.items, 'item')} · {record.note}</Text>{record.status === 'CANCELLED' ? <Text style={[styles.meta, { color: '#A74737', fontWeight: '700' }]}>Cancelled</Text> : null}{record.returned ? <Text style={[styles.meta, { color: '#9C5B12', fontWeight: '700' }]}>{record.returned}</Text> : null}
+        <View style={[styles.between, { borderTopWidth: 1, borderColor: '#E0E6E2', paddingTop: 10 }]}><Text style={styles.meta}>{record.kind === 'Sale' ? 'To collect' : 'To pay'}</Text><Text style={styles.link}>{balance == null ? 'Not confirmed' : money(balance)}</Text></View>{record.dueDate ? <Text style={[styles.meta, isOverdue(record) && { color: '#A74737' }]}>Due {record.dueDate.slice(0, 10)} · {isOverdue(record) ? 'Overdue' : balance === 0 ? 'Settled' : 'Not overdue'}</Text> : null}
+      </Pressable>;
+    }}
+    footer={!loading && !error && ['All statuses', 'Drafts'].includes(status) ? <View><Text style={styles.section}>Unsaved drafts</Text>{drafts.filter((draft) => (filter === 'All' || draft.kind === filter.toLowerCase()) && inActivityRange(draft.updatedAt, bounds) && draft.contactName.toLowerCase().includes(search.trim().toLowerCase())).map((draft) => <View key={`${draft.kind}:${draft.source ?? 'standard'}`} style={styles.card}><View style={styles.between}><Text style={styles.name}>{draft.source === 'quick' ? 'New sale' : draft.kind === 'sale' ? 'Sale form' : 'New purchase'} · {draft.contactName || 'No contact yet'}</Text><Text style={[styles.badge, { backgroundColor: '#FFF3DB', color: '#9C640A' }]}>Not saved</Text></View><Text style={styles.meta}>{plural(Object.keys(draft.quantities).length, 'item')} · No invoice issued · Excluded from saved totals</Text><Pressable accessibilityRole="button" onPress={() => router.push(draft.source === 'quick' ? '/sale/quick' : draft.kind === 'sale' ? '/sale/create' : '/purchase/create')} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.link}>Continue draft →</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (appSession.current) void clearDraft(appSession.current, draft.kind, draft.source === 'quick' ? 'quick' : 'standard').then(() => setDrafts((current) => current.filter((entry) => entry.kind !== draft.kind || entry.source !== draft.source))).catch(() => setError('Could not discard this draft.')); }} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.meta}>Discard draft</Text></Pressable></View>)}{!drafts.length ? <Text style={styles.meta}>No unsaved drafts on this device.</Text> : null}</View> : null}
+  />
   <FilterSheet visible={showFilters} onClose={() => setShowFilters(false)} onReset={() => { setStatus('All statuses'); setRange({ kind: 'all' }); }}>
     <SheetChoices title="Status" options={['All statuses', 'Saved', 'Pending sync', 'Needs attention', 'Unpaid', 'Paid', 'Overdue', 'Drafts'].map((value) => ({ key: value, label: value, selected: status === value, onPress: () => setStatus(value) }))} />
     <SheetChoices title="Dates" options={activityRangeOptions.map((option) => ({ key: option.kind, label: option.label, selected: range.kind === option.kind, onPress: () => setRange((current) => ({ ...current, kind: option.kind })) }))} />

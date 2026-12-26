@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { readBase64 } from '@/services/gallery-share';
-import { columnLetter, previewSheets, PREVIEW_MAX_COLUMNS, PREVIEW_MAX_ROWS, type PreviewSheet } from '@/services/sheet-preview';
+import * as FileSystem from 'expo-file-system/legacy';
+import { columnLetter, previewSheets, PREVIEW_MAX_COLUMNS, PREVIEW_MAX_ROWS, SheetTooLargeError, tooLargeToPreview, type PreviewSheet } from '@/services/sheet-preview';
 
 const COLUMN_WIDTH = 120;
 const NUMBER_WIDTH = 44;
@@ -16,13 +17,18 @@ export function SheetPreview({ uri, mimeType }: { uri: string; mimeType: string 
     let active = true;
     void (async () => {
       try {
+        // Big files are refused before they are read into memory, decoded or unzipped.
+        const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+        if (info?.exists && tooLargeToPreview(info.size)) throw new SheetTooLargeError();
         const base64 = await readBase64(uri);
         // Let the spinner draw before the (synchronous) parse.
         await new Promise((resolve) => setTimeout(resolve, 30));
-        const result = previewSheets(base64, mimeType === 'text/csv' ? 'csv' : 'excel');
+        const result = await previewSheets(base64, mimeType === 'text/csv' ? 'csv' : 'excel');
         if (active) setSheets(result);
-      } catch {
-        if (active) setError('This spreadsheet could not be read. It may be damaged or password protected.');
+      } catch (cause) {
+        if (active) setError(cause instanceof SheetTooLargeError
+          ? 'This spreadsheet is too large to preview on the phone (over 5 MB). Open it in Google Drive or share it to another app.'
+          : 'This spreadsheet could not be read. It may be damaged or password protected.');
       }
     })();
     return () => { active = false; };

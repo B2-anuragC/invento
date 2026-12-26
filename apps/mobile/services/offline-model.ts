@@ -12,6 +12,12 @@ export type OfflineSnapshot = {
   inventory: InventoryRecord[]; inventoryActivity: InventoryActivityRecord[]; downloadedAt: string;
   /** The shop's other names for its products; missing in snapshots from servers before aliases. */
   productAliases?: ProductAliasRecord[];
+  /** From the server: send back as `since` to download only what changed (missing from older servers). */
+  cursor?: string;
+  /** True when the collections hold only records changed since the cursor sent. */
+  delta?: boolean;
+  /** When this phone last downloaded the whole business (not only changes). */
+  fullAt?: string;
 };
 export type OfflineCommand = {
   operationId: string; entityId: string; entity: CatalogEntity | 'opening-stock' | 'sale' | 'purchase' | 'action'; action: 'create' | 'update';
@@ -27,8 +33,24 @@ export type OfflineCommand = {
 };
 export type OfflineState = { version: 1 | 2; accessBlocked?: boolean; snapshot: OfflineSnapshot; commands: OfflineCommand[] };
 export const offlineScope = (session: AppSession) => `${session.user.id}:${session.businessId}`;
+/**
+ * The business as this phone shows it: the downloaded copy with the changes
+ * still waiting to sync applied. Records are shared with the downloaded copy,
+ * not copied (a large shop has tens of thousands): the lists are new, and
+ * stock rows, the only records changed in place below, are copied. Code
+ * reading a view must not change its records in place.
+ */
 export function projectOffline(state: OfflineState): OfflineSnapshot {
-  const view: OfflineSnapshot = JSON.parse(JSON.stringify(state.snapshot));
+  const base = state.snapshot;
+  const view: OfflineSnapshot = {
+    ...base,
+    business: { ...base.business }, access: { ...base.access },
+    sales: [...base.sales], purchases: [...base.purchases],
+    products: [...base.products], customers: [...base.customers], suppliers: [...base.suppliers],
+    inventory: base.inventory.map((stock) => ({ ...stock })),
+    inventoryActivity: [...base.inventoryActivity],
+    ...(base.productAliases ? { productAliases: [...base.productAliases] } : {}),
+  };
   for (const command of state.commands) {
     if (isTransactionCommand(command)) {
       // A name learned on a bill still waiting to sync already helps the next scan on this phone.
@@ -74,8 +96,35 @@ function dependencies(command: OfflineCommand): string[] {
   if (command.entity === 'action') return [command.entityId, ...(command.planned?.movements ?? []).map((entry) => entry.productId)];
   return [command.entityId];
 }
+/**
+ * Whether `earlier` must reach the server before `later` may be sent.
+ * A pending item keeps the queue in order for everything it shares (same record,
+ * customer or product), so stock moves in the order it happened. An item that
+ * needs attention holds back only what cannot work without it: later changes to
+ * the same record, and anything using a record it creates. Otherwise one refused
+ * bill would hold every later walk-in bill on the phone indefinitely.
+ */
+function blocks(earlier: OfflineCommand, later: OfflineCommand) {
+  if (earlier.entityId === later.entityId) return true;
+  if (earlier.state === 'pending') return dependencies(earlier).some((id) => dependencies(later).includes(id));
+  return earlier.action === 'create' && dependencies(later).includes(earlier.entityId);
+}
 export function nextReadyCommand(state: OfflineState, now: number) {
-  return state.commands.find((command, index) => command.state === 'pending' && command.retryAt <= now && !state.commands.slice(0, index).some((earlier) => earlier.entityId === command.entityId || dependencies(earlier).some((id) => dependencies(command).includes(id))));
+  return state.commands.find((command, index) => command.state === 'pending' && command.retryAt <= now && !state.commands.slice(0, index).some((earlier) => blocks(earlier, command)));
+}
+/**
+ * The queued items removed when the person discards one: the item itself and,
+ * after it, everything that would no longer make sense without it (changes to
+ * the same record, and anything using a record it creates), followed through.
+ */
+export function commandsToDiscard(state: OfflineState, operationId: string): OfflineCommand[] {
+  const start = state.commands.findIndex((command) => command.operationId === operationId);
+  if (start < 0) return [];
+  const removed = [state.commands[start]];
+  for (const later of state.commands.slice(start + 1)) {
+    if (removed.some((earlier) => earlier.entityId === later.entityId || (earlier.action === 'create' && dependencies(later).includes(earlier.entityId)))) removed.push(later);
+  }
+  return removed;
 }
 export function reconcileTransactions(state: OfflineState) {
   state.commands = state.commands.filter((command) => !isTransactionCommand(command) || !(command.entity === 'sale' ? state.snapshot.sales : state.snapshot.purchases).some((record) => record.requestId === command.payload.requestId));
@@ -92,4 +141,49 @@ export function acknowledgeCommand(state: OfflineState, operationId: string, rec
     state.snapshot[command.entity as CatalogEntity] = state.snapshot[command.entity as CatalogEntity].filter((entry) => entry.id !== command.entityId).concat(record as LocalRecord);
   }
   state.commands = state.commands.filter((entry) => entry.operationId !== operationId);
+}
+
+/** The record lists of a snapshot, merged by id in a change-only download. */
+export const SNAPSHOT_COLLECTIONS = ['sales', 'purchases', 'products', 'customers', 'suppliers', 'inventory'] as const;
+export type SnapshotCollection = (typeof SNAPSHOT_COLLECTIONS)[number];
+export const recordKey = (collection: SnapshotCollection, record: unknown) => String((record as { id?: string; productId?: string })[collection === 'inventory' ? 'productId' : 'id']);
+
+/**
+ * Applies a download to the phone's copy. A full download replaces it; a
+ * change-only one replaces the records it carries and keeps every other record
+ * as the same object, so only changed records are written to the phone.
+ */
+export function mergeSnapshot(previous: OfflineSnapshot, next: OfflineSnapshot, now = new Date()): OfflineSnapshot {
+  const { delta, ...rest } = next;
+  if (!delta) return { ...rest, fullAt: now.toISOString() };
+  const merged: OfflineSnapshot = { ...rest, fullAt: previous.fullAt };
+  for (const collection of SNAPSHOT_COLLECTIONS) {
+    const changed = next[collection] as unknown[];
+    if (!changed.length) { (merged as Record<string, unknown>)[collection] = previous[collection]; continue; }
+    const incoming = new Map(changed.map((record) => [recordKey(collection, record), record]));
+    const kept = (previous[collection] as unknown[]).map((record) => {
+      const key = recordKey(collection, record);
+      const replacement = incoming.get(key);
+      if (replacement) incoming.delete(key);
+      return replacement ?? record;
+    });
+    (merged as Record<string, unknown>)[collection] = kept.concat([...incoming.values()]);
+  }
+  return merged;
+}
+
+/** How long a phone works from change-only downloads before downloading the whole business again. */
+export const FULL_DOWNLOAD_EVERY_MS = 24 * 60 * 60_000;
+/**
+ * Whether the next download must be whole: the first one, a server without
+ * change-only downloads, a day since the last whole one (a safety net), or
+ * permissions changed (records once hidden must arrive, ones now hidden go).
+ */
+export function needsFullDownload(snapshot: OfflineSnapshot, now = Date.now()) {
+  return !snapshot.cursor || !snapshot.fullAt || now - Date.parse(snapshot.fullAt) > FULL_DOWNLOAD_EVERY_MS;
+}
+export function accessChanged(previous: OfflineSnapshot['access'], next: OfflineSnapshot['access']) {
+  const a = [...(previous.permissions ?? [])].sort().join(',');
+  const b = [...(next.permissions ?? [])].sort().join(',');
+  return a !== b || previous.membersCanViewPurchasePrice !== next.membersCanViewPurchasePrice || previous.role !== next.role;
 }

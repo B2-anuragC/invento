@@ -191,7 +191,7 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
         }
       }
 
-      if (refund.gt(0)) await tx.transactionPayment.create({ data: { ...link, businessId, requestId: `return_${created.id}`, amount: refund, method: refundMethod!, kind: 'REFUND', createdByUserId: userId } });
+      if (refund.gt(0)) await tx.transactionPayment.create({ data: { ...link, businessId, requestId: `return_${created.id}`, amount: refund, method: refundMethod!, kind: 'REFUND', paidAt: returnDate, createdByUserId: userId } });
       const totals = { returnedTotal: bill.returnedTotal.plus(plan.total), ...(bill.amountPaid !== null && refund.gt(0) ? { amountPaid: bill.amountPaid.minus(refund) } : {}) };
       if (kind === 'sale') await tx.sale.update({ where: { id: billId }, data: totals });
       else await tx.purchase.update({ where: { id: billId }, data: totals });

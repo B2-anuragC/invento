@@ -24,6 +24,10 @@ describe('measurement hand-off', () => {
     expect(handoff.measurementQuantity(12)).toBe('12');
     expect(handoff.measurementQuantity(4.8611111)).toBe('4.861');
     expect(handoff.measurementQuantity(0.5)).toBe('0.5');
+    // Too large for a bill line (it would also break exact money maths): refused, never written as 6.94e+21.
+    expect(handoff.measurementQuantity(6.94e21)).toBeNull();
+    expect(handoff.measurementQuantity(1e9)).toBeNull();
+    expect(handoff.measurementQuantity(0)).toBeNull();
   });
 
   it('defaults to a sale when the opener is not named', () => {

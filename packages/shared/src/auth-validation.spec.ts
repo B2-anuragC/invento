@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { registerError, signInError } from './auth-validation.js';
+import { cleanEmailCode, emailCodeError, forgotPasswordError, registerError, resetPasswordError, signInError } from './auth-validation.js';
 
 describe('registerError', () => {
   it('requires a trimmed name of at least two characters', () => {
@@ -33,5 +33,24 @@ describe('signInError', () => {
     expect(signInError({ email: ' ', password: 'x' })).toBe('Enter your email address.');
     expect(signInError({ email: 'a@b.test', password: '' })).toBe('Enter your password.');
     expect(signInError({ email: 'a@b.test', password: 'x' })).toBe('');
+  });
+});
+
+describe('email code and password reset checks', () => {
+  it('keeps only six digits of a pasted code', () => {
+    expect(cleanEmailCode(' 123 456 7')).toBe('123456');
+    expect(cleanEmailCode('abc')).toBe('');
+  });
+  it('asks for a six-digit code', () => {
+    expect(emailCodeError('12345')).not.toBe('');
+    expect(emailCodeError('012345')).toBe('');
+  });
+  it('asks for the email first, then the code and two matching passwords', () => {
+    expect(forgotPasswordError({ email: ' ' })).not.toBe('');
+    expect(forgotPasswordError({ email: 'a@b.c' })).toBe('');
+    expect(resetPasswordError({ code: '1', password: 'x', repeat: 'x' })).toContain('6-digit');
+    expect(resetPasswordError({ code: '123456', password: '', repeat: '' })).toContain('new password');
+    expect(resetPasswordError({ code: '123456', password: 'A', repeat: 'B' })).toContain('not the same');
+    expect(resetPasswordError({ code: '123456', password: 'A', repeat: 'A' })).toBe('');
   });
 });

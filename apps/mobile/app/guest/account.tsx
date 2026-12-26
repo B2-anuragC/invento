@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { usePreventRemove } from 'expo-router/react-navigation';
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton, AppScreen } from '@/components/invento-ui';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
@@ -18,10 +19,10 @@ type Stage = 'account' | 'confirm' | 'uploading' | 'done';
  */
 export default function GuestAccountScreen() {
   const router = useRouter();
-  const guest = useRef<AppSession | null>(appSession.current?.mode === 'guest' ? appSession.current : null);
+  const [guestSession, setGuestSession] = useState<AppSession | null>(() => (appSession.current?.mode === 'guest' ? appSession.current : null));
   const [summary, setSummary] = useState<Summary | null>(null);
   const [mode, setMode] = useState<'create' | 'signin'>('create');
-  const [name, setName] = useState(() => (guest.current?.user.name && guest.current.user.name !== 'Owner' ? guest.current.user.name : ''));
+  const [name, setName] = useState(() => (guestSession?.user.name && guestSession.user.name !== 'Owner' ? guestSession.user.name : ''));
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [account, setAccount] = useState<AppSession | null>(null);
@@ -31,12 +32,23 @@ export default function GuestAccountScreen() {
   const [progress, setProgress] = useState({ done: 0, total: 0, label: '' });
   const [differences, setDifferences] = useState<string[]>([]);
 
+  // Leaving mid-upload would leave half a shop on the account: block Android's Back button and swipe-back while it runs.
+  const uploading = stage === 'uploading';
   useEffect(() => {
-    if (!guest.current) return;
-    guestShopSummary(guest.current).then(setSummary).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not read the guest shop.'));
+    if (!uploading) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, [uploading]);
+  usePreventRemove(uploading, () => undefined);
+
+  useEffect(() => {
+    if (!guestSession) return;
+    guestShopSummary(guestSession).then(setSummary).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not read the guest shop.'));
+    // Read once, for the guest shop this screen opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!guest.current && stage !== 'done') {
+  if (!guestSession && stage !== 'done') {
     return <AppScreen><ScrollView contentContainerStyle={[styles.content, screenStyles.content]}>
       <ScreenHeading title="Move to an account" subtitle="Only a guest shop can be moved" />
       <Text style={styles.copy}>You are already signed in to an account.</Text>
@@ -51,7 +63,7 @@ export default function GuestAccountScreen() {
     setError('');
     try {
       const response = mode === 'create'
-        ? await registerWithEmail({ name: name.trim(), email: email.trim(), password, ...(guest.current?.user.phone ? { phone: guest.current.user.phone } : {}) })
+        ? await registerWithEmail({ name: name.trim(), email: email.trim(), password, ...(guestSession?.user.phone ? { phone: guestSession.user.phone } : {}) })
         : await loginWithEmail(email.trim(), password);
       setAccount({ ...response, businessId: '' });
       setPassword('');
@@ -64,14 +76,14 @@ export default function GuestAccountScreen() {
   };
 
   const upload = async () => {
-    if (!guest.current || !account || busy) return;
+    if (!guestSession || !account || busy) return;
     setBusy(true);
     setError('');
     setStage('uploading');
     try {
-      const result = await moveGuestShopToAccount(guest.current, account, (done, total, label) => setProgress({ done, total, label }));
+      const result = await moveGuestShopToAccount(guestSession, account, (done, total, label) => setProgress({ done, total, label }));
       setDifferences(result.differences);
-      guest.current = null;
+      setGuestSession(null);
       setStage('done');
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'The upload stopped.');

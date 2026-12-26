@@ -17,7 +17,7 @@ import { receiveScannedBill, type ScannedBill } from "@/services/scan-handoff";
 import { productForCode } from "@/services/camera-access";
 import { useRouter } from "expo-router";
 import { useNavigation, usePreventRemove } from "expo-router/react-navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -40,6 +40,10 @@ import {
 import { TransactionFinanceFields, type DiscountMode } from "@/components/transaction-finance-fields";
 import { TransactionSaveNotice } from "@/components/transaction-save-notice";
 import { FormError } from "@/components/form-error";
+import { DatePicker } from "@/components/date-picker";
+import { dateKey, dayToTimestamp } from "@/services/date-limits";
+import { capResults, matchesContactSearch, moreResultsHint } from "@/services/search-helpers";
+import { matchingProducts, restoreQuickLines, suggestedProducts } from "@/services/quick-sale";
 import { paymentMethodLabel } from "@/services/payment-methods";
 import {
   decodeDraftLines,
@@ -96,6 +100,12 @@ export default function QuickBillScreen() {
   const [productGroup, setProductGroup] = useState<'recent' | 'favorites'>('recent');
   const [removedLine, setRemovedLine] = useState<{ line: Line; index: number } | null>(null);
   const [search, setSearch] = useState("");
+  // Filtering thousands of products on every keystroke is slow on low-end phones.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 200);
+    return () => clearTimeout(timer);
+  }, [search]);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const billScroll = useRef<ScrollViewInstance>(null);
@@ -117,6 +127,9 @@ export default function QuickBillScreen() {
   const [mode, setMode] = useState<"full" | "partial" | "credit">("full");
   const [discountMode, setDiscountMode] = useState<DiscountMode>("amount");
   const [discountValue, setDiscountValue] = useState("");
+  // A backdated bill day (YYYY-MM-DD); empty means today, so a screen left
+  // open past midnight does not silently backdate the sale.
+  const [saleDay, setSaleDay] = useState("");
   const [chargeGstOn, setChargeGstOn] = useState(false);
   const [shop, setShop] = useState<BusinessDetails | null>(null);
   const [paid, setPaid] = useState("");
@@ -142,17 +155,37 @@ export default function QuickBillScreen() {
     if (!submitting.current) setLeaveAction(data.action);
   });
 
+  const applyScan = (bill: ScannedBill, productList = products, customerList = customers) => {
+    const known = new Set(productList.map((product) => product.id));
+    const scanned = bill.lines.filter((line) => known.has(line.productId));
+    setLines(scanned);
+    setReferenceImage(bill.referenceImage);
+    setLearnedAliases(bill.learnedAliases ?? []);
+    const name = bill.customerName?.trim().toLowerCase();
+    const named = name ? customerList.find((entry) => !entry.isWalkIn && entry.status === "ACTIVE" && entry.name.trim().toLowerCase() === name) : undefined;
+    setCustomerId(named?.id ?? "");
+    setRemovedLine(null);
+    setReviewing(false);
+    setOutcome(null);
+    setError(scanned.length < bill.lines.length ? "Some scanned products are no longer available and were left out." : "");
+    pendingInput.current = null;
+    requestId.current = requestKey();
+  };
+  // Read when a reload finishes, to ask before a scanned bill replaces the lines on screen.
+  const hasContent = useRef(false);
+  useEffect(() => {
+    hasContent.current = lines.length > 0 || Boolean(customerId);
+  }, [lines, customerId]);
+  const reload = () => {
+    setLoading(true);
+    setLoadError("");
+    setRetry((n) => n + 1);
+  };
+
   useEffect(() => {
     let active = true;
     const session = appSession.current;
-    setLoading(true);
-    setLoadError("");
-    if (!session) {
-      setLoadError("Sign in before starting a sale.");
-      setLoading(false);
-      return;
-    }
-    Promise.all([
+    (session ? Promise.all([
       fetchProducts(session),
       fetchCustomers(session),
       fetchInventory(session),
@@ -161,9 +194,10 @@ export default function QuickBillScreen() {
       readProductFavorites(session).catch(() => ({})),
       // Only decides whether GST can be charged; the server checks it again.
       fetchReceiptShop(session).catch(() => null),
-    ])
+    ]) : Promise.reject(new Error("Sign in before starting a sale.")))
       .then(async ([p, c, i, draft, sales, savedFavorites, shopData]) => {
-        if (!active) return;
+        if (!active || !session) return;
+        let restored = false;
         setShop(shopData);
         setFavorites(savedFavorites);
         setRecentIds([...new Set([...sales].sort((a, b) => b.saleDate.localeCompare(a.saleDate)).flatMap((sale) => sale.items.map((item) => item.productId)))]);
@@ -171,14 +205,24 @@ export default function QuickBillScreen() {
           if (sales.some((record) => record.requestId === draft.requestId)) {
             await clearDraft(session, "sale", "quick");
           } else {
-            setLines(
-              decodeDraftLines(draft, (id) => p.find((product) => product.id === id)?.sellingPrice),
+            const byId = new Map(p.map((product) => [product.id, product]));
+            // Lines for products deleted since the draft was saved are dropped here,
+            // so every line on screen has its product.
+            const restoredLines = restoreQuickLines(
+              decodeDraftLines(draft, (id) => byId.get(id)?.sellingPrice),
+              p,
             );
-            setCustomerId(
-              c.some((customer) => customer.id === draft.contactId)
-                ? draft.contactId
-                : "",
-            );
+            const restoredCustomer = c.some((entry) => entry.id === draft.contactId) ? draft.contactId : "";
+            restored = restoredLines.length > 0 || Boolean(restoredCustomer);
+            setLines(restoredLines);
+            setCustomerId(restoredCustomer);
+            if (draft.discountMode) {
+              setDiscountMode(draft.discountMode);
+              setDiscountValue(draft.discountValue ?? "");
+            }
+            if (draft.billDay && draft.billDay < dateKey(new Date())) setSaleDay(draft.billDay);
+            if (restoredLines.length < Object.keys(draft.quantities).length)
+              setError("Some products in your saved sale are no longer available and were left out.");
             setMode(draft.paymentMode);
             setChargeGstOn(draft.chargeGst === true);
             setPaid(draft.paidInput);
@@ -197,6 +241,13 @@ export default function QuickBillScreen() {
             i.map((item) => [item.productId, Number(item.quantity)]),
           ),
         );
+        // A bill scanned on the scan screen arrives once this form has loaded. It
+        // replaces an unfinished draft only after asking.
+        const bill = receiveScannedBill(session.businessId);
+        if (bill) {
+          if (restored || hasContent.current) setPendingScan(bill);
+          else applyScan(bill, p, c);
+        }
       })
       .catch((cause: unknown) => {
         if (active)
@@ -216,34 +267,6 @@ export default function QuickBillScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retry]);
 
-  // A bill scanned on the scan screen arrives once this form has loaded. It
-  // replaces an unfinished draft only after asking.
-  const applyScan = (bill: ScannedBill) => {
-    const known = new Set(products.map((product) => product.id));
-    const scanned = bill.lines.filter((line) => known.has(line.productId));
-    setLines(scanned);
-    setReferenceImage(bill.referenceImage);
-    setLearnedAliases(bill.learnedAliases ?? []);
-    const name = bill.customerName?.trim().toLowerCase();
-    const named = name ? customers.find((entry) => !entry.isWalkIn && entry.status === "ACTIVE" && entry.name.trim().toLowerCase() === name) : undefined;
-    setCustomerId(named?.id ?? "");
-    setRemovedLine(null);
-    setReviewing(false);
-    setOutcome(null);
-    setError(scanned.length < bill.lines.length ? "Some scanned products are no longer available and were left out." : "");
-    pendingInput.current = null;
-    requestId.current = requestKey();
-  };
-  useEffect(() => {
-    if (loading || loadError || !draftReady) return;
-    const bill = receiveScannedBill(appSession.current?.businessId);
-    if (!bill) return;
-    if (lines.length || customerId) setPendingScan(bill);
-    else applyScan(bill);
-    // Runs once the form is ready; the hand-off is consumed on first read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, loadError, draftReady]);
-
   useEffect(() => {
     if (Platform.OS !== "web" || !dirty) return;
     const handler = (event: BeforeUnloadEvent) => {
@@ -254,13 +277,17 @@ export default function QuickBillScreen() {
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
 
-  const items = lines.flatMap((line) => {
-    const product = products.find((p) => p.id === line.productId);
+  const productById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
+  // `lineIndex` points back into `lines`, so edits reach the right line even if a
+  // line's product is missing and the line is not shown.
+  const items = useMemo(() => lines.flatMap((line, lineIndex) => {
+    const product = productById.get(line.productId);
     if (!product) return [];
     const option = product.sellingOptions?.find((o) => o.id === line.optionId);
     return [
       {
         ...line,
+        lineIndex,
         product,
         option,
         unit: option?.unit ?? product.unit,
@@ -268,7 +295,7 @@ export default function QuickBillScreen() {
         price: Number(line.price),
       },
     ];
-  });
+  }), [lines, productById]);
   const discountInput = saleDiscountInput(discountMode, discountValue);
   // A shop without a GSTIN cannot charge GST, whatever the switch was left at.
   const chargeGst = chargeGstOn && !chargeGstSwitch("sale", chargeGstOn, shop).disabled;
@@ -341,20 +368,21 @@ export default function QuickBillScreen() {
     items.length > 0 &&
     !lineErrors.some(Boolean) &&
     paymentValid;
-  const query = search.trim().toLowerCase();
-  const matches = products.filter(
-    (p) =>
-      !query ||
-      [p.name, p.sku, p.barcode, p.category].some((value) =>
-        value?.toLowerCase().includes(query),
-      ),
+  // `typing` decides what is shown at once; the list itself follows the debounced text.
+  const typing = search.trim().length > 0;
+  const query = debouncedSearch.trim().toLowerCase();
+  const matches = useMemo(() => (query ? matchingProducts(products, query) : []), [products, query]);
+  // Only the first matches are drawn inside the form; typing more narrows the list.
+  const shownMatches = useMemo(() => capResults(matches, 50), [matches]);
+  const suggested = useMemo(
+    () => suggestedProducts(products, recentIds, favorites, productGroup),
+    [products, recentIds, favorites, productGroup],
   );
-  const suggested = productGroup === 'favorites'
-    ? products.filter((product) => favorites[product.id]).slice(0, 8)
-    : [...products].sort((a, b) => {
-        const left = recentIds.indexOf(a.id), right = recentIds.indexOf(b.id);
-        return (left < 0 ? Infinity : left) - (right < 0 ? Infinity : right) || b.updatedAt.localeCompare(a.updatedAt);
-      }).slice(0, 8);
+  const today = dateKey(new Date());
+  const customerMatches = useMemo(
+    () => capResults(customers.filter((c) => matchesContactSearch(customerSearch, c.name, c.phone)), 50),
+    [customers, customerSearch],
+  );
   useEffect(() => {
     const session = appSession.current;
     if (!session || !draftReady || savedOnDevice.current || receipt || loading)
@@ -372,6 +400,8 @@ export default function QuickBillScreen() {
       ...(referenceImage ? { referenceImage } : {}),
       ...(learnedAliases.length ? { learnedAliases } : {}),
       chargeGst: chargeGstOn,
+      ...(discountValue ? { discountMode, discountValue } : {}),
+      ...(saleDay ? { billDay: saleDay } : {}),
       paymentMode: mode,
       paidInput: paid,
       dueDate,
@@ -390,6 +420,9 @@ export default function QuickBillScreen() {
     customerId,
     customer?.name,
     chargeGstOn,
+    discountMode,
+    discountValue,
+    saleDay,
     mode,
     paid,
     dueDate,
@@ -478,7 +511,8 @@ export default function QuickBillScreen() {
       ...discountInput,
       chargeGst,
       ...(referenceImage ? { referenceImage } : {}),
-      saleDate: new Date().toISOString(),
+      // Today keeps the current time; a backdated day is saved at noon that day.
+      saleDate: dayToTimestamp(saleDay || dateKey(new Date())),
       items: items.map((item) => ({
         productId: item.productId,
         sellingOptionId: item.optionId,
@@ -594,11 +628,12 @@ export default function QuickBillScreen() {
           setMethod("CASH");
           setDiscountMode("amount");
           setDiscountValue("");
+          setSaleDay("");
           setChargeGstOn(false);
           setReferenceImage(undefined);
           setLearnedAliases([]);
           requestId.current = requestKey();
-          setRetry((n) => n + 1);
+          reload();
         }}
       />
     );
@@ -607,7 +642,7 @@ export default function QuickBillScreen() {
     <AppScreen>
       <KeyboardAvoidingView
         style={styles.fill}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
       >
         <View style={styles.header}>
           <BackButton onPress={() => router.back()} disabled={saving} />
@@ -646,7 +681,7 @@ export default function QuickBillScreen() {
               </Text>
               <ActionButton
                 title="Try again"
-                onPress={() => setRetry((n) => n + 1)}
+                onPress={reload}
               />
             </View>
           ) : (
@@ -670,7 +705,7 @@ export default function QuickBillScreen() {
                   locked,
                 )}
               </View>
-              {!query && !reviewing ? (
+              {!typing && !reviewing ? (
                 <View style={styles.card}>
                   <View style={styles.row}>
                     {(['recent', 'favorites'] as const).map((group) => (
@@ -699,16 +734,12 @@ export default function QuickBillScreen() {
                   </ScrollView>
                 </View>
               ) : null}
-              {query ? (
+              {typing ? (
                 <View style={styles.card}>
-                  <Text style={styles.bold}>Products · {matches.length}</Text>
-                  <ScrollView
-                    style={{ maxHeight: 260 }}
-                    nestedScrollEnabled
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    {matches.length ? (
-                      matches.map((p) => (
+                  <Text style={styles.bold}>{query ? `Products · ${matches.length}` : "Searching…"}</Text>
+                  <View>
+                    {!query ? null : matches.length ? (
+                      shownMatches.shown.map((p) => (
                         <View key={p.id} style={styles.result}>
                           <Pressable
                             accessibilityRole="button"
@@ -745,7 +776,10 @@ export default function QuickBillScreen() {
                         No matching products. Try a different name or barcode.
                       </Text>
                     )}
-                  </ScrollView>
+                    {shownMatches.hidden ? (
+                      <Text style={[styles.meta, { paddingTop: 10 }]}>{moreResultsHint(shownMatches.hidden)}</Text>
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
               <Text style={styles.section}>Sale items</Text>
@@ -759,7 +793,7 @@ export default function QuickBillScreen() {
                   </Text>
                 </View>
               ) : null}
-              {items.map((item, index) => (
+              {items.map((item, index) => { const lineIndex = item.lineIndex; return (
                 <View
                   key={`${item.productId}:${item.optionId ?? ""}`}
                   style={[styles.card, styles.productCard]}
@@ -779,8 +813,8 @@ export default function QuickBillScreen() {
                       {money(item.quantity * item.price)}
                     </Text>
                     {icon("close", `Remove ${item.product.name}`, () => {
-                      setRemovedLine({ line: { ...lines[index] }, index });
-                      setLines((current) => current.filter((_, i) => i !== index));
+                      setRemovedLine({ line: { ...lines[lineIndex] }, index: lineIndex });
+                      setLines((current) => current.filter((_, i) => i !== lineIndex));
                     }, locked)}
                   </View>
                   <View style={styles.itemRow}>
@@ -792,10 +826,10 @@ export default function QuickBillScreen() {
                           accessibilityLabel={`Price for ${item.product.name}${item.option ? ` ${item.option.name}` : ""}`}
                           editable={!locked && !item.option}
                           keyboardType="decimal-pad"
-                          value={lines[index].price}
+                          value={lines[lineIndex].price}
                           onChangeText={(value) => {
                             if (/^\d{0,10}(?:\.\d{0,2})?$/.test(value))
-                              edit(index, { price: value });
+                              edit(lineIndex, { price: value });
                           }}
                           style={styles.price}
                         />
@@ -806,7 +840,7 @@ export default function QuickBillScreen() {
                           "remove",
                           `Decrease ${item.product.name}`,
                           () =>
-                            edit(index, {
+                            edit(lineIndex, {
                               quantity: String(
                                 Math.max(
                                   0,
@@ -820,10 +854,10 @@ export default function QuickBillScreen() {
                           accessibilityLabel={`Quantity for ${item.product.name}${item.option ? ` ${item.option.name}` : ""}`}
                           keyboardType="decimal-pad"
                           editable={!locked}
-                          value={lines[index].quantity}
+                          value={lines[lineIndex].quantity}
                           onChangeText={(value) => {
                             if (/^\d{0,9}(?:\.\d{0,3})?$/.test(value))
-                              edit(index, { quantity: value });
+                              edit(lineIndex, { quantity: value });
                           }}
                           style={styles.quantity}
                         />
@@ -831,7 +865,7 @@ export default function QuickBillScreen() {
                           "add",
                           `Increase ${item.product.name}`,
                           () =>
-                            edit(index, {
+                            edit(lineIndex, {
                               quantity: String(
                                 Math.round((item.quantity + 1) * 1000) / 1000,
                               ),
@@ -848,7 +882,7 @@ export default function QuickBillScreen() {
                     </Text>
                   ) : null}
                 </View>
-              ))}
+              ); })}
               {removedLine ? (
                 <View style={[styles.row, styles.card]}>
                   <Text style={styles.meta}>Item removed</Text>
@@ -870,6 +904,10 @@ export default function QuickBillScreen() {
                   {referenceImage ? (
                     <SaleReferencePhoto value={referenceImage} onChange={locked ? undefined : setReferenceImage} disabled={locked} />
                   ) : null}
+                  <View style={styles.card} pointerEvents={locked ? "none" : "auto"}>
+                    <Text style={styles.meta}>Sale date{saleDay ? " · backdated" : " · today"}</Text>
+                    <DatePicker value={saleDay || today} onChange={(value) => { setSaleDay(value && value < dateKey(new Date()) ? value : ""); setOutcome(null); }} maximumDate={today} title="Select sale date" clearLabel="Use today" />
+                  </View>
 
               <Pressable
                 accessibilityRole="button"
@@ -1046,15 +1084,7 @@ export default function QuickBillScreen() {
                       autoFocus
                       editable={!addingCustomer}
                     />
-                    {customers
-                      .filter((c) =>
-                        [c.name, c.phone].some((v) =>
-                          v
-                            ?.toLowerCase()
-                            .includes(customerSearch.trim().toLowerCase()),
-                        ),
-                      )
-                      .map((c) => (
+                    {customerMatches.shown.map((c) => (
                         <Pressable
                           accessibilityRole="button"
                           key={c.id}
@@ -1075,6 +1105,9 @@ export default function QuickBillScreen() {
                           ) : null}
                         </Pressable>
                       ))}
+                    {customerMatches.hidden ? (
+                      <Text style={[styles.meta, { paddingVertical: 10 }]}>{moreResultsHint(customerMatches.hidden)}</Text>
+                    ) : null}
                     {customerSearch.trim() &&
                     !customers.some(
                       (c) =>

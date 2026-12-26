@@ -1,11 +1,11 @@
 import { DEFAULT_DOCUMENT_PREFIX, DEFAULT_ROLE_PERMISSIONS, type DocumentSeries, WALK_IN_CUSTOMER_NAME, DOCUMENT_PREFIX_RULE_MESSAGE, financialYearOf, formatDocumentNumber, GSTIN_RULE_MESSAGE, gstinStateCode, isValidDocumentPrefix, isValidGstin, normalizeDocumentPrefix, normalizeGstin } from '@invento/shared';
 import { randomUUID } from "expo-crypto";
-import { deleteOfflineState, readOfflineState, writeOfflineState } from "./offline-storage";
+import { readOfflineRows, readOfflineState, writeOfflineRows } from "./offline-storage";
 import { buildOfflineTransaction } from "./offline-transactions";
+import { planPayment, type PaymentInput } from "./offline-actions";
 import { learnLocalAliases } from "./local-aliases";
 import type { OfflineSnapshot, LocalRecord } from "./offline-model";
 import type { AppSession, ApiUser, BusinessDetails, BusinessDetailsInput, SaleRecord, PurchaseRecord } from "./api";
-import { moneyValue } from "./transaction-accounting";
 import { applyLocalAdjustment, localProductStock } from "./local-stock";
 import { cancelLocalBill, editLocalBill, recordLocalReturn, type AllocatedNumber, type LocalBillContext } from "./local-bills";
 
@@ -48,29 +48,25 @@ function journal(state: LocalDatabase, method: string, path: string, body: unkno
 
 /** Deletes everything kept by the device-only handler and returns the ids of the businesses it held. */
 export async function deleteLocalDatabase(): Promise<string[]> {
-  const work = writes.catch(() => {}).then(async () => {
+  return queued(async () => {
     const ids = (await load()).businesses.map((business) => business.id);
-    await deleteOfflineState(key);
+    await writeOfflineRows([], { clearPrefix: PREFIX, clearLegacy: key });
+    memory = null;
     return ids;
   });
-  writes = work;
-  return work;
 }
 
 /** Deletes one business from the device-only handler, with its records, numbers and journal. */
 export async function deleteLocalBusiness(businessId: string): Promise<void> {
-  const work = writes.catch(() => {}).then(async () => {
+  return queued(async () => {
     const state = await load();
     state.businesses = state.businesses.filter((business) => business.id !== businessId);
     delete state.snapshots[businessId];
     delete state.journals?.[businessId];
     for (const key of Object.keys(state.operations)) if (key.startsWith(`${businessId}:`)) delete state.operations[key];
     for (const key of Object.keys(state.documentCounters ?? {})) if (key.startsWith(`${businessId}|`)) delete state.documentCounters![key];
-    if (state.businesses.length) await writeOfflineState(key, JSON.stringify(state));
-    else await deleteOfflineState(key);
+    await save(state);
   });
-  writes = work;
-  return work;
 }
 
 /** The changes recorded for a business on this device, oldest first. */
@@ -78,19 +74,81 @@ export async function guestJournal(businessId: string): Promise<GuestJournalEntr
   await writes.catch(() => {});
   return clone((await load()).journals?.[businessId] ?? []);
 }
+/*
+ * The device-only database is kept in pieces (offline-storage.ts, offline_rows)
+ * under "invento.standalone.v2|", so a change writes only what it touched:
+ *   meta                      profile, businesses, document counters
+ *   snap|<businessId>         each business's records
+ *   journal|<businessId>|<n>  each recorded change (append-only)
+ *   op|<operation>            results of sync commands, for retries
+ * It is read once and kept in memory. Anything that fails (a refused request,
+ * a full phone) drops the memory copy, so the stored copy stays the truth.
+ * Older versions kept it all in one value (invento.standalone.v1).
+ */
 const key = "invento.standalone.v1";
+const PREFIX = "invento.standalone.v2|";
+/** Results kept for retried sync commands; the oldest are dropped past this. */
+const MAX_OPERATIONS = 2000;
+/** Recent stock movements kept per business (the server keeps 100). */
+const MAX_ACTIVITY = 200;
 let writes: Promise<unknown> = Promise.resolve();
+let memory: { state: LocalDatabase; written: Map<string, string>; legacy: boolean } | null = null;
+const emptyDatabase = (): LocalDatabase => ({ version: 1, profile: { id: "local-owner", name: "Owner", email: "" }, businesses: [], snapshots: {}, operations: {} });
 async function load(): Promise<LocalDatabase> {
+  if (memory) return memory.state;
+  const rows = await readOfflineRows(PREFIX);
+  if (rows.length) {
+    const state = emptyDatabase();
+    for (const row of rows) {
+      const [kind, id] = row.key.slice(PREFIX.length).split("|");
+      const value = JSON.parse(row.value);
+      if (kind === "meta") Object.assign(state, value);
+      else if (kind === "snap") state.snapshots[id] = value;
+      else if (kind === "journal") ((state.journals ??= {})[id] ??= []).push(value);
+      else if (kind === "op") state.operations[row.key.slice(PREFIX.length + 3)] = value;
+    }
+    for (const entries of Object.values(state.journals ?? {})) entries.sort((a, b) => a.seq - b.seq);
+    memory = { state, written: new Map(rows.map((row) => [row.key, row.value])), legacy: false };
+    return state;
+  }
   const raw = await readOfflineState(key);
-  return raw
-    ? JSON.parse(raw)
-    : {
-        version: 1,
-        profile: { id: "local-owner", name: "Owner", email: "" },
-        businesses: [],
-        snapshots: {},
-        operations: {},
-      };
+  memory = { state: raw ? JSON.parse(raw) : emptyDatabase(), written: new Map(), legacy: !!raw };
+  return memory.state;
+}
+function toRows(state: LocalDatabase) {
+  const { snapshots, journals, operations, ...meta } = state;
+  const rows = new Map<string, string>([[`${PREFIX}meta`, JSON.stringify(meta)]]);
+  for (const [id, snapshot] of Object.entries(snapshots)) rows.set(`${PREFIX}snap|${id}`, JSON.stringify(snapshot));
+  for (const [id, entries] of Object.entries(journals ?? {})) for (const entry of entries) {
+    const row = `${PREFIX}journal|${id}|${String(entry.seq).padStart(9, "0")}`;
+    // Recorded changes never change: reuse what was written instead of serialising it again.
+    rows.set(row, memory?.written.get(row) ?? JSON.stringify(entry));
+  }
+  for (const [operation, result] of Object.entries(operations)) rows.set(`${PREFIX}op|${operation}`, JSON.stringify(result));
+  return rows;
+}
+/** Saves what changed since the last save, in one write; on failure the memory copy is dropped. */
+async function save(state: LocalDatabase) {
+  const operations = Object.keys(state.operations);
+  for (const old of operations.slice(0, Math.max(0, operations.length - MAX_OPERATIONS))) delete state.operations[old];
+  for (const snapshot of Object.values(state.snapshots)) if (snapshot.inventoryActivity.length > MAX_ACTIVITY) snapshot.inventoryActivity = snapshot.inventoryActivity.slice(0, MAX_ACTIVITY);
+  const next = toRows(state);
+  const written = memory?.written ?? new Map<string, string>();
+  const changes: { key: string; value: string | null }[] = [];
+  for (const [row, value] of next) if (written.get(row) !== value) changes.push({ key: row, value });
+  for (const row of written.keys()) if (!next.has(row)) changes.push({ key: row, value: null });
+  try {
+    if (changes.length || memory?.legacy) await writeOfflineRows(changes, memory?.legacy ? { clearLegacy: key } : {});
+  } catch (error) { memory = null; throw error; }
+  memory = { state, written: next, legacy: false };
+}
+/** Forgets the memory copy, so the next request reads the stored one (tests that swap the storage underneath). */
+export function forgetLocalMemory() { memory = null; }
+/** Runs a change in the write queue; a failure drops the memory copy so nothing half-done is kept. */
+function queued<T>(work: () => Promise<T>): Promise<T> {
+  const result = writes.catch(() => {}).then(work).catch((error) => { memory = null; throw error; });
+  writes = result;
+  return result;
 }
 export async function localSession(): Promise<AppSession> {
   await writes.catch(() => {});
@@ -148,13 +206,13 @@ const billContext = (state: LocalDatabase, snapshot: OfflineSnapshot): LocalBill
 
 /** Device-only request handler. No fetch, credentials, cloud account or server is used. */
 export function localRequest<T>(
-  path: string,
+  requested: string,
   options: RequestInit,
   session?: AppSession | null,
 ): Promise<T> {
-  const work = writes
-    .catch(() => {})
-    .then(async () => {
+  // The device has no change-only downloads: a query (such as since=) is ignored and everything is returned.
+  const path = requested.split("?")[0];
+  return queued(async () => {
       const state = await load();
       // Device-only data never establishes authority over a server business.
       for (const snapshot of Object.values(state.snapshots)) snapshot.access.permissions = [...DEFAULT_ROLE_PERMISSIONS.OWNER];
@@ -345,27 +403,10 @@ export function localRequest<T>(
             (entry) => entry.id === input.requestId,
           );
           if (!duplicate) {
-            const amount = Number(input.amount);
-            const paid = Number(
-              record.amountPaid ?? input.openingAmountPaid ?? 0,
-            );
-            if (
-              !Number.isFinite(amount) ||
-              amount <= 0 ||
-              moneyValue(paid + amount) > Number(record.total)
-            )
-              throw new Error("Payment exceeds the remaining balance.");
-            record.amountPaid = moneyValue(paid + amount);
-            record.payments = [
-              ...(record.payments ?? []),
-              {
-                id: input.requestId,
-                amount: input.amount,
-                method: input.method,
-                kind: "PAYMENT",
-                paidAt: new Date().toISOString(),
-              },
-            ];
+            // The same rules as a payment queued on the phone (and as the server): exact paise,
+            // the total after returns, a valid method, and the date the person chose.
+            const planned = planPayment(snapshot, collection === "sales" ? "sale" : "purchase", id, input as unknown as PaymentInput);
+            Object.assign(record, planned.record);
           }
           result = record;
         } else if (/^\/(sales|purchases)\/[^/]+$/.test(path)) {
@@ -390,7 +431,11 @@ export function localRequest<T>(
         } else if (/^\/products\/[^/]+\/stock$/.test(path) && method === "GET") {
           result = localProductStock(snapshot, decodeURIComponent(path.split("/")[2]), new Date().toISOString());
         } else if (path === "/inventory/adjustments" && method === "POST") {
-          result = applyLocalAdjustment(snapshot, { ...input, id: randomUUID() }, new Date().toISOString());
+          // The same adjustment sent again (the app stopped between saving it and clearing it from the queue) is applied once.
+          const repeat = typeof input.requestId === "string" ? snapshot.inventoryActivity.find((entry) => entry.id === input.requestId) : undefined;
+          if (repeat) return clone(repeat) as T;
+          const { requestId, ...adjustment } = input as typeof input & { requestId?: string };
+          result = applyLocalAdjustment(snapshot, { ...adjustment, id: typeof requestId === "string" ? requestId : randomUUID() }, new Date().toISOString());
         } else if (path.endsWith("/pricing-access")) {
           if (method === "PATCH")
             snapshot.access.membersCanViewPurchasePrice = Boolean(
@@ -413,9 +458,8 @@ export function localRequest<T>(
       }
       const businessId = path === "/businesses" ? (result as { id?: string } | null)?.id ?? "" : /^\/businesses\/[^/]+$/.test(path) ? decodeURIComponent(path.split("/")[2]) : session?.businessId ?? "";
       journal(state, method, path, input, result, businessId);
-      await writeOfflineState(key, JSON.stringify(state));
+      // Reading changes nothing worth saving.
+      if (method !== "GET") await save(state);
       return clone(result) as T;
     });
-  writes = work;
-  return work;
 }

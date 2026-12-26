@@ -3,11 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSession } from './api';
 import type { OfflineSnapshot } from './offline-model';
 const durable = vi.hoisted(() => new Map<string, string>());
+const durableRows = vi.hoisted(() => new Map<string, string>());
 const storageFault = vi.hoisted(() => ({ fail: false }));
-vi.mock('./offline-storage', () => ({
-  readOfflineState: async (scope: string) => durable.get(scope) ?? null,
-  writeOfflineState: async (scope: string, value: string) => { if (storageFault.fail) throw new Error('Storage full'); durable.set(scope, value); },
-}));
+vi.mock('./offline-storage', async () => { const store = (await import('./test-support/memory-storage')).memoryStorage(durable, {}, durableRows); return { ...store, writeOfflineRows: async (...args: Parameters<typeof store.writeOfflineRows>) => { if (storageFault.fail) throw new Error('Storage full'); return store.writeOfflineRows(...args); } }; });
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
 describe('Offline catalog synchronization', () => {
@@ -18,7 +16,7 @@ describe('Offline catalog synchronization', () => {
   let snapshot: OfflineSnapshot;
   let uploads: Record<string, unknown>[];
   beforeEach(async () => {
-    vi.resetModules(); durable.clear(); storageFault.fail = false; online = true; forbidden = false; uploads = [];
+    vi.resetModules(); durable.clear(); durableRows.clear(); storageFault.fail = false; online = true; forbidden = false; uploads = [];
     snapshot = { schemaVersion: 1, business: { id: session.businessId, name: 'Shop' }, access: { role: 'OWNER', permissions: [...DEFAULT_ROLE_PERMISSIONS.OWNER], membersCanViewPurchasePrice: true }, downloadedAt: '2026-10-10T00:00:00Z', products: [], customers: [], suppliers: [], inventory: [], inventoryActivity: [], sales: [], purchases: [] };
     api = await import('./offline-catalog');
     api.configureOffline(async <T>(path: string, options: RequestInit) => {

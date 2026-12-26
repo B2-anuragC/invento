@@ -115,8 +115,8 @@ export function billEditPreview(kind: EditKind, bill: EditableBill, form: EditFo
   return { ...totals, totalText, refund: settlement.refund, balanceDue: settlement.balanceDue, lineErrors, discountError: problem, error };
 }
 
-export type SaleEditInput = { requestId: string; revision?: number; reason: string; chargeGst: boolean; discountAmount?: string; discountPercent?: string; expectedTotal: string; expectedRefund: string; refundMethod?: string; items: { productId: string; sellingOptionId?: string; unit?: string; quantity: string; sellingPrice: string }[] };
-export type PurchaseEditInput = { requestId: string; revision?: number; reason: string; chargeGst: boolean; expectedTotal: string; expectedRefund: string; refundMethod?: string; items: { productId: string; quantity: string; purchasePrice: string }[] };
+export type SaleEditInput = { requestId: string; revision?: number; reason: string; chargeGst: boolean; discountAmount?: string; discountPercent?: string; expectedTotal: string; expectedRefund: string; refundMethod?: string; editedAt?: string; items: { productId: string; sellingOptionId?: string; unit?: string; quantity: string; sellingPrice: string }[] };
+export type PurchaseEditInput = { requestId: string; revision?: number; reason: string; chargeGst: boolean; expectedTotal: string; expectedRefund: string; refundMethod?: string; editedAt?: string; items: { productId: string; quantity: string; purchasePrice: string }[] };
 
 /** The request for PUT /sales/:id/items or /purchases/:id/items: the refund shown (the API refuses the edit if a payment since changes it), and the refund method only when money goes back. */
 export function billEditInput(kind: EditKind, bill: EditableBill, form: EditForm, products: Record<string, EditProduct>, extra: { requestId: string; reason: string; refundMethod: string }): SaleEditInput | PurchaseEditInput {

@@ -133,13 +133,13 @@ export function planPayment(view: OfflineSnapshot, kind: BillKind, id: string, i
 /** The method a refund goes back by: the one chosen, else the bill's last payment's, else cash. */
 const refundBy = (bill: TransactionRecord, chosen?: string | null) => chosen ?? [...(bill.payments ?? [])].reverse().find((payment) => payment.kind === 'PAYMENT')?.method ?? 'CASH';
 
-export type CancelInput = { reason: string; refundMethod?: string };
+export type CancelInput = { reason: string; refundMethod?: string; cancelledAt?: string };
 /** Cancels a completed bill: its stock goes back, money paid is refunded, the number stays (the server's cancelTransaction rules). */
 export function planCancel(view: OfflineSnapshot, kind: BillKind, id: string, input: CancelInput, now = new Date()): PlannedAction {
   const bill = deviceBill(view, kind, id);
   const reason = input.reason.trim();
   if (!reason) throw new Error('Enter why this bill is cancelled.');
-  const request: ActionRequest = { method: 'POST', path: billPath(kind, 'cancel'), body: { ...input, reason } };
+  const request: ActionRequest = { method: 'POST', path: billPath(kind, 'cancel'), body: { ...input, reason, cancelledAt: input.cancelledAt ?? now.toISOString() } };
   if (bill.status === 'CANCELLED') return { kind: 'cancel', request, bill: reference(kind, bill), record: bill };
   if (bill.status && bill.status !== 'COMPLETED') throw new Error('Only a completed bill can be cancelled.');
   if ((bill.returns?.length ?? 0) > 0 || cents(bill.returnedTotal) > 0) throw new Error('This bill has returns, so it cannot be cancelled. Return the remaining items instead.');
@@ -154,9 +154,9 @@ export function planCancel(view: OfflineSnapshot, kind: BillKind, id: string, in
   const record = {
     ...bill,
     status: 'CANCELLED',
-    cancelledAt: now.toISOString(),
+    cancelledAt: request.body.cancelledAt as string,
     cancelReason: reason,
-    ...(paid > 0 ? { amountPaid: '0.00', payments: [...(bill.payments ?? []), { id: `local_refund_${bill.id}`, amount: money(paid), method: refundBy(bill, input.refundMethod), kind: 'REFUND', paidAt: now.toISOString() }] } : {}),
+    ...(paid > 0 ? { amountPaid: '0.00', payments: [...(bill.payments ?? []), { id: `local_refund_${bill.id}`, amount: money(paid), method: refundBy(bill, input.refundMethod), kind: 'REFUND', paidAt: request.body.cancelledAt as string }] } : {}),
   } as TransactionRecord;
   return { kind: 'cancel', request, bill: reference(kind, bill), record, movements };
 }
@@ -170,7 +170,7 @@ export type ReturnInput = { requestId: string; items: { itemId: string; quantity
  */
 export function planBillReturn(view: OfflineSnapshot, kind: BillKind, id: string, input: ReturnInput, now = new Date()): PlannedAction {
   const bill = deviceBill(view, kind, id);
-  const request: ActionRequest = { method: 'POST', path: billPath(kind, 'returns'), body: { ...input } };
+  const request: ActionRequest = { method: 'POST', path: billPath(kind, 'returns'), body: { ...input, returnDate: input.returnDate ?? now.toISOString() } };
   if (bill.returns?.some((note) => note.id === `local_${input.requestId}`)) return { kind: 'return', request, bill: reference(kind, bill), record: bill };
   if (isUnsynced(bill)) throw new Error('Wait for this bill to sync before returning items.');
   if (bill.status === 'CANCELLED') throw new Error('A cancelled bill cannot be returned.');
@@ -205,7 +205,7 @@ export function planBillReturn(view: OfflineSnapshot, kind: BillKind, id: string
   const settlement = returnSettlement({ netTotal: money(cents(bill.total) - cents(bill.returnedTotal)), amountPaid: bill.amountPaid == null ? null : amountText(bill.amountPaid), returnTotal: total });
   const refund = cents(settlement.refund);
   const refundMethod = refund > 0 ? refundBy(bill, input.refundMethod) : null;
-  const returnDate = input.returnDate ?? now.toISOString();
+  const returnDate = request.body.returnDate as string;
   const note: ReturnNoteRecord = { id: `local_${input.requestId}`, documentNumber: 'Pending sync', returnDate, subtotal, discountTotal, taxTotal, total, refundAmount: settlement.refund, refundMethod, reason: input.reason?.trim() || null, items: noteItems };
   const returnedTotal = cents(bill.returnedTotal) + cents(total);
   const record = {
@@ -230,7 +230,7 @@ export function planBillReturn(view: OfflineSnapshot, kind: BillKind, id: string
  */
 export function planBillEdit(view: OfflineSnapshot, kind: BillKind, id: string, input: SaleEditInput | PurchaseEditInput, now = new Date()): PlannedAction {
   const bill = deviceBill(view, kind, id);
-  const request: ActionRequest = { method: 'PUT', path: billPath(kind, 'items'), body: { ...input } };
+  const request: ActionRequest = { method: 'PUT', path: billPath(kind, 'items'), body: { ...input, editedAt: input.editedAt ?? now.toISOString() } };
   if (isUnsynced(bill)) throw new Error('Wait for this bill to sync before editing its items.');
   if (!input.reason.trim()) throw new Error('Enter why this bill is edited.');
   const blocked = billEditBlockReason({ status: bill.status ?? 'COMPLETED', returnedTotal: amountText(bill.returnedTotal), returnCount: bill.returns?.length ?? 0 });
@@ -277,16 +277,16 @@ export function planBillEdit(view: OfflineSnapshot, kind: BillKind, id: string, 
     // Line ids stay stable for the bill; they are replaced by the server's when it syncs.
     items: priced.items.map((item, index) => ({ ...item, id: `${bill.id}_edit_${input.requestId}_${index}` })),
     revision: (bill.revision ?? 1) + 1,
-    editedAt: now.toISOString(),
+    editedAt: request.body.editedAt as string,
     editReason: input.reason.trim(),
     amountPaid: settlement.amountPaid,
-    payments: refund > 0 ? [...(bill.payments ?? []), { id: `local_edit_${input.requestId}`, amount: settlement.refund, method: refundBy(bill, input.refundMethod), kind: 'REFUND', paidAt: now.toISOString() }] : bill.payments,
+    payments: refund > 0 ? [...(bill.payments ?? []), { id: `local_edit_${input.requestId}`, amount: settlement.refund, method: refundBy(bill, input.refundMethod), kind: 'REFUND', paidAt: request.body.editedAt as string }] : bill.payments,
   } as TransactionRecord;
   return { kind: 'edit', request, bill: reference(kind, bill), record, movements };
 }
 
 /** A stock count or adjustment, worked out from this phone's stock (the shared planStockAdjustment rules). */
-export function planAdjustment(view: OfflineSnapshot, input: Omit<StockAdjustmentInput, 'currentStock'>): { action: PlannedAction; plan: Extract<StockAdjustmentPlan, { ok: true }> } {
+export function planAdjustment(view: OfflineSnapshot, input: Omit<StockAdjustmentInput, 'currentStock'>, requestId?: string): { action: PlannedAction; plan: Extract<StockAdjustmentPlan, { ok: true }> } {
   const stock = view.inventory.find((entry) => entry.productId === input.productId);
   if (!stock) throw new Error('Record the opening stock for this product first, on its product page.');
   const plan = planStockAdjustment({ ...input, currentStock: stock.quantity });
@@ -295,7 +295,8 @@ export function planAdjustment(view: OfflineSnapshot, input: Omit<StockAdjustmen
     plan,
     action: {
       kind: 'adjust',
-      request: { method: 'POST', path: '/inventory/adjustments', body: { ...plan.request } },
+      // The requestId stays with the queued request, so a retry after a lost response is applied once.
+      request: { method: 'POST', path: '/inventory/adjustments', body: { ...plan.request, ...(requestId ? { requestId } : {}) } },
       movements: [{ productId: input.productId, quantity: plan.change, type: plan.request.type, note: [plan.request.note, 'pending sync'].filter(Boolean).join(' · ') }],
     },
   };

@@ -12,6 +12,15 @@ export type BillScanSettings = {
   geminiModel: string;
 };
 
+/**
+ * Models offered in the picker; anything else can still be typed under "Other".
+ * The default comes first. Use "Test key" to confirm a model works with the key.
+ */
+export const GEMINI_MODEL_CHOICES: readonly string[] = [...new Set([DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])];
+
+/** Whether the model is one of the picker's choices (otherwise it shows under "Other"). */
+export const isKnownGeminiModel = (model: string) => GEMINI_MODEL_CHOICES.includes(model.trim());
+
 const KEYS = { onDevice: 'invento.billScan.onDevice', apiKey: 'invento.billScan.geminiApiKey', model: 'invento.billScan.geminiModel' } as const;
 
 export const DEFAULT_BILL_SCAN_SETTINGS: BillScanSettings = { onDevice: false, geminiApiKey: '', geminiModel: DEFAULT_GEMINI_MODEL };

@@ -21,3 +21,5 @@ builds
 **/.env
 **/.env.*
 !**/.env.example
+
+**/*.tsbuildinfo

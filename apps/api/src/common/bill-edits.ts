@@ -1,3 +1,4 @@
+import { actionTime } from './document-numbers.js';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client';
 import { billEditBlockReason, billEditSettlement } from '@invento/shared';
@@ -48,7 +49,7 @@ export async function readBillStockEffect(tx: Prisma.TransactionClient, kind: Bi
   return billStockEffect(kind, rows);
 }
 
-export type BillEditInput = { requestId: string; reason: string; refundMethod?: PaymentMethod; expectedRefund?: string };
+export type BillEditInput = { requestId: string; reason: string; refundMethod?: PaymentMethod; expectedRefund?: string; editedAt?: string };
 
 export type BillEditPlan = {
   /** The bill's revision when it was priced; the edit is refused if it changed since. */
@@ -80,14 +81,15 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
   if (!reason) throw new BadRequestException('Enter why this bill is edited.');
   const table = kind === 'sale' ? 'sales' : 'purchases';
   await prisma.$transaction(async (tx) => {
-    const [bill] = await tx.$queryRaw<{ status: string; revision: number; amountPaid: Prisma.Decimal | null; returnedTotal: Prisma.Decimal; editRequestId: string | null }[]>(
-      Prisma.sql`SELECT status, revision, "amountPaid", "returnedTotal", "editRequestId" FROM ${Prisma.raw(table)} WHERE id = ${id} AND "businessId" = ${businessId} FOR UPDATE`,
+    const [bill] = await tx.$queryRaw<{ status: string; revision: number; amountPaid: Prisma.Decimal | null; returnedTotal: Prisma.Decimal; editRequestId: string | null; billDate: Date }[]>(
+      Prisma.sql`SELECT status, revision, "amountPaid", "returnedTotal", "editRequestId", ${Prisma.raw(kind === 'sale' ? '"saleDate"' : '"purchaseDate"')} AS "billDate" FROM ${Prisma.raw(table)} WHERE id = ${id} AND "businessId" = ${businessId} FOR UPDATE`,
     );
     if (!bill) throw new NotFoundException(kind === 'sale' ? 'Sale not found.' : 'Purchase not found.');
     if (bill.editRequestId === input.requestId) return;
     const returnCount = kind === 'sale' ? await tx.saleReturn.count({ where: { saleId: id } }) : await tx.purchaseReturn.count({ where: { purchaseId: id } });
     const blocked = billEditBlockReason({ status: bill.status, returnedTotal: bill.returnedTotal.toFixed(), returnCount });
     if (blocked) throw new ConflictException(blocked);
+    const editedAt = actionTime(input.editedAt, bill.billDate, 'Edit');
     if (bill.revision !== plan.revision) throw new ConflictException('This bill was changed while you were editing it. Reload it and try again.');
     const settlement = billEditSettlement({ amountPaid: bill.amountPaid?.toFixed() ?? null, total: plan.total.toFixed(2) });
     const refund = new Prisma.Decimal(settlement.refund);
@@ -124,12 +126,12 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
     if (refund.gt(0)) {
       const link = kind === 'sale' ? { saleId: id } : { purchaseId: id };
       const last = await tx.transactionPayment.findFirst({ where: { ...link, kind: 'PAYMENT' }, orderBy: { paidAt: 'desc' }, select: { method: true } });
-      await tx.transactionPayment.create({ data: { ...link, businessId, requestId: `edit_${id}_${revision}`, amount: refund, method: input.refundMethod ?? last?.method ?? PaymentMethod.CASH, kind: 'REFUND', createdByUserId: userId } });
+      await tx.transactionPayment.create({ data: { ...link, businessId, requestId: `edit_${id}_${revision}`, amount: refund, method: input.refundMethod ?? last?.method ?? PaymentMethod.CASH, kind: 'REFUND', paidAt: editedAt, createdByUserId: userId } });
     }
     await recordActivity(tx, async () => {
       const before = await billHeading(tx, kind, id);
       return { businessId, actorId: userId, action: `${kind === 'sale' ? 'SALE' : 'PURCHASE'}_ITEMS_EDITED`, entityType: kind, entityId: id, summary: `${before.number} · ${money(before.total)} → ${money(plan.total)} · ${before.party} · reason: ${reason}` };
     });
-    await plan.write(tx, { revision, editedAt: new Date(), editedByUserId: userId, editReason: reason, editRequestId: input.requestId, ...(refund.gt(0) ? { amountPaid: new Prisma.Decimal(settlement.amountPaid!) } : {}) });
+    await plan.write(tx, { revision, editedAt, editedByUserId: userId, editReason: reason, editRequestId: input.requestId, ...(refund.gt(0) ? { amountPaid: new Prisma.Decimal(settlement.amountPaid!) } : {}) });
   });
 }

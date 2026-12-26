@@ -8,9 +8,10 @@ import {
   type StockAdjustmentMode,
   type StockAdjustmentReason,
 } from '@invento/shared';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { cardCellStyle } from '@/components/listing-layout';
 
 import { FormError } from '@/components/form-error';
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
@@ -53,9 +54,10 @@ export default function AdjustStockScreen() {
   }, []));
 
   // Damage and expiry only remove stock, so adding offers the other reasons.
-  useEffect(() => {
-    if (!reasonsForMode(mode).includes(reason)) setReason('COUNT_CORRECTION');
-  }, [mode, reason]);
+  const changeMode = (value: StockAdjustmentMode) => {
+    setMode(value);
+    if (!reasonsForMode(value).includes(reason)) setReason('COUNT_CORRECTION');
+  };
 
   const product = products.find((record) => record.id === productId);
   const record = product ? stock[product.id] : undefined;
@@ -84,29 +86,45 @@ export default function AdjustStockScreen() {
   };
 
   const query = search.trim().toLowerCase();
-  const choices = products.filter((item) => !query || [item.name, item.sku, item.barcode].some((field) => field?.toLowerCase().includes(query)));
+  const choices = useMemo(() => products.filter((item) => !query || [item.name, item.sku, item.barcode].some((field) => field?.toLowerCase().includes(query))), [products, query]);
+
+  // Choosing a product: a virtualized list, since a shop can have thousands.
+  if (!product) {
+    return (
+      <AppScreen>
+        <FlatList
+          data={loading ? [] : choices}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={screenStyles.content}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+          initialNumToRender={14}
+          maxToRenderPerBatch={12}
+          windowSize={9}
+          ListHeaderComponent={<View>
+            <ScreenHeading title="Adjust stock" subtitle="Choose the product you counted or want to correct" />
+            {loading ? <ActivityIndicator color="#176B50" style={styles.loading} /> : <TextInput value={search} onChangeText={setSearch} style={screenStyles.search} accessibilityLabel="Search products" placeholder="Search product, SKU or barcode" placeholderTextColor="#9CA3AF" autoCapitalize="none" />}
+          </View>}
+          ListEmptyComponent={loading ? undefined : <View style={styles.card}><Text style={styles.muted}>{search ? 'No products match.' : 'No active products yet.'}</Text></View>}
+          ListFooterComponent={error ? <FormError message={error} /> : undefined}
+          renderItem={({ item, index }) => (
+            <View style={[cardCellStyle(index, choices.length), styles.choiceCell, index === choices.length - 1 && styles.choiceCellLast]}>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Adjust ${item.name}`} onPress={() => { setProductId(item.id); setError(''); }} style={[styles.choice, index === choices.length - 1 && styles.choiceLast]}>
+                <Text style={styles.choiceName}>{item.name}</Text>
+                <Text style={styles.muted}>{stock[item.id] ? `${formatQuantity(Number(stock[item.id].quantity), item.unit)} in stock` : 'No opening stock yet'}</Text>
+              </Pressable>
+            </View>
+          )}
+        />
+      </AppScreen>
+    );
+  }
 
   return (
     <AppScreen>
       <ScrollView contentContainerStyle={screenStyles.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-        <ScreenHeading title="Adjust stock" subtitle={product ? `${product.name} · ${product.sku}` : 'Choose the product you counted or want to correct'} />
-        {loading ? <ActivityIndicator color="#176B50" style={styles.loading} /> : null}
-
-        {!loading && !product ? (
-          <>
-            <TextInput value={search} onChangeText={setSearch} style={screenStyles.search} accessibilityLabel="Search products" placeholder="Search product, SKU or barcode" placeholderTextColor="#9CA3AF" autoCapitalize="none" />
-            <View style={styles.card}>
-              {choices.length === 0 ? <Text style={styles.muted}>{search ? 'No products match.' : 'No active products yet.'}</Text> : null}
-              {choices.map((item) => (
-                <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Adjust ${item.name}`} onPress={() => { setProductId(item.id); setError(''); }} style={styles.choice}>
-                  <Text style={styles.choiceName}>{item.name}</Text>
-                  <Text style={styles.muted}>{stock[item.id] ? `${formatQuantity(Number(stock[item.id].quantity), item.unit)} in stock` : 'No opening stock yet'}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </>
-        ) : null}
-
+        <ScreenHeading title="Adjust stock" subtitle={`${product.name} · ${product.sku}`} />
         {product ? (
           <>
             <View style={styles.card}>
@@ -129,7 +147,7 @@ export default function AdjustStockScreen() {
                 <Text style={styles.section}>What do you want to do?</Text>
                 <View style={screenStyles.chips}>
                   {STOCK_ADJUSTMENT_MODES.map((value) => (
-                    <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => { setMode(value); setError(''); }} style={[screenStyles.chip, mode === value && screenStyles.chipActive]}>
+                    <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => { changeMode(value); setError(''); }} style={[screenStyles.chip, mode === value && screenStyles.chipActive]}>
                       <Text style={[screenStyles.chipText, mode === value && screenStyles.chipTextActive]}>{stockAdjustmentModeLabels[value]}</Text>
                     </Pressable>
                   ))}
@@ -175,7 +193,6 @@ export default function AdjustStockScreen() {
             )}
           </>
         ) : null}
-        {!product && error ? <FormError message={error} /> : null}
       </ScrollView>
     </AppScreen>
   );
@@ -188,7 +205,10 @@ const styles = StyleSheet.create({
   stock: { color: '#1D2B25', fontSize: 26, fontWeight: '800' },
   change: { alignSelf: 'flex-start', paddingVertical: 6 },
   changeText: { color: '#176B50', fontSize: 13, fontWeight: '700' },
-  choice: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },
+  choice: { minHeight: 44, justifyContent: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },
+  choiceLast: { borderBottomWidth: 0 },
+  choiceCell: { borderColor: '#E2E2E2', paddingHorizontal: 16 },
+  choiceCellLast: { marginBottom: 18 },
   choiceName: { color: '#24332A', fontSize: 14, fontWeight: '700', marginBottom: 2 },
   muted: { color: '#737B77', fontSize: 13, lineHeight: 19 },
   section: { color: '#24332A', fontSize: 14, fontWeight: '800', marginBottom: 10 },

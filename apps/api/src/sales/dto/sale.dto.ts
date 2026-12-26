@@ -1,3 +1,4 @@
+import { ListPageDto } from '../../common/dto/list-page.dto.js';
 import { TransactionFinanceDto } from '../../common/dto/transaction-finance.dto.js';
 import { DISCOUNT_AMOUNT_RULE_MESSAGE, DISCOUNT_PERCENT_RULE_MESSAGE } from '@invento/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -45,6 +46,7 @@ export class EditSaleItemsDto {
   @ApiPropertyOptional({ description: 'The new total the person saw; refused (409) if prices changed it.' }) @ValidateIf((_object, value) => value !== undefined) @Matches(/^\d{1,12}(?:\.\d{1,2})?$/) expectedTotal?: string;
   @ApiPropertyOptional({ enum: PaymentMethod, description: 'How money paid above the new total is refunded; defaults to how the bill was paid.' }) @ValidateIf((_object, value) => value !== undefined) @IsEnum(PaymentMethod) refundMethod?: PaymentMethod;
   @ApiPropertyOptional({ description: 'The refund the person saw (0.00 when none); refused (409) if a payment recorded since changes it.' }) @ValidateIf((_object, value) => value !== undefined) @Matches(/^\d{1,12}(?:\.\d{1,2})?$/) expectedRefund?: string;
+  @ApiPropertyOptional({ description: 'When the person did this on the phone (it may sync later); defaults to now. Not in the future or before the bill date.' }) @ValidateIf((_o, v) => v !== undefined) @IsDateString({ strict: true }) editedAt?: string;
   @ApiProperty({ type: [SaleItemDto] }) @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => SaleItemDto) items!: SaleItemDto[];
 }
 
@@ -54,7 +56,7 @@ export class UpdateSaleDto {
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(500) note?: string;
 }
 
-export class SaleListQueryDto {
+export class SaleListQueryDto extends ListPageDto {
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() customerId?: string;
   @ApiPropertyOptional({ description: 'Filter by invoice number (partial match).' }) @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(80) search?: string;
 }

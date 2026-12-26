@@ -20,6 +20,7 @@ test("shop pages name the tab and the shop", () => {
 
 test("sign-in, create account and shop setup have their own titles", () => {
   assert.equal(signedOutPageTitle("/register"), "Create account · Invento admin");
+  assert.equal(signedOutPageTitle("/reset-password"), "Reset password · Invento admin");
   assert.equal(signedOutPageTitle("/overview"), "Sign in · Invento admin");
   assert.equal(signedOutPageTitle("/setup"), "Sign in · Invento admin");
   assert.equal(platformPageTitle("/setup"), "Create your shop · Invento admin");

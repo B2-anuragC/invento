@@ -225,6 +225,28 @@ describe('SalesService', () => {
     expect(prisma.sale.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'sale-b', businessId: 'business-a' } }));
   });
 
+  it('pages sale history only when asked, after a bill of the same business', async () => {
+    const saleDate = new Date('2026-12-01T00:00:00Z');
+    const prisma = {
+      user: { findUnique: vi.fn().mockResolvedValue({ isActive: true, isPlatformAdmin: false }) },
+      businessUser: { findUnique: vi.fn().mockResolvedValue({ business: { isActive: true }, isActive: true, role: 'MEMBER', roleDefinition: { permissions: [...DEFAULT_ROLE_PERMISSIONS.MEMBER] } }) },
+      sale: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValueOnce({ id: 'sale-9', saleDate }).mockResolvedValueOnce(null) },
+    };
+    const service = new SalesService(prisma as never, {} as never);
+    await service.list('user-a', 'business-a', {});
+    expect(prisma.sale.findMany.mock.calls[0][0]).not.toHaveProperty('take');
+    await service.list('user-a', 'business-a', { take: 50, before: 'sale-9', search: 'INV' });
+    expect(prisma.sale.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'sale-9', businessId: 'business-a' } }));
+    const paged = prisma.sale.findMany.mock.calls[1][0];
+    expect(paged.take).toBe(50);
+    expect(paged.orderBy).toEqual([{ saleDate: 'desc' }, { id: 'desc' }]);
+    expect(paged.where.AND).toEqual([{ OR: [{ saleDate: { lt: saleDate } }, { saleDate, id: { lt: 'sale-9' } }] }]);
+    expect(paged.where.OR).toHaveLength(2);
+    // A bill id from elsewhere gives an empty page instead of the whole list.
+    await expect(service.list('user-a', 'business-a', { take: 50, before: 'other-shop-sale' })).resolves.toEqual([]);
+    expect(prisma.sale.findMany).toHaveBeenCalledTimes(2);
+  });
+
   it('updates metadata without invoking inventory and denies cross-business updates', async () => {
     const prisma = {
       user: { findUnique: vi.fn().mockResolvedValue({ isActive: true, isPlatformAdmin: false }) },

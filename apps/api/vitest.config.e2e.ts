@@ -9,5 +9,7 @@ export default defineConfig({
     fileParallelism: false,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    // Every test signs up a new account from the same address; sign-in limits have their own unit tests.
+    env: { AUTH_RATE_LIMIT: 'off' },
   },
 });

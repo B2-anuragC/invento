@@ -72,6 +72,8 @@ model User {
   lastLoginAt DateTime?
   lastActivityAt DateTime?
   passwordHash  String
+  /// When the person proved they own the email (a code sent to it). Null until then; members can only be added once set.
+  emailVerifiedAt DateTime?
   phone         String?
   avatarUrl     String?
   isActive      Boolean        @default(true)
@@ -80,10 +82,35 @@ model User {
   businesses    BusinessUser[]
   refreshTokens RefreshToken[]
   payments      TransactionPayment[]
+  emailCodes    EmailCode[]
 
   @@index([lastActivityAt])
   @@index([lastLoginAt])
   @@map("users")
+}
+
+enum EmailCodePurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+/// One-time 6-digit codes sent by email (verify the address, reset the password).
+/// Only a keyed hash is stored; a code dies after 15 minutes, 5 tries, one use,
+/// or when a newer code of the same purpose is sent.
+model EmailCode {
+  id         String           @id @default(cuid())
+  userId     String
+  purpose    EmailCodePurpose
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int              @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime         @default(now())
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("email_codes")
 }
 
 model RefreshToken {
@@ -152,6 +179,8 @@ model Product {
 
   @@unique([businessId, sku])
   @@unique([businessId, barcode])
+  /// Change-only sync downloads (GET /sync/snapshot?since=).
+  @@index([businessId, updatedAt])
   @@index([businessId, status])
   @@index([businessId, name])
   @@index([businessId, barcode])
@@ -192,12 +221,16 @@ model InventoryTransaction {
   quantity        Decimal                  @db.Decimal(18, 3)
   balanceAfter    Decimal                  @db.Decimal(18, 3)
   note            String?
+  /// Set by a stock adjustment sent from a phone, so a repeat of the same request is not applied twice.
+  requestId       String?
   createdByUserId String
   createdAt       DateTime                 @default(now())
   business        Business                 @relation(fields: [businessId], references: [id], onDelete: Cascade)
   product         Product                  @relation(fields: [productId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, requestId])
   @@index([businessId, productId, createdAt])
+  @@index([businessId, createdAt])
   @@map("inventory_transactions")
 }
 
@@ -224,6 +257,8 @@ model Supplier {
   business    Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
   purchases   Purchase[]
 
+  /// Change-only sync downloads (GET /sync/snapshot?since=).
+  @@index([businessId, updatedAt])
   @@index([businessId, status])
   @@index([businessId, name])
   @@map("suppliers")
@@ -277,6 +312,8 @@ model Purchase {
   items           PurchaseItem[]
   returns         PurchaseReturn[]
 
+  /// Change-only sync downloads (GET /sync/snapshot?since=).
+  @@index([businessId, updatedAt])
   @@index([businessId, purchaseDate])
   @@index([businessId, supplierId])
   @@index([businessId, documentNumber])
@@ -338,6 +375,8 @@ model Customer {
   sales       Sale[]
 
   @@unique([businessId, isWalkIn])
+  /// Change-only sync downloads (GET /sync/snapshot?since=).
+  @@index([businessId, updatedAt])
   @@index([businessId, status])
   @@index([businessId, name])
   @@map("customers")
@@ -403,6 +442,8 @@ model Sale {
   items           SaleItem[]
   returns         SaleReturn[]
 
+  /// Change-only sync downloads (GET /sync/snapshot?since=).
+  @@index([businessId, updatedAt])
   @@index([businessId, saleDate])
   @@index([businessId, customerId])
   @@index([businessId, documentNumber])

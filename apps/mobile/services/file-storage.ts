@@ -78,11 +78,24 @@ export async function storePickedFile(file: PickedFile, kind: UploadKind): Promi
   await FileSystem.writeAsStringAsync(`${dir}metadata.json`, JSON.stringify(metadata));
   return { name: metadata.name, mimeType, url, thumbnailUrl };
 }
+/**
+ * While a guest shop moves to an account, its files are uploaded with the
+ * account's session: they belong to the guest shop, so that owner is allowed
+ * too, for the length of the move only.
+ */
+let movingFrom: { userId: string; businessId: string } | null = null;
+export async function whileMovingFiles<T>(from: { userId: string; businessId: string }, work: () => Promise<T>): Promise<T> {
+  movingFrom = from;
+  try { return await work(); } finally { movingFrom = null; }
+}
+const ownsFile = (metadata: LocalMetadata, session: AppSession) =>
+  (metadata.userId === session.user.id && metadata.businessId === session.businessId)
+  || (!!movingFrom && metadata.userId === movingFrom.userId && metadata.businessId === movingFrom.businessId);
 export async function resolveLocalFile(uri: string, session: AppSession): Promise<StoredFile> {
   const dir = uri.slice(0, uri.lastIndexOf('/') + 1);
   if (!FileSystem.documentDirectory || !dir.startsWith(`${FileSystem.documentDirectory}uploads/`) || !uri.endsWith('/original')) throw new Error('Invalid local upload reference.');
   const metadata: LocalMetadata = JSON.parse(await FileSystem.readAsStringAsync(`${dir}metadata.json`));
-  if (metadata.userId !== session.user.id || metadata.businessId !== session.businessId) throw new Error('This attachment belongs to another business.');
+  if (!ownsFile(metadata, session)) throw new Error('This attachment belongs to another business.');
   const remote = `${dir}remote.json`;
   if ((await FileSystem.getInfoAsync(remote)).exists) return JSON.parse(await FileSystem.readAsStringAsync(remote));
   const result = await upload({ uri, name: metadata.name, mimeType: metadata.mimeType }, metadata.kind, session);

@@ -13,6 +13,10 @@ export const envValidationSchema = Joi.object({
   BILL_SCAN_PROVIDER: Joi.string().trim().lowercase().valid('anthropic', 'gemini', '').optional(),
   GEMINI_API_KEY: Joi.string().trim().allow('').optional(),
   GEMINI_MODEL: Joi.string().trim().allow('').optional(),
+  // Email (Brevo, sent by the server only) for verification and password-reset codes. Without both, codes are printed
+  // to the console in development and the email endpoints answer 503 in production.
+  BREVO_API_KEY: Joi.string().trim().allow('').optional(),
+  EMAIL_FROM: Joi.string().trim().allow('').optional(),
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   PORT: Joi.number().port().default(3000),
   DATABASE_URL: Joi.string()

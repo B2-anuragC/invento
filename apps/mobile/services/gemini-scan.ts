@@ -6,9 +6,12 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { randomUUID } from 'expo-crypto';
 import { aliasNamesByProduct, type ProductAliasRecord, type SaleBillScan } from '@invento/shared';
 import type { BillScanSettings } from './bill-scan-settings';
-import { CATALOGUE_LIMIT, geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini, type ScanProduct } from './gemini-scan-core';
+import { checkGeminiKey, CATALOGUE_LIMIT, geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini, type ScanProduct } from './gemini-scan-core';
 
 const TIMEOUT_MS = 120_000;
+
+/** One tiny request that tells whether this key and model work, before a real bill is scanned. */
+export const testGeminiKey = (settings: Pick<BillScanSettings, 'geminiApiKey' | 'geminiModel'>) => checkGeminiKey(settings.geminiApiKey, settings.geminiModel);
 
 const imageSize = (uri: string) => new Promise<{ width: number; height: number }>((resolve, reject) => {
   NativeImage.getSize(uri, (width, height) => resolve({ width, height }), reject);

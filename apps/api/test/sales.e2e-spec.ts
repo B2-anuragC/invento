@@ -201,12 +201,46 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Customers and sales (Pos
     const snapshot = (await api('get', '/sync/snapshot').expect(200)).body.data;
     expect(snapshot.products.find((product: any) => product.id === command.entityId).name).toBe('Edited elsewhere');
     expect(snapshot.inventory.find((stock: any) => stock.productId === command.entityId).quantity).toBe('0.8');
-    await prisma.business.update({ where: { id: businessId }, data: { membersCanViewPurchasePrice: false } });
+    // Through the API the setting also takes purchase prices out of the Member role (businesses.service updatePricingAccess).
+    await api('patch', `/businesses/${businessId}/pricing-access`).send({ membersCanViewPurchasePrice: false }).expect(200);
     await prisma.businessUser.update({ where: { businessId_userId: { businessId, userId } }, data: { role: 'MEMBER' } });
     const restricted = (await api('get', '/sync/snapshot').expect(200)).body.data;
     expect(restricted.products.every((product: any) => product.purchasePrice === undefined)).toBe(true);
     await api('post', '/sync/push').send(command).expect(403);
     await api('get', '/sync/snapshot', 'other-business').expect(403);
+  });
+
+  it('sends only records changed since the last download, and gives restricted roles only invoice contact fields', async () => {
+    const sale = (await api('post', '/sales').send({ ...input('1'), amountPaid: '0', requestId: randomUUID() }).expect(201)).body.data;
+    const full = (await api('get', '/sync/snapshot').expect(200)).body.data;
+    expect(full.delta).toBe(false);
+    expect(full.sales.some((entry: any) => entry.id === sale.id)).toBe(true);
+    // Age everything past the cursor's overlap, as if the last download was a while ago.
+    for (const table of ['products', 'customers', 'suppliers', 'sales', 'purchases', 'inventories'])
+      await prisma.$executeRawUnsafe(`UPDATE "${table}" SET "updatedAt" = (now() at time zone 'utc') - interval '1 hour' WHERE "businessId" = $1`, businessId);
+    const cursor = new Date(Date.now() - 30 * 60_000).toISOString();
+    const quiet = (await api('get', `/sync/snapshot?since=${encodeURIComponent(cursor)}`).expect(200)).body.data;
+    expect(quiet).toMatchObject({ delta: true, sales: [], products: [], customers: [], inventory: [] });
+    expect(quiet.access.permissions.length).toBeGreaterThan(0);
+    expect(typeof quiet.cursor).toBe('string');
+    await api('post', `/sales/${sale.id}/payments`).send({ amount: '10.00', method: 'CASH', requestId: randomUUID() }).expect(201);
+    const changed = (await api('get', `/sync/snapshot?since=${encodeURIComponent(cursor)}`).expect(200)).body.data;
+    expect(changed.sales.map((entry: any) => entry.id)).toEqual([sale.id]);
+    expect(changed.products).toEqual([]);
+    // A cursor that is not a date is refused; one from too long ago gets everything.
+    await api('get', '/sync/snapshot?since=yesterday').expect(400);
+    const stale = (await api('get', `/sync/snapshot?since=${encodeURIComponent('2020-01-01T00:00:00.000Z')}`).expect(200)).body.data;
+    expect(stale.delta).toBe(false);
+    // A role without customers.view sees the buyer's name on bills, not their phone or address.
+    await prisma.customer.update({ where: { id: customerId }, data: { phone: '9876543210', address: 'Somewhere' } });
+    const key = `CASHIER_${randomUUID().slice(0, 6).toUpperCase()}`;
+    await prisma.businessRole.create({ data: { businessId, key, name: 'Cashier', permissions: ['sales.view', 'sales.create'] } });
+    await prisma.businessUser.update({ where: { businessId_userId: { businessId, userId } }, data: { role: key } });
+    const cashier = (await api('get', '/sync/snapshot').expect(200)).body.data;
+    const buyer = cashier.sales.find((entry: any) => entry.id === sale.id).customer;
+    expect(buyer.name).toBeTruthy();
+    expect(buyer.phone).toBeUndefined();
+    expect(buyer.address).toBeUndefined();
   });
 
   it('snapshots GST and serializes payments and retried sales without repeating stock changes', async () => {
@@ -812,6 +846,18 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Customers and sales (Pos
     expect(sale).toMatchObject({ amountPaid: '50', buyerGstin: null, placeOfSupply: '27', taxType: 'INTRA_STATE' });
 
     expect((await api('get', '/sync/snapshot').expect(200)).body.data.customers.filter((customer: any) => customer.isWalkIn)).toHaveLength(1);
+  });
+
+  it('keeps the time a cancellation was done on the phone, and refuses one in the future or before the bill', async () => {
+    const billDay = new Date(Date.now() - 3 * 60 * 60_000);
+    const sale = (await api('post', '/sales').send({ ...input('1'), saleDate: billDay.toISOString(), paymentMethod: 'CASH', amountPaid: '15' }).expect(201)).body.data;
+    await api('post', `/sales/${sale.id}/cancel`).send({ reason: 'r', cancelledAt: new Date(Date.now() + 3 * 86_400_000).toISOString() }).expect(400);
+    await api('post', `/sales/${sale.id}/cancel`).send({ reason: 'r', cancelledAt: new Date(billDay.getTime() - 3 * 86_400_000).toISOString() }).expect(400);
+    const doneAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    const cancelled = (await api('post', `/sales/${sale.id}/cancel`).send({ reason: 'Done offline', cancelledAt: doneAt }).expect(201)).body.data;
+    expect(new Date(cancelled.cancelledAt).toISOString()).toBe(doneAt);
+    expect(cancelled.payments.find((payment: any) => payment.kind === 'REFUND')).toMatchObject({ amount: '15' });
+    expect(new Date(cancelled.payments.find((payment: any) => payment.kind === 'REFUND').paidAt).toISOString()).toBe(doneAt);
   });
 
   it('cancels sales and purchases: stock reversed, payments refunded, numbers kept', async () => {

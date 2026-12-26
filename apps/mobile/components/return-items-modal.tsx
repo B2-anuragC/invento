@@ -5,6 +5,7 @@ import { returnPreview, returnableLines, type ReturnBill } from '@/services/bill
 import { formatMoney, formatQuantity } from '@/services/format';
 import { paymentMethodLabel } from '@/services/payment-methods';
 import { requestKey } from '@/services/transaction-accounting';
+import { acceptDecimalInput } from '@/services/search-helpers';
 
 /**
  * Chooses the lines and quantities that come back on a saved bill and issues
@@ -26,7 +27,15 @@ export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onR
   const refund = Number(preview.refund ?? 0);
   const reduction = Number(preview.balanceReduction ?? 0);
   const amount = (id: string, quantity: string) => { const unit = units[id]; return unit?.unit ? formatQuantity(Number(quantity), unit.unit) : `${quantity} ${unit?.label ?? ''}`.trim(); };
-  const type = (id: string, value: string) => { setTyped((current) => ({ ...current, [id]: value.replace(',', '.').replace(/[^\d.]/g, '') })); setError(''); };
+  // Invalid text (a comma, a second point, more than 3 decimals) is refused, never rewritten: "1,000" must not become 1.000.
+  const [rejected, setRejected] = useState<Record<string, boolean>>({});
+  const type = (id: string, value: string) => {
+    const accepted = acceptDecimalInput(value);
+    setRejected((current) => ({ ...current, [id]: accepted === null }));
+    if (accepted === null) return;
+    setTyped((current) => ({ ...current, [id]: accepted }));
+    setError('');
+  };
   const confirm = async () => {
     const session = appSession.current;
     if (!session || busy) return;
@@ -51,6 +60,7 @@ export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onR
           <TextInput accessibilityLabel={`Quantity of ${line.name} to return`} value={typed[line.id] ?? ''} editable={!busy} onChangeText={(value) => type(line.id, value)} keyboardType="decimal-pad" placeholder="0" placeholderTextColor="#9CA3AF" style={[styles.input, { flex: 1 }, tried && entry?.error ? styles.invalid : null]} />
           <Pressable accessibilityRole="button" accessibilityLabel={`Return all ${line.left} of ${line.name}`} disabled={busy} onPress={() => type(line.id, line.left)} style={styles.chip}><Text style={styles.chipText}>All {line.left}</Text></Pressable>
         </View> : null}
+        {rejected[line.id] ? <Text accessibilityLiveRegion="polite" style={styles.error}>Use digits and one dot, with up to 3 decimals (for example 1.5).</Text> : null}
         {entry?.error ? <Text style={styles.error}>{entry.error}</Text> : null}
       </View>;
     })}

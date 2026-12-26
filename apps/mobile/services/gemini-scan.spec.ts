@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GEMINI_RESPONSE_SCHEMA } from '@invento/shared';
-import { geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
+import { checkGeminiKey, geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
 
 const store = new Map<string, string>();
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -78,5 +78,25 @@ describe('bill scan settings', () => {
     expect(store.get('invento.billScan.geminiApiKey')).toBe('key-123');
     expect(settings.scansOnDevice(saved)).toBe(true);
     expect(settings.scansOnDevice({ ...saved, onDevice: false })).toBe(false);
+  });
+});
+
+describe('checkGeminiKey', () => {
+  const reply = (status: number, body: unknown = {}) => vi.fn(async (..._args: unknown[]) => ({ ok: status < 300, status, json: async () => body }) as unknown as Response);
+  it('makes one GET for the model with the key in a header', async () => {
+    const fetchImpl = reply(200);
+    await expect(checkGeminiKey(' key-1 ', 'gemini-3.5-flash-lite', fetchImpl as unknown as typeof fetch)).resolves.toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite');
+    expect(init.method).toBe('GET');
+    expect(init.headers).toEqual({ 'x-goog-api-key': 'key-1' });
+  });
+  it('explains a bad key, an unknown model and a missing connection', async () => {
+    await expect(checkGeminiKey('k', 'm', reply(400, { error: { message: 'API key not valid' } }) as unknown as typeof fetch)).rejects.toThrow('did not accept your API key');
+    await expect(checkGeminiKey('k', 'gemni-typo', reply(404) as unknown as typeof fetch)).rejects.toThrow('no model called “gemni-typo”');
+    await expect(checkGeminiKey('k', 'm', reply(429) as unknown as typeof fetch)).rejects.toThrow('limit');
+    await expect(checkGeminiKey('k', 'm', vi.fn(async () => { throw new TypeError('Network request failed'); }) as unknown as typeof fetch)).rejects.toThrow('Could not reach Gemini');
+    await expect(checkGeminiKey('', 'm', reply(200) as unknown as typeof fetch)).rejects.toThrow('Enter your Gemini API key');
   });
 });

@@ -6,25 +6,35 @@ import type { OfflineSnapshot } from './offline-model';
 // Two stores: the guest's phone, and a stand-in for the account. The device
 // handler numbers bills and notes like the server, so replaying the phone's
 // journal into a new shop there must give the same shop.
-const stores = vi.hoisted(() => ({ phone: new Map<string, string>(), account: new Map<string, string>(), active: 'phone' as 'phone' | 'account' }));
-vi.mock('./offline-storage', () => ({
-  readOfflineState: async (key: string) => stores[stores.active].get(key) ?? null,
-  writeOfflineState: async (key: string, value: string) => { stores[stores.active].set(key, value); },
-  deleteOfflineState: async (key: string) => { stores[stores.active].delete(key); },
-}));
+const stores = vi.hoisted(() => ({ phone: new Map<string, string>(), account: new Map<string, string>(), phoneRows: new Map<string, string>(), accountRows: new Map<string, string>(), active: 'phone' as 'phone' | 'account' }));
+vi.mock('./offline-storage', async () => {
+  const { memoryStorage } = await import('./test-support/memory-storage');
+  const devices = { phone: memoryStorage(stores.phone, {}, stores.phoneRows), account: memoryStorage(stores.account, {}, stores.accountRows) };
+  const active = () => devices[stores.active];
+  return {
+    readOfflineState: (key: string) => active().readOfflineState(key),
+    writeOfflineState: (key: string, value: string) => active().writeOfflineState(key, value),
+    deleteOfflineState: (key: string) => active().deleteOfflineState(key),
+    readOfflineRows: (prefix: string) => active().readOfflineRows(prefix),
+    writeOfflineRows: (...args: Parameters<ReturnType<typeof memoryStorage>['writeOfflineRows']>) => active().writeOfflineRows(...args),
+  };
+});
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
 let api: typeof import('./local-api');
 let upload: typeof import('./guest-upload');
 let phone: AppSession;
 
-const on = <T>(store: 'phone' | 'account', work: () => Promise<T>) => { stores.active = store; return work(); };
+// Each device reads its own storage: the device-only database's memory copy is dropped when switching.
+const on = <T>(store: 'phone' | 'account', work: () => Promise<T>) => { if (stores.active !== store) api.forgetLocalMemory(); stores.active = store; return work(); };
 const call = <T>(session: AppSession, method: string, path: string, body?: unknown) => api.localRequest<T>(path, body === undefined ? { method } : { method, body: JSON.stringify(body) }, session);
 
 beforeEach(async () => {
   vi.resetModules();
   stores.phone.clear();
   stores.account.clear();
+  stores.phoneRows.clear();
+  stores.accountRows.clear();
   stores.active = 'phone';
   api = await import('./local-api');
   upload = await import('./guest-upload');

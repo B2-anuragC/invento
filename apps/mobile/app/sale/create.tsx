@@ -1,4 +1,8 @@
 import { ProductThumbnail } from '@/components/product-photo';
+import { DatePicker } from '@/components/date-picker';
+import { dateKey, dayToTimestamp } from '@/services/date-limits';
+import { capResults, matchesContactSearch, moreResultsHint } from '@/services/search-helpers';
+import { editedPricesFromDraft, repeatLinePrice } from '@/services/draft-prices';
 import { BackButton } from '@/components/back-button';
 import { SaleReferencePhoto } from '@/components/sale-reference-photo';
 import { discountError, sellingUnitConversion, WALK_IN_PAYMENT_MESSAGE } from '@invento/shared';
@@ -22,6 +26,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   BackHandler,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -104,6 +109,12 @@ export default function CreateSaleScreen() {
   const [productSearch, setProductSearch] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [referenceImage, setReferenceImage] = useState<string | undefined>();
+  /** A backdated sale day (YYYY-MM-DD); empty means today, so a screen left open past midnight never backdates. */
+  const [saleDay, setSaleDay] = useState('');
+  /** Notes for repeated lines whose earlier price differs from today's price. */
+  const [repeatPriceNotes, setRepeatPriceNotes] = useState<Record<string, string>>({});
+  /** The latest unsaved draft, written by the debounce or when the screen closes. */
+  const pendingDraft = useRef<TransactionDraft | null>(null);
 
   const clearErrorOnEdit = () => { if (error) setError(''); };
 
@@ -136,10 +147,8 @@ export default function CreateSaleScreen() {
           balances[item.productId] = Number(item.quantity);
           return balances;
         }, {}));
-        setPrices(productData.reduce<Record<string, string>>((values, product) => {
-          values[product.id] = String(product.sellingPrice);
-          return values;
-        }, {}));
+        // Only prices the person types are kept; every other line uses the product's current price.
+        setPrices({});
 
         if (repeatSaleId) {
           const previous = await fetchSale(session, repeatSaleId);
@@ -162,13 +171,21 @@ export default function CreateSaleScreen() {
             if (activeProductIds.has(item.productId) && item.unit) values[item.productId] = item.unit;
             return values;
           }, {}));
-          setPrices((current) => previous.items.reduce<Record<string, string>>((values, item) => {
-            if (activeProductIds.has(item.productId)) values[item.productId] = String(item.sellingPrice);
-            return values;
-          }, current));
+          // A repeated bill starts from today's prices; a line whose earlier price differs says so.
+          const notes: Record<string, string> = {};
+          const unitPrices: Record<string, string> = {};
+          for (const item of previous.items) {
+            const product = productData.find((entry) => entry.id === item.productId);
+            if (!product) continue;
+            const line = repeatLinePrice(product, item);
+            if (line.price !== undefined) unitPrices[product.id] = line.price;
+            if (line.note) notes[product.id] = line.note;
+          }
+          setPrices(unitPrices);
+          setRepeatPriceNotes(notes);
           if (unavailable.length) setError('Some items from that sale are no longer active and were not added.');
         } else if (initialProductId && productData.some((product) => product.id === initialProductId)) {
-          setQuantities({ [initialProductId]: initialQuantity && /^\d*(?:\.\d{0,3})?$/.test(initialQuantity) ? initialQuantity : '1' });
+          setQuantities({ [initialProductId]: initialQuantity && /^\d{0,9}(?:\.\d{0,3})?$/.test(initialQuantity) ? initialQuantity : '1' });
         }
       } catch (loadError: unknown) {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load sale details.');
@@ -183,9 +200,7 @@ export default function CreateSaleScreen() {
   const filteredCustomers = useMemo(() => {
     const query = customerSearch.trim().toLowerCase();
     if (!query && !showAllCustomers) return [];
-    return customers.filter((customer) =>
-      customer.name.toLowerCase().includes(query) || customer.phone?.toLowerCase().includes(query),
-    );
+    return customers.filter((customer) => matchesContactSearch(query, `${customer.name} ${customer.contactName ?? ''}`, customer.phone));
   }, [customerSearch, customers, showAllCustomers]);
 
   const categories = useMemo(
@@ -203,6 +218,8 @@ export default function CreateSaleScreen() {
     ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }, [category, productSearch, products, stock, stockOnly, showAllProducts]);
 
+  const shownCustomers = useMemo(() => capResults(filteredCustomers), [filteredCustomers]);
+  const shownProducts = useMemo(() => capResults(filteredProducts), [filteredProducts]);
   const saleItems = useMemo(
     () => Object.keys(quantities).reverse().flatMap((productId) => {
       const product = products.find((entry) => entry.id === productId);
@@ -242,7 +259,8 @@ export default function CreateSaleScreen() {
     const conversion = sellingUnitConversion(product.unit, product.piecesPerUnit, unit, option?.piecesPerUnit);
     return conversion ? quantity * (conversion.perOption ? 1 : Number(option?.quantity ?? 1)) * conversion.numerator / conversion.denominator / (conversion.unit === 'PIECE' ? product.piecesPerUnit ?? 1 : 1) : 0;
   };
-  const quantitiesValid = saleItems.every((item) => item.price > 0 && !quantityError(item.product, item.quantity));
+  const priceError = (price: number) => (Number.isFinite(price) && price > 0 ? '' : 'Enter a selling price above zero.');
+  const quantitiesValid = saleItems.every((item) => !priceError(item.price) && !quantityError(item.product, item.quantity));
   const hasChanges = Boolean(customerId || referenceImage) || saleItems.length > 0;
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
 
@@ -267,12 +285,22 @@ export default function CreateSaleScreen() {
     if (!draft) return;
     const available = new Set(products.map((product) => product.id));
     setQuantities(Object.fromEntries(Object.entries(draft.quantities).filter(([id]) => available.has(id))));
-    setReferenceImage(draft.referenceImage); setPrices(draft.prices); setCustomerId(draft.contactId); setShowCustomerPicker(!draft.contactId); setStep(draft.step === 3 ? 3 : 1);
+    setReferenceImage(draft.referenceImage); setPrices(editedPricesFromDraft(draft, products)); setRepeatPriceNotes({}); setCustomerId(draft.contactId); setShowCustomerPicker(!draft.contactId); setStep(draft.step === 3 ? 3 : 1);
     setPaymentMode(draft.paymentMode); setPaidInput(draft.paidInput); setDueDate(draft.dueDate); setPaymentMethod(draft.paymentMethod as PaymentMethod); setSaveRequestId(draft.requestId); setSaveOutcome(draft.outcome);
     setSellingUnits(draft.sellingUnits ?? {}); setSelectedOptions(draft.selectedOptions ?? {}); setChargeGstOn(draft.chargeGst === true);
+    setDiscountMode(draft.discountMode ?? 'amount'); setDiscountValue(draft.discountValue ?? '');
+    setSaleDay(draft.billDay && draft.billDay < dateKey(new Date()) ? draft.billDay : '');
     setDraftCandidate(null);
     if (Object.keys(draft.quantities).some((id) => !available.has(id))) setError('Some products are no longer active and were removed from this draft.');
   };
+  function flushDraft() {
+    const draft = pendingDraft.current;
+    const session = appSession.current;
+    pendingDraft.current = null;
+    if (!draft || !session || discardDraftWrites.current) return;
+    void saveDraft(session, draft).catch(() => setDraftStorageError('Could not save this draft on your device. Keep this screen open.'));
+  }
+  const stopDraftWrites = () => { discardDraftWrites.current = true; pendingDraft.current = null; };
   const discardStoredDraft = async () => {
     const session = appSession.current;
     if (!session) return;
@@ -281,11 +309,14 @@ export default function CreateSaleScreen() {
   useEffect(() => {
     const session = appSession.current;
     if (!session || !draftReady || draftCandidate || loading || saving || receiptVisible || !(Object.keys(quantities).length || customerId || referenceImage)) return;
-    const draft: TransactionDraft = { version: 1, kind: 'sale', requestId: saveRequestId, updatedAt: new Date().toISOString(), contactId: customerId, contactName: selectedCustomer?.name ?? '', quantities, prices, sellingUnits, selectedOptions, referenceImage, chargeGst: chargeGstOn, paymentMode, paidInput, dueDate, paymentMethod, step, outcome: saveOutcome };
-    const persist = () => { if (discardDraftWrites.current) return; void saveDraft(session, draft).catch(() => setDraftStorageError('Could not save this draft on your device. Keep this screen open.')); };
-    const timer = setTimeout(persist, 350);
-    return () => { clearTimeout(timer); persist(); };
-  }, [referenceImage, draftReady, draftCandidate, loading, saving, receiptVisible, quantities, prices, sellingUnits, selectedOptions, customerId, selectedCustomer?.name, chargeGstOn, paymentMode, paidInput, dueDate, paymentMethod, step, saveRequestId, saveOutcome]);
+    const draft: TransactionDraft = { version: 1, kind: 'sale', requestId: saveRequestId, updatedAt: new Date().toISOString(), contactId: customerId, contactName: selectedCustomer?.name ?? '', quantities, prices, editedPricesOnly: true, sellingUnits, selectedOptions, referenceImage, chargeGst: chargeGstOn, ...(discountValue ? { discountMode, discountValue } : {}), ...(saleDay ? { billDay: saleDay } : {}), paymentMode, paidInput, dueDate, paymentMethod, step, outcome: saveOutcome };
+    pendingDraft.current = draft;
+    // Debounced: typing writes once it pauses; leaving the screen flushes the last draft below.
+    const timer = setTimeout(flushDraft, 350);
+    return () => clearTimeout(timer);
+  }, [referenceImage, draftReady, draftCandidate, loading, saving, receiptVisible, quantities, prices, sellingUnits, selectedOptions, customerId, selectedCustomer?.name, chargeGstOn, discountMode, discountValue, saleDay, paymentMode, paidInput, dueDate, paymentMethod, step, saveRequestId, saveOutcome]);
+  // Flush once, when the screen closes.
+  useEffect(() => () => flushDraft(), []);
 
   // Applies a glass-calculator result when returning from the calculator.
   useFocusEffect(useCallback(() => {
@@ -294,7 +325,7 @@ export default function CreateSaleScreen() {
   }, []));
 
   const changeQuantity = (productId: string, value: string) => {
-    if (!/^\d*(?:\.\d{0,3})?$/.test(value)) return;
+    if (!/^\d{0,9}(?:\.\d{0,3})?$/.test(value)) return;
     setQuantities((current) => ({ ...current, [productId]: value }));
     clearErrorOnEdit();
   };
@@ -302,6 +333,7 @@ export default function CreateSaleScreen() {
   const changePrice = (productId: string, value: string) => {
     if (!/^\d{0,10}(?:\.\d{0,2})?$/.test(value)) return;
     setPrices((current) => ({ ...current, [productId]: value }));
+    setRepeatPriceNotes((current) => { if (!current[productId]) return current; const next = { ...current }; delete next[productId]; return next; });
     clearErrorOnEdit();
   };
 
@@ -340,7 +372,7 @@ export default function CreateSaleScreen() {
         customerId,
         referenceImage,
         paymentMethod,
-        saleDate: new Date().toISOString(),
+        saleDate: saleDay ? dayToTimestamp(saleDay) : new Date().toISOString(),
         items: saleItems.map(({ product, quantity, price, unit, option }) => ({
           productId: product.id,
           unit,
@@ -349,7 +381,7 @@ export default function CreateSaleScreen() {
           sellingPrice: price.toFixed(2),
         })),
       });
-      discardDraftWrites.current = true;
+      stopDraftWrites();
       await clearDraft(session, 'sale').catch(() => setDraftStorageError('Transaction saved, but the draft could not be cleared. Check Activity before restoring it.'));
       const refreshedInventory = await fetchInventory(session).catch(() => null);
       if (refreshedInventory) savedBalancesForNext.current = Object.fromEntries(refreshedInventory.map((item) => [item.productId, Number(item.quantity)]));
@@ -427,17 +459,17 @@ export default function CreateSaleScreen() {
             <BackButton onPress={goBack} style={styles.backButton} />
             <View style={styles.headerCopy}>
               <Text style={styles.title}>{step === 3 ? 'Review sale' : repeatSaleId ? 'Repeat sale' : 'New sale'}</Text>
-              {step === 3 ? <Text style={styles.subtitle}>{`DRAFT · ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}`}</Text> : null}
+              {step === 3 ? <Text style={styles.subtitle}>{`DRAFT · ${(saleDay ? new Date(`${saleDay}T12:00:00`) : new Date()).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}`}</Text> : null}
             </View>
             {hasChanges ? <Pressable accessibilityRole="button" accessibilityLabel="Discard sale" disabled={saving} onPress={() => { if (!submitting.current) setLeaveConfirm(true); }} style={styles.discardButton}><Text style={styles.discardText}>Discard</Text></Pressable> : <View style={styles.discardButton} />}
           </View>
-          <View style={styles.steps}>
+          <View accessibilityRole="tablist" style={styles.steps}>
             {(['Items & quantities', 'Review'] as const).map((label, index) => {
               const value = (index === 0 ? 1 : 3) as 1 | 3;
               const completed = step > value;
               const active = step === value;
               return (
-                <Pressable key={label} onPress={() => { if (value < step) setStep(value); }} style={styles.step}>
+                <Pressable key={label} accessibilityRole="tab" accessibilityLabel={`Step ${index + 1} of 2: ${label}${completed ? ', done' : ''}`} accessibilityState={{ selected: active, disabled: value >= step && !active }} onPress={() => { if (value < step) setStep(value); }} style={styles.step}>
                   <View style={[styles.stepNumber, active && styles.stepActive, completed && styles.stepComplete]}>
                     <Text style={[styles.stepNumberText, (active || completed) && styles.stepNumberTextActive]}>{completed ? '✓' : value}</Text>
                   </View>
@@ -448,7 +480,9 @@ export default function CreateSaleScreen() {
           </View>
         </View>
 
-        <ScrollView pointerEvents={saving ? 'none' : 'auto'} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {/* Edge-to-edge Android no longer shrinks the window for the keyboard, so padding is applied on both platforms. */}
+        <KeyboardAvoidingView style={styles.fill} behavior="padding">
+        <ScrollView pointerEvents={saving ? 'none' : 'auto'} style={styles.fill} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {draftStorageError ? <Text accessibilityRole="alert" style={styles.error}>{draftStorageError}</Text> : null}
           {draftCandidate ? <View style={styles.reviewCard}><Text style={styles.sectionTitle}>Continue your saved draft?</Text><Text style={styles.productMeta}>{draftCandidate.contactName || 'No contact selected'} · {Object.keys(draftCandidate.quantities).length} items · {formatDateTime(draftCandidate.updatedAt)}</Text><View style={{ flexDirection: 'row', gap: 18, marginTop: 12 }}><Pressable accessibilityRole="button" onPress={restoreDraft} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.changeText}>Restore draft</Text></Pressable><Pressable accessibilityRole="button" onPress={() => void discardStoredDraft()} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.changeText}>Discard saved draft</Text></Pressable></View></View> : null}
           <TransactionSaveNotice kind="sale" saving={saving} outcome={saveOutcome} error={error} onEdit={() => setStep(1)} onActivity={() => router.push('/(tabs)/activity')} />
@@ -456,7 +490,7 @@ export default function CreateSaleScreen() {
             <View style={styles.selectedCustomer}>
               <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.customerGlyph}>♙</Text>
               <Text numberOfLines={1} style={styles.selectedCustomerName}>Customer · {selectedCustomer.name}</Text>
-              <Pressable onPress={() => { setCustomerSearch(''); setShowAllCustomers(false); setShowCustomerPicker(true); }}><Text style={styles.changeText}>Change</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Change customer, now ${selectedCustomer.name}`} hitSlop={8} onPress={() => { setCustomerSearch(''); setShowAllCustomers(false); setShowCustomerPicker(true); }} style={styles.changeLink}><Text style={styles.changeText}>Change</Text></Pressable>
             </View>
           ) : (
             <View style={styles.customerSection}>
@@ -466,7 +500,7 @@ export default function CreateSaleScreen() {
               {customerSearch.trim() || showAllCustomers ? (
                 <View style={styles.customerDropdown}>
                   <ScrollView style={styles.customerResults} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                    {filteredCustomers.map((customer) => {
+                    {shownCustomers.shown.map((customer) => {
                       const selected = customer.id === customerId;
                       return (
                         <Pressable accessibilityRole="button" key={customer.id} onPress={() => { setCustomerId(customer.id); setCustomerSearch(''); setShowAllCustomers(false); setShowCustomerPicker(false); }} style={[styles.customerOption, selected && styles.customerOptionSelected]}>
@@ -479,6 +513,7 @@ export default function CreateSaleScreen() {
                         </Pressable>
                       );
                     })}
+                    {shownCustomers.hidden ? <Text style={styles.customerEmpty}>{moreResultsHint(shownCustomers.hidden)}</Text> : null}
                     {!filteredCustomers.length ? (
                       <>
                         <Text style={styles.customerEmpty}>{customerSearch.trim() ? 'No customer found.' : 'No customers yet. Search a name to add a customer.'}</Text>
@@ -502,15 +537,20 @@ export default function CreateSaleScreen() {
               </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryList}>
                 {categories.map((value) => (
-                  <Pressable key={value} onPress={() => setCategory(value)} style={[styles.categoryChip, category === value && styles.categorySelected]}>
+                  <Pressable key={value} accessibilityRole="button" accessibilityLabel={`Category ${value}`} accessibilityState={{ selected: category === value }} onPress={() => setCategory(value)} style={[styles.categoryChip, category === value && styles.categorySelected]}>
                     <Text style={[styles.categoryText, category === value && styles.categoryTextSelected]}>{value}</Text>
                   </Pressable>
                 ))}
               </ScrollView>
+              <View style={styles.searchOptions}>
+                <Pressable accessibilityRole="switch" accessibilityLabel="Search only products in stock" accessibilityState={{ checked: stockOnly }} onPress={() => setStockOnly((current) => !current)} style={[styles.stockOnly, stockOnly && styles.stockOnlyActive]}>
+                  <Text style={[styles.stockOnlyText, stockOnly && styles.stockOnlyTextActive]}>{stockOnly ? '✓ Search: in stock only' : 'Search: all products'}</Text>
+                </Pressable>
+              </View>
               <Pressable accessibilityRole="button" onPress={() => { setProductSearch(''); setShowAllProducts((current) => !current); }} style={styles.textButton}><Text style={styles.textButtonLabel}>{showAllProducts ? 'Hide products' : category === 'All' ? 'Show all products' : `Show all products in ${category}`}</Text></Pressable>
               {productSearch.trim() || showAllProducts ? <View style={styles.suggestionDropdown}>
                 <ScrollView style={{ maxHeight: 260 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-                  {filteredProducts.map((product) => {
+                  {shownProducts.shown.map((product) => {
                     const added = Object.prototype.hasOwnProperty.call(quantities, product.id);
                     return <Pressable key={product.id} accessibilityRole="button" accessibilityLabel={`Select ${product.name}`} onPress={() => { if (!added) toggleProduct(product); else setQuantities((current) => { const next = { ...current }; const quantity = next[product.id]; delete next[product.id]; return { ...next, [product.id]: quantity }; }); setProductSearch(''); }} style={styles.suggestionRow}>
                       <ProductThumbnail uri={product.imageThumbnail} />
@@ -518,14 +558,12 @@ export default function CreateSaleScreen() {
                       <Text style={styles.changeText}>{added ? 'Added ✓' : formatMoney(Number(product.sellingPrice))}</Text>
                     </Pressable>;
                   })}
+                  {shownProducts.hidden ? <Text style={[styles.helperText, { padding: 14 }]}>{moreResultsHint(shownProducts.hidden)}</Text> : null}
                   {!filteredProducts.length ? <Text style={[styles.helperText, { padding: 14 }]}>No matching products. Try another search or category.</Text> : null}
                 </ScrollView>
               </View> : null}
               <View style={styles.sectionHeading}>
                 <Text style={styles.sectionTitle}>{`Sale items · ${saleItems.length}`}</Text>
-                <Pressable onPress={() => setStockOnly((current) => !current)} style={[styles.stockOnly, stockOnly && styles.stockOnlyActive]}>
-                  <Text style={[styles.stockOnlyText, stockOnly && styles.stockOnlyTextActive]}>☷  {stockOnly ? 'In stock only' : 'All stock'}</Text>
-                </Pressable>
               </View>
               {saleItems.map(({ product }) => {
                 const selected = Object.prototype.hasOwnProperty.call(quantities, product.id);
@@ -533,7 +571,7 @@ export default function CreateSaleScreen() {
                 const option = product.sellingOptions?.find((entry) => entry.id === selectedOptions[product.id]);
                 const unit = option?.unit ?? sellingUnits[product.id] ?? product.unit;
                 const price = Number(option?.sellingPrice ?? prices[product.id] ?? product.sellingPrice);
-                const invalidMessage = selected ? quantityError(product, quantity) : null;
+                const invalidMessage = selected ? quantityError(product, quantity) || (option ? '' : priceError(price)) : null;
                 return (
                   <View key={product.id} style={[styles.quantityCard, invalidMessage && styles.quantityCardInvalid]}>
                     <View style={styles.productHeader}>
@@ -583,10 +621,11 @@ export default function CreateSaleScreen() {
                       </View>
                       <View style={styles.priceField}>
                         <Text style={styles.fieldLabel}>{option ? 'Price per option' : `Sell rate / ${formatUnitLabel(unit)}`}</Text>
-                        <TextInput accessibilityLabel={`${product.name} selling price`} editable={!option} value={option?.sellingPrice ?? prices[product.id] ?? ''} onChangeText={(value) => changePrice(product.id, value)} placeholder="0.00" keyboardType="decimal-pad" style={styles.priceInput} />
+                        <TextInput accessibilityLabel={`${product.name} selling price`} editable={!option} value={option?.sellingPrice ?? prices[product.id] ?? String(product.sellingPrice)} onChangeText={(value) => changePrice(product.id, value)} placeholder="0.00" keyboardType="decimal-pad" style={styles.priceInput} />
                       </View>
                     </View>
-                    {invalidMessage ? <Text style={styles.invalidText}>{invalidMessage}</Text> : null}
+                    {invalidMessage ? <Text accessibilityLiveRegion="polite" style={styles.invalidText}>{invalidMessage}</Text> : null}
+                    {repeatPriceNotes[product.id] ? <Text style={styles.helperText}>{repeatPriceNotes[product.id]}</Text> : null}
                     {product.unit === 'SQUARE_FOOT' ? (
                       <Pressable onPress={() => router.push(`/calculator/glass?productId=${encodeURIComponent(product.id)}&for=sale`)} style={styles.measureLink}>
                         <Text style={styles.measureText}>Calculate from glass dimensions ›</Text>
@@ -629,6 +668,11 @@ export default function CreateSaleScreen() {
                   </Text>
                 </View>
               ))}
+              <View style={styles.reviewCard}>
+                <Text style={styles.sectionTitle}>Sale date</Text>
+                <Text style={styles.helperText}>Leave as today unless you are entering an older bill.</Text>
+                <DatePicker value={saleDay || dateKey(new Date())} onChange={(value) => setSaleDay(value === dateKey(new Date()) ? '' : value)} maximumDate={dateKey(new Date())} title="Select sale date" clearLabel="Use today" style={{ marginTop: 10 }} />
+              </View>
               <SaleReferencePhoto value={referenceImage} onBusy={setPhotoBusy} onChange={(value) => { setReferenceImage(value); clearErrorOnEdit(); }} disabled={saving} />
                <TransactionFinanceFields kind="sale" subtotal={subtotal} tax={taxTotal} total={total} chargeGst={chargeGst} gstSwitch={<ChargeGstSwitch kind="sale" value={chargeGst} onChange={setChargeGstOn} shop={shop} disabled={saving} />} discount={{ mode: discountMode, value: discountValue, amount: discountTotal, error: discountProblem, onMode: (value) => { setDiscountMode(value); setDiscountValue(''); }, onValue: setDiscountValue }} mode={paymentMode} onMode={setPaymentMode} paid={paidInput} onPaid={setPaidInput} dueDate={dueDate} onDueDate={setDueDate} method={paymentMethod} onMethod={(value) => setPaymentMethod(value as PaymentMethod)} />
               {walkInCredit ? <FormError message={WALK_IN_PAYMENT_MESSAGE} /> : null}
@@ -648,15 +692,16 @@ export default function CreateSaleScreen() {
             </Pressable>
           )}
         </View>
+        </KeyboardAvoidingView>
 
         <Modal statusBarTranslucent visible={receiptVisible} animationType="slide" onRequestClose={() => { setReceiptVisible(false); router.back(); }}>
-          {receiptData ? <TransactionReceipt inModal data={receiptData} onBack={() => { setReceiptVisible(false); router.back(); }} onView={() => { setReceiptVisible(false); router.replace(`/sale/${receiptData.id}`); }} onNew={() => { discardDraftWrites.current = false; setReceiptVisible(false); router.replace(`/sale/create`); setQuantities({}); setReferenceImage(undefined); setStep(1); setReceiptData(null); setSaveOutcome(null); setSaveRequestId(requestKey()); setPaymentMode('full'); setPaidInput(''); setDueDate(''); setDiscountMode('amount'); setDiscountValue(''); setChargeGstOn(false); setSelectedOptions({}); setSellingUnits({}); setUnitPrices({}); setPrices(Object.fromEntries(products.map((product) => [product.id, String(product.sellingPrice)]))); setPaymentMethod('CASH'); setShowAllProducts(false); setProductSearch(''); setCustomerId(''); setCustomerSearch(''); setShowAllCustomers(false); setShowCustomerPicker(true); if (savedBalancesForNext.current) setStock(savedBalancesForNext.current); }} /> : null}
+          {receiptData ? <TransactionReceipt inModal data={receiptData} onBack={() => { setReceiptVisible(false); router.back(); }} onView={() => { setReceiptVisible(false); router.replace(`/sale/${receiptData.id}`); }} onNew={() => { discardDraftWrites.current = false; setReceiptVisible(false); router.replace(`/sale/create`); setQuantities({}); setReferenceImage(undefined); setStep(1); setReceiptData(null); setSaveOutcome(null); setSaveRequestId(requestKey()); setPaymentMode('full'); setPaidInput(''); setDueDate(''); setDiscountMode('amount'); setDiscountValue(''); setChargeGstOn(false); setSelectedOptions({}); setSellingUnits({}); setUnitPrices({}); setPrices({}); setRepeatPriceNotes({}); setSaleDay(''); setPaymentMethod('CASH'); setShowAllProducts(false); setProductSearch(''); setCustomerId(''); setCustomerSearch(''); setShowAllCustomers(false); setShowCustomerPicker(true); if (savedBalancesForNext.current) setStock(savedBalancesForNext.current); }} /> : null}
         </Modal>
         <ConfirmationDialog
           visible={leaveConfirm}
           {...discardBillDialog('sale', { contactName: selectedCustomer?.name, itemCount: saleItems.length, hasFile: Boolean(referenceImage) })}
           onCancel={() => setLeaveConfirm(false)}
-          onConfirm={() => { discardDraftWrites.current = true; if (appSession.current) void clearDraft(appSession.current, 'sale'); setLeaveConfirm(false); router.back(); }}
+          onConfirm={() => { stopDraftWrites(); if (appSession.current) void clearDraft(appSession.current, 'sale'); setLeaveConfirm(false); router.back(); }}
         />
       </View>
     </AppScreen>
@@ -676,6 +721,9 @@ const styles = StyleSheet.create({
   optionRadioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#176B50' },
 
   centered: { justifyContent: 'center', alignItems: 'center', gap: 12 },
+  fill: { flex: 1 },
+  changeLink: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+  searchOptions: { flexDirection: 'row', justifyContent: 'flex-start', marginBottom: 2 },
   screen: { flex: 1, backgroundColor: '#F5F5F5' },
   header: { backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E1E1E1' },
   headerTop: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 },
@@ -730,7 +778,7 @@ const styles = StyleSheet.create({
   categoryText: { color: '#737B77', fontSize: 12, fontWeight: '600' },
   categoryTextSelected: { color: '#FFFFFF', fontWeight: '700' },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 3, marginBottom: 10 },
-  stockOnly: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E1E1E1' },
+  stockOnly: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E1E1E1' },
   stockOnlyActive: { backgroundColor: '#E7F2ED', borderColor: '#E7F2ED' },
   stockOnlyText: { color: '#737B77', fontSize: 10, fontWeight: '700' },
   stockOnlyTextActive: { color: '#176B50' },

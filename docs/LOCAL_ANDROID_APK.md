@@ -1,6 +1,6 @@
 # Local-only Android APK
 
-Build with `npm --prefix apps/mobile run build:apk:local` after setting `ANDROID_HOME` to an Android SDK installation. The script sets `EXPO_PUBLIC_LOCAL_ONLY=true` for native generation and JavaScript bundling, then writes `builds/invento-local-only.apk`. It packages both ARM64 and ARMv7 and uses Expo's generated development signing key for sideload testing; this is not a Play Store signing setup.
+Build with `npm --prefix apps/mobile run build:apk:local` after setting `ANDROID_HOME` to an Android SDK installation. The script sets `EXPO_PUBLIC_LOCAL_ONLY=true` for native generation and JavaScript bundling, then writes `builds/invento-local-only.apk`. It packages both ARM64 and ARMv7 and signs with the upload key from `~/.invento/keys/upload-key.properties` (or `INVENTO_UPLOAD_PROPERTIES`). Without the upload key the build stops; for a sideload-only test APK signed with the development key, run it with `INVENTO_ALLOW_DEBUG_SIGNED=1`. A debug-signed APK is not a Play Store signing setup.
 
 The app opens local business setup without a cloud login. Products, contacts, opening stock, bills and payments are stored in private SQLite storage, with local photos in the application's document directory. Closing/reopening the app retains these records. Android internet permission and automatic cloud backups are disabled for this build. Manual share actions still open an external app at the user's request. Uninstalling the app or clearing its data removes its local records.
 

@@ -79,6 +79,24 @@ export async function deleteAccountWithPassword(email: string, password: string)
   }).catch((error) => { throw new Error(networkErrorMessage(error)); });
   return parse(response);
 }
+/** Emails a password reset code. The server answers the same whether or not the email has an account. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await parse<{ sent: true }>(
+    await send("/auth/password-reset/send", { method: "POST", body: JSON.stringify({ email: email.trim() }) }),
+  );
+}
+/** Sets a new password with the emailed code and signs in (every other session ends). */
+export const resetPassword = singleFlight(
+  async (email: string, code: string, newPassword: string): Promise<PanelAccess> =>
+    startSession(
+      await parse<{ accessToken: string; refreshToken: string }>(
+        await send("/auth/password-reset/confirm", {
+          method: "POST",
+          body: JSON.stringify({ email: email.trim(), code: code.trim(), newPassword }),
+        }),
+      ),
+    ),
+);
 // An account without a shop is let in too: it can only open shop setup.
 async function startSession(session: {
   accessToken: string;

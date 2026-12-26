@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { requireBusinessMembership, supportAccess } from './business-access.js';
 import { AuthController } from './auth.controller.js';
+import { AuthRateLimiter } from './auth-rate-limit.js';
 import type { Request } from 'express';
 
 function database(
@@ -91,7 +92,7 @@ describe('Shop panel access boundaries', () => {
   });
   it('discovers only active owned shops and returns platform access independently', async () => {
     const db = database(null);
-    const controller = new AuthController({} as never, db as never);
+    const controller = new AuthController({} as never, db as never, new AuthRateLimiter(), {} as never);
     const result = await controller.panelAccess({
       user: { id: 'owner' },
     } as Request);

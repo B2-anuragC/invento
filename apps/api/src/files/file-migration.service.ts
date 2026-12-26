@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { FilesService } from './files.service.js';
@@ -37,7 +37,8 @@ export class FileMigrationService implements OnModuleInit {
       for (const row of rows) {
         const attachment = row.attachment as { name?: string; mimeType?: string; base64?: string } | null;
         if (attachment?.base64) {
-          const file = await this.files.store(row.businessId, { name: attachment.name!, mimeType: attachment.mimeType!, base64: attachment.base64 }, 'purchase');
+          const file = await this.legacyAttachment(row.businessId, { name: attachment.name!, mimeType: attachment.mimeType!, base64: attachment.base64 });
+          if (!file) continue;
           await this.prisma.purchase.update({ where: { id: row.id }, data: { attachment: { name: file.name, mimeType: file.mimeType, url: file.url, thumbnailUrl: file.thumbnailUrl } } }); converted++;
         }
       }
@@ -56,6 +57,15 @@ export class FileMigrationService implements OnModuleInit {
     }
     if (converted) this.logger.log(`Moved ${converted} legacy uploads to physical file storage.`);
   }
+  /** Older attachments may be of a type that is no longer accepted: leave those rows as they are rather than stopping start-up. */
+  private async legacyAttachment(businessId: string, file: { name: string; mimeType: string; base64: string }) {
+    try { return await this.files.store(businessId, file, 'purchase'); }
+    catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+      this.logger.warn(`Left a legacy purchase attachment in place: ${error.message}`);
+      return null;
+    }
+  }
   private async convert(businessId: string, value: unknown): Promise<unknown> {
     if (Array.isArray(value)) return Promise.all(value.map((entry) => this.convert(businessId, entry)));
     if (!value || typeof value !== 'object') return value;
@@ -65,7 +75,8 @@ export class FileMigrationService implements OnModuleInit {
     }
     if (typeof record.referenceImage === 'string' && record.referenceImage.startsWith('data:')) record.referenceImage = (await this.files.image(businessId, record.referenceImage, 'sale')).url;
     if (typeof record.base64 === 'string' && typeof record.name === 'string' && typeof record.mimeType === 'string') {
-      const file = await this.files.store(businessId, { name: record.name, mimeType: record.mimeType, base64: record.base64 }, 'purchase');
+      const file = await this.legacyAttachment(businessId, { name: record.name, mimeType: record.mimeType, base64: record.base64 });
+      if (!file) return record;
       return { name: file.name, mimeType: file.mimeType, url: file.url, thumbnailUrl: file.thumbnailUrl };
     }
     for (const key of Object.keys(record)) if (typeof record[key] === 'object') record[key] = await this.convert(businessId, record[key]);

@@ -7,6 +7,7 @@ import { ShopWorkspace } from "./shop";
 import { platformPageTitle, signedOutPageTitle } from "./page-title";
 import { AuthLayout, RegisterPage, ShopSetupPage } from "./onboarding";
 import { DeleteAccountPage } from "./delete-account";
+import { ResetPasswordPage } from "./reset-password";
 import { entryRoute, guardRoute } from "./registration";
 import "./style.css";
 
@@ -50,6 +51,16 @@ function App() {
   };
   // Open to anyone, signed in or not: the account deletion link for Google Play.
   if (route === "/delete-account") return <DeleteAccountPage />;
+  if (!access && route === "/reset-password")
+    return (
+      <ResetPasswordPage
+        onSignedIn={(panel) => {
+          setError("");
+          setAccess(panel);
+          location.hash = entryRoute(panel);
+        }}
+      />
+    );
   if (!access && shown === "/register")
     return (
       <RegisterPage
@@ -104,6 +115,9 @@ function App() {
               required
             />
           </label>
+          <p className="form-switch fine">
+            <a href="#/reset-password">Forgot password?</a>
+          </p>
           {error && (
             <p role="alert" className="error">
               {error}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countedAmount, netAmount, saleDiscountInput, transactionTotals, paymentBalance, validDueDate } from './transaction-accounting';
+import { countedAmount, netAmount, remainingPaise, saleDiscountInput, toPaise, transactionTotals, paymentBalance, validDueDate } from './transaction-accounting';
 describe('Transaction accounting preview', () => {
   it('preserves decimal quantities and rounds each tax line', () => {
     expect(transactionTotals([{ quantity: 0.8, price: 50, product: { gstRate: '18' } }, { quantity: 2, price: 40, product: { gstRate: '5' } }])).toEqual({ subtotal: 120, discount: 0, tax: 11.2, total: 131.2 });
@@ -28,6 +28,18 @@ describe('Transaction accounting preview', () => {
     expect(transactionTotals(items, { discountAmount: '0.01' })).toEqual({ subtotal: 1200, discount: 0.01, tax: 190, total: 1389.99 });
   });
 
+  it('compares money in paise so the exact remaining balance can be paid', () => {
+    expect(100.3 - 50.1).not.toBe(50.2);
+    expect(remainingPaise('100.30', '50.10')).toBe(5020);
+    expect(toPaise('50.20')).toBe(remainingPaise('100.30', '50.10'));
+    expect(remainingPaise('10.00', '12.00')).toBe(0);
+    expect(remainingPaise(0.3, 0.1)).toBe(20);
+  });
+  it('treats a quantity too large for exact maths as unusable instead of crashing', () => {
+    // 22 digits typed into a quantity: toFixed() gives "1.2345678901234568e+21", which BigInt cannot read.
+    expect(() => transactionTotals([{ quantity: 1234567890123456789012, price: 10, product: { gstRate: '18' } }])).not.toThrow();
+    expect(() => transactionTotals([{ quantity: 1, price: 1e21, product: { gstRate: '18' } }])).not.toThrow();
+  });
   it('rounds each line half-up to the paisa like the API', () => {
     expect(transactionTotals([{ quantity: 0.125, price: 0.12, product: { gstRate: '18' } }])).toEqual({ subtotal: 0.02, discount: 0, tax: 0, total: 0.02 });
     expect(transactionTotals([{ quantity: 3, price: 33.33, product: { gstRate: '12.5' } }])).toEqual({ subtotal: 99.99, discount: 0, tax: 12.5, total: 112.49 });

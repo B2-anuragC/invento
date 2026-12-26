@@ -146,6 +146,10 @@ Your day, simplified.</Text>
             returnKeyType="go" onSubmitEditing={handleSignIn}
           />
 
+          <Text accessibilityRole="link" style={styles.forgot} onPress={() => router.push({ pathname: '/auth/reset-password', params: email.trim() ? { email: email.trim() } : {} })}>
+            Forgot password?
+          </Text>
+
           <ActionButton fullWidth title={loading ? 'Signing in...' : 'Sign in'} onPress={handleSignIn} disabled={loading} />
 
           <View style={styles.secondaryRow}>
@@ -238,6 +242,15 @@ const styles = StyleSheet.create({
   },
   secondaryRow: {
     marginTop: 12,
+  },
+  forgot: {
+    alignSelf: 'flex-end',
+    marginTop: -8,
+    marginBottom: 16,
+    paddingVertical: 4,
+    color: '#176B50',
+    fontSize: 13,
+    fontWeight: '700',
   },
   guest: {
     marginTop: 20,

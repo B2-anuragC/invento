@@ -30,7 +30,7 @@ vi.mock('expo-image-manipulator', () => ({
     };
   } },
 }));
-import { configureFileStorage, storePickedFile, resolveLocalFile, resolveUploadPayload } from './file-storage';
+import { configureFileStorage, storePickedFile, resolveLocalFile, resolveUploadPayload, whileMovingFiles } from './file-storage';
 
 describe('Native physical uploads', () => {
   const session = { user: { id: 'user-a' }, businessId: 'business-a' } as AppSession;
@@ -55,6 +55,15 @@ describe('Native physical uploads', () => {
     expect(payload).toEqual({ payload: { imageOriginal: remote.url, imageThumbnail: remote.thumbnailUrl } });
     expect(transport).toHaveBeenCalledTimes(1);
     await expect(resolveLocalFile(picked.url, { ...session, businessId: 'other-business' })).rejects.toThrow('another business');
+  });
+  it('uploads a guest shop\'s files with the account session only while the shop is moving', async () => {
+    const picked = await storePickedFile({ uri: 'file:///picked/photo.png', name: 'photo.png', mimeType: 'image/png' }, 'product');
+    const account = { user: { id: 'account-user' }, businessId: 'new-business' } as AppSession;
+    await expect(resolveLocalFile(picked.url, account)).rejects.toThrow('another business');
+    expect(await whileMovingFiles({ userId: 'user-a', businessId: 'business-a' }, () => resolveLocalFile(picked.url, account))).toEqual(remote);
+    // After the move the allowance is gone again, even for a file not yet uploaded.
+    const second = await storePickedFile({ uri: 'file:///picked/other.png', name: 'other.png', mimeType: 'image/png' }, 'product');
+    await expect(resolveLocalFile(second.url, account)).rejects.toThrow('another business');
   });
   it('keeps PDF bytes and a physical document preview until upload', async () => {
     disk.set('file:///picked/bill.pdf', 'pdf-bytes');

@@ -3,8 +3,9 @@ import { Ionicons } from '@/components/ui/icon';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StoredImage } from '@/components/stored-image';
 import { fileSource } from '@/services/file-storage';
-import { ListingLayout, ListingViewButton, type ListingView } from '@/components/listing-layout';
-import { ChipRow, FilterButton, HeaderIconButton, ListHeader, SearchField, StickyBar, screenStyles } from '@/components/screen-heading';
+import { ListingRow, ListingViewButton, StickyBarList, useListingGrid, type ListingView } from '@/components/listing-layout';
+import { chunkRows } from '@/services/list-rows';
+import { ChipRow, FilterButton, HeaderIconButton, ListHeader, SearchField, StickyBar } from '@/components/screen-heading';
 import { catalogFilterChips, filterButtonLabels } from '@/services/list-header';
 import { ProductThumbnail } from '@/components/product-photo';
 import { placeFirst, productInitials, readCatalogView, saveCatalogView, stockBadge } from '@/services/catalog-view';
@@ -29,8 +30,6 @@ const sectionLabels: Record<ProductSection, string> = {
 export default function ProductsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const openFilters = () => { Keyboard.dismiss(); setShowFilters(true); };
-  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
   const [listingView, setListingView] = useState<ListingView>('list');
   const isGrid = listingView === 'grid';
   const [added, setAdded] = useState<{ id: string; notice: string } | null>(null);
@@ -51,6 +50,8 @@ export default function ProductsScreen() {
   const loadedStatus = useRef<string | null>(null);
   const [error, setError] = useState('');
   const [salesError, setSalesError] = useState('');
+  const openFilters = () => { Keyboard.dismiss(); setShowFilters(true); };
+  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
 
   useEffect(() => {
     const session = appSession.current;
@@ -177,42 +178,9 @@ export default function ProductsScreen() {
   };
   const filterCount = Number(category !== 'All') + Number(stockFilter !== 'all') + Number(unitFilter !== 'All') + Number(status !== 'ACTIVE');
 
-  return (
-    <AppScreen>
-      <ScrollView contentContainerStyle={screenStyles.listContent} keyboardShouldPersistTaps="handled" stickyHeaderIndices={[1]}>
-        <ListHeader title="Catalog" actions={<>
-          <ListingViewButton value={listingView} onChange={changeView} gridName="tile" />
-          <HeaderIconButton permission="products.create" variant="primary" icon="add" text="Add" label="Add product" onPress={() => router.push('/product/new')} />
-        </>} />
-        <StickyBar>
-          <SearchField accessibilityLabel="Search products" value={search} onChangeText={setSearch} placeholder="Name, SKU or barcode" trailing={<FilterButton text={filterButtonLabels(filterCount).text} accessibilityLabel={`Filters and sorting${filterCount ? `, ${filterCount} active filters` : ''}`} active={filterCount > 0} onPress={openFilters} />} />
-          {categories.length > 1 || sheetChips.length ? <ChipRow label={categories.length > 1 ? 'Categories' : 'Filters that are on'} options={categories.length > 1 ? categories.map((value) => ({ key: value, label: value, accessibilityLabel: `Category: ${value}`, selected: category === value, onPress: () => setCategory(value) })) : []} clearable={sheetChips} onClear={clearSheetFilter} /> : null}
-          <View style={styles.resultsBar}>
-            <Text style={styles.resultCount}>{loading ? 'Loading products…' : `${plural(filteredProducts.length, 'product')}${categories.length > 1 ? ` · ${plural(categories.length - 1, 'category', 'categories')}` : ''}`}{status === 'INACTIVE' ? ' · Inactive' : ''}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Change product grouping and sort" onPress={openFilters} style={styles.browseButton}><Text style={styles.linkText}>{sortByPrice ? 'Price ↑' : section === 'frequent' ? 'Frequent' : sectionLabels[section]}</Text><Ionicons name="chevron-down" size={14} color="#176B50" /></Pressable>
-          </View>
-        </StickyBar>
-        {added ? (
-          <View accessibilityRole="alert" style={styles.addedNotice}>
-            <Ionicons name="checkmark-circle" size={20} color="#0F766E" />
-            <Text style={styles.addedNoticeText}>{added.notice}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss notice" onPress={() => setAdded(null)} style={styles.clearButton}><Ionicons name="close" size={18} color="#0F766E" /></Pressable>
-          </View>
-        ) : null}
-        {loading ? <ActivityIndicator color={appColors.primary} style={styles.stateMessage} /> : null}
-        {!loading && error ? <Text style={styles.errorMessage}>{error}</Text> : null}
-        {salesError ? <Text style={styles.activityMessage}>{salesError}</Text> : null}
-        {!loading && !error && filteredProducts.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>{section === 'favorites' && !search ? 'No favorites yet' : search || filterCount ? 'No matching products' : 'No products here yet'}</Text>
-            <Text style={styles.emptyCopy}>
-              {search || filterCount ? 'Try another search or clear your filters.' : section === 'favorites' ? 'Tap the heart on a product to save it here.' : 'Add products to your catalog to start managing stock.'}
-            </Text>
-            {filterCount ? <ActionButton title="Clear filters" variant="secondary" onPress={resetFilters} /> : null}
-            {!search && !filterCount && section !== 'favorites' ? <ActionButton permission="products.create" title="Add product" onPress={() => router.push('/product/new')} /> : null}
-          </View>
-        ) : null}
-        {!loading && !error ? <ListingLayout view={listingView} maxColumns={2}>{filteredProducts.map((product) => {
+  const grid = useListingGrid(listingView, 2);
+  const rows = useMemo(() => (!loading && !error ? chunkRows(filteredProducts, grid.columns) : []), [loading, error, filteredProducts, grid.columns]);
+  const renderProduct = (product: ProductRecord) => {
           const quantity = Number(inventory[product.id]?.quantity ?? 0);
           const low = quantity < Number(product.minimumStock);
           const isAdded = product.id === added?.id;
@@ -279,8 +247,52 @@ export default function ProductsScreen() {
               </Pressable>
             </View>
           );
-        })}</ListingLayout> : null}
-      </ScrollView>
+  };
+
+  return (
+    <AppScreen>
+      <StickyBarList
+        header={<ListHeader title="Catalog" actions={<>
+          <ListingViewButton value={listingView} onChange={changeView} gridName="tile" />
+          <HeaderIconButton permission="products.create" variant="primary" icon="add" text="Add" label="Add product" onPress={() => router.push('/product/new')} />
+        </>} />}
+        bar={<StickyBar>
+          <SearchField accessibilityLabel="Search products" value={search} onChangeText={setSearch} placeholder="Name, SKU or barcode" trailing={<FilterButton text={filterButtonLabels(filterCount).text} accessibilityLabel={`Filters and sorting${filterCount ? `, ${filterCount} active filters` : ''}`} active={filterCount > 0} onPress={openFilters} />} />
+          {categories.length > 1 || sheetChips.length ? <ChipRow label={categories.length > 1 ? 'Categories' : 'Filters that are on'} options={categories.length > 1 ? categories.map((value) => ({ key: value, label: value, accessibilityLabel: `Category: ${value}`, selected: category === value, onPress: () => setCategory(value) })) : []} clearable={sheetChips} onClear={clearSheetFilter} /> : null}
+          <View style={styles.resultsBar}>
+            <Text style={styles.resultCount}>{loading ? 'Loading products…' : `${plural(filteredProducts.length, 'product')}${categories.length > 1 ? ` · ${plural(categories.length - 1, 'category', 'categories')}` : ''}`}{status === 'INACTIVE' ? ' · Inactive' : ''}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Change product grouping and sort" onPress={openFilters} style={styles.browseButton}><Text style={styles.linkText}>{sortByPrice ? 'Price ↑' : section === 'frequent' ? 'Frequent' : sectionLabels[section]}</Text><Ionicons name="chevron-down" size={14} color="#176B50" /></Pressable>
+          </View>
+        </StickyBar>}
+        top={added || loading || error || salesError || filteredProducts.length === 0 ? <View>
+          {added ? (
+            <View accessibilityRole="alert" style={styles.addedNotice}>
+              <Ionicons name="checkmark-circle" size={20} color="#0F766E" />
+              <Text style={styles.addedNoticeText}>{added.notice}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Dismiss notice" onPress={() => setAdded(null)} style={styles.clearButton}><Ionicons name="close" size={18} color="#0F766E" /></Pressable>
+            </View>
+          ) : null}
+          {loading ? <ActivityIndicator color={appColors.primary} style={styles.stateMessage} /> : null}
+          {!loading && error ? <Text style={styles.errorMessage}>{error}</Text> : null}
+          {salesError ? <Text style={styles.activityMessage}>{salesError}</Text> : null}
+          {!loading && !error && filteredProducts.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>{section === 'favorites' && !search ? 'No favorites yet' : search || filterCount ? 'No matching products' : 'No products here yet'}</Text>
+              <Text style={styles.emptyCopy}>
+                {search || filterCount ? 'Try another search or clear your filters.' : section === 'favorites' ? 'Tap the heart on a product to save it here.' : 'Add products to your catalog to start managing stock.'}
+              </Text>
+              {filterCount ? <ActionButton title="Clear filters" variant="secondary" onPress={resetFilters} /> : null}
+              {!search && !filterCount && section !== 'favorites' ? <ActionButton permission="products.create" title="Add product" onPress={() => router.push('/product/new')} /> : null}
+            </View>
+          ) : null}
+        </View> : null}
+        onContentWidth={grid.onContentWidth}
+        data={rows}
+        // The column count is in the key so switching list/tile view rebuilds the rows cleanly.
+        keyExtractor={(row) => `${grid.columns}:${row.map((product) => product.id).join('|')}`}
+        initialNumToRender={8}
+        renderItem={(row) => <ListingRow cardWidth={grid.cardWidth}>{row.map(renderProduct)}</ListingRow>}
+      />
       <Modal visible={showFilters} transparent statusBarTranslucent animationType="slide" onRequestClose={() => setShowFilters(false)}>
         <View style={[styles.sheetBackdrop, { paddingTop: insets.top + 12 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss filters" style={StyleSheet.absoluteFill} onPress={() => setShowFilters(false)} />

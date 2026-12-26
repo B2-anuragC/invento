@@ -8,10 +8,25 @@ export type AllocatedDocumentNumber = { documentNumber: string; financialYear: s
 // rejected, because the bill date decides the invoice's financial year.
 const FUTURE_DATE_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
-export function assertNotFutureDated(date: Date, label: 'Sale' | 'Purchase' | 'Payment' | 'Return', now = Date.now()): void {
+export function assertNotFutureDated(date: Date, label: 'Sale' | 'Purchase' | 'Payment' | 'Return' | 'Cancellation' | 'Edit', now = Date.now()): void {
   if (date.getTime() > now + FUTURE_DATE_TOLERANCE_MS) {
     throw new BadRequestException(`${label} date is in the future. Check the device date and time.`);
   }
+}
+
+const indiaDayOf = (date: Date) => new Date(date.getTime() + 19_800_000).toISOString().slice(0, 10);
+
+/**
+ * When a cancellation or edit happened: the time the phone recorded it (it may
+ * reach the server hours later from the offline queue), or now. Not in the
+ * future, and not on a day before the bill.
+ */
+export function actionTime(value: string | undefined, billDate: Date, label: 'Cancellation' | 'Edit'): Date {
+  if (value === undefined) return new Date();
+  const at = new Date(value);
+  assertNotFutureDated(at, label);
+  if (indiaDayOf(at) < indiaDayOf(billDate)) throw new BadRequestException(`${label} date cannot be before the bill date. Check the device date and time.`);
+  return at;
 }
 
 /**

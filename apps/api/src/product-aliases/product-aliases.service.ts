@@ -40,11 +40,14 @@ export class ProductAliasesService {
   /**
    * Records names confirmed on a bill: a new name is added, the same product
    * again counts one more confirmation, another product replaces the meaning.
+   * Only people who may edit products can repoint a name the shop already
+   * uses; for anyone else the saved meaning stays and is returned unchanged.
    * Names for products not in this shop, or options the product does not have,
    * are skipped. Never blocks anything: the bill itself is already saved.
    */
   async learn(userId: string, businessId: string, learned: LearnedAlias[]): Promise<ProductAliasRecord[]> {
-    await requireBusinessPermission(this.prisma, userId, businessId, 'sales.create');
+    const access = await requireBusinessPermission(this.prisma, userId, businessId, 'sales.create');
+    const mayRepoint = access.permissions.includes('products.update');
     const entries = cleanLearnedAliases(learned);
     if (!entries.length) return [];
     const products = await this.prisma.product.findMany({
@@ -64,6 +67,8 @@ export class ProductAliasesService {
           saved.push(await tx.productAlias.create({ data: { businessId, productId: entry.productId, sellingOptionId, alias: entry.written, normalized: entry.normalized, source: 'SCAN', lastUsedAt: now, createdById: userId } }));
         } else if (current.productId === entry.productId && current.sellingOptionId === sellingOptionId) {
           saved.push(await tx.productAlias.update({ where: { id: current.id }, data: { timesConfirmed: { increment: 1 }, lastUsedAt: now } }));
+        } else if (!mayRepoint) {
+          saved.push(current);
         } else {
           saved.push(await tx.productAlias.update({ where: { id: current.id }, data: { productId: entry.productId, sellingOptionId, alias: entry.written, source: 'SCAN', timesConfirmed: 1, lastUsedAt: now } }));
         }

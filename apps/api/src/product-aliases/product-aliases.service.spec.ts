@@ -51,6 +51,18 @@ describe('ProductAliasesService', () => {
     expect(rows[0]).toMatchObject({ productId: 'alu-black', alias: 'alu sada', timesConfirmed: 1 });
   });
 
+  it('does not let someone without product edit rights repoint a name the shop already uses', async () => {
+    const { service, rows } = setup('SALESPERSON');
+    rows.push({ id: 'alias-0', businessId: 'shop-1', productId: 'alu-silver', sellingOptionId: null, alias: 'Alu Sada', normalized: 'alu sada', source: 'MANUAL', timesConfirmed: 4, lastUsedAt: new Date(0), createdById: 'owner', createdAt: new Date(0), updatedAt: new Date(0) });
+    const [kept] = await service.learn('user-2', 'shop-1', [{ written: 'alu sada', productId: 'alu-black' }]);
+    expect(kept).toMatchObject({ id: 'alias-0', productId: 'alu-silver', alias: 'Alu Sada', timesConfirmed: 4 });
+    expect(rows[0]).toMatchObject({ productId: 'alu-silver', timesConfirmed: 4 });
+    // Confirming the same meaning and adding a new name still work.
+    await service.learn('user-2', 'shop-1', [{ written: 'Alu Sada', productId: 'alu-silver' }, { written: 'Alu Kala', productId: 'alu-black' }]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].timesConfirmed).toBe(5);
+  });
+
   it('skips names for products of another shop, unknown options and unusable names', async () => {
     const { service, rows } = setup();
     const saved = await service.learn('user-1', 'shop-1', [

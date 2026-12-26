@@ -62,4 +62,22 @@ describe('Persistent transaction drafts', () => {
     expect(await readDraft(session, 'sale', 'quick')).toBeNull();
     expect(await readDraft(session, 'sale')).toEqual(draft);
   });
+  it('keeps the discount, a backdated day and the edited-prices marker, and reads older drafts without them', async () => {
+    const full: TransactionDraft = { ...draft, discountMode: 'percent', discountValue: '5', billDay: '2026-10-01', editedPricesOnly: true };
+    await saveDraft(session, full);
+    expect(await readDraft(session, 'sale')).toEqual(full);
+    await saveDraft(session, draft);
+    const old = await readDraft(session, 'sale');
+    expect(old?.discountMode).toBeUndefined();
+    expect(old?.billDay).toBeUndefined();
+    expect(old?.editedPricesOnly).toBeUndefined();
+  });
+  it('drops a damaged discount or day without losing the draft', async () => {
+    await saveDraft(session, { ...draft, discountMode: 'bogus' as never, discountValue: '5', billDay: 'yesterday' });
+    const read = await readDraft(session, 'sale');
+    expect(read?.requestId).toBe(draft.requestId);
+    expect(read?.discountMode).toBeUndefined();
+    expect(read?.discountValue).toBeUndefined();
+    expect(read?.billDay).toBeUndefined();
+  });
 });

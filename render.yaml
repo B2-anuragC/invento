@@ -29,6 +29,13 @@ services:
         value: api
       - key: UPLOAD_STORAGE_PATH
         value: /app/uploads
+      # Browser origins allowed to call the API (comma-separated). The phone app sends no Origin and is unaffected.
+      # Change this if the admin site moves to a custom domain.
+      - key: CORS_ORIGINS
+        value: https://invento-admin.onrender.com
+      # Set to "true" to show Swagger UI at /docs in production.
+      - key: API_DOCS
+        value: "false"
       # Supabase session pooler (port 5432); see docs/DEPLOYMENT.md.
       - key: DATABASE_URL
         sync: false
@@ -55,6 +62,12 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: BILL_SCAN_PROVIDER
+        sync: false
+      # Email (Brevo, sent by the server only): verification and password-reset
+      # codes. EMAIL_FROM is a sender verified in Brevo, like "Invento <you@gmail.com>".
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
         sync: false
 
   - type: web

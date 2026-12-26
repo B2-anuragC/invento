@@ -14,6 +14,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InventoryTransactionType, PaymentMethod, Prisma, ProductStatus, CustomerStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
+import { pageAfter } from '../common/list-page.js';
 
 type SaleItemInput = {
   productId: string;
@@ -292,16 +293,20 @@ export class SalesService {
     return this.get(userId, businessId, id);
   }
 
-  async list(userId: string, businessId: string, query: { customerId?: string; search?: string }) {
+  async list(userId: string, businessId: string, query: { customerId?: string; search?: string; take?: number; before?: string }) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'sales.view');
+    const cursor = query.before ? await this.prisma.sale.findFirst({ where: { id: query.before, businessId }, select: { id: true, saleDate: true } }) : undefined;
+    if (query.before && !cursor) return [];
     const sales = await this.prisma.sale.findMany({
       where: {
         businessId,
+        ...pageAfter('saleDate', cursor),
         ...(query.customerId ? { customerId: query.customerId } : {}),
         ...(query.search ? { OR: [{ documentNumber: { contains: query.search, mode: 'insensitive' } }, { invoiceNumber: { contains: query.search, mode: 'insensitive' } }] } : {}),
       },
       select: { id: true, businessId: true, customerId: true, invoiceNumber: true, documentNumber: true, financialYear: true, documentSeq: true, sellerGstin: true, sellerStateCode: true, buyerGstin: true, placeOfSupply: true, taxType: true, chargeGst: true, saleDate: true, paymentMethod: true, subtotal: true, discountTotal: true, discountPercent: true, taxTotal: true, amountPaid: true, dueDate: true, requestId: true, total: true, returnedTotal: true, status: true, cancelledAt: true, cancelReason: true, revision: true, editedAt: true, editedByUserId: true, editReason: true, note: true, createdByUserId: true, createdAt: true, updatedAt: true, customer: { select: { id: true, name: true } }, items: { include: { returnItems: { select: { quantity: true } } } }, payments: { select: { method: true, kind: true }, orderBy: { paidAt: 'asc' } }, ...billReturnsInclude },
-      orderBy: { saleDate: 'desc' },
+      orderBy: [{ saleDate: 'desc' }, { id: 'desc' }],
+      ...(query.take ? { take: Math.min(query.take, 200) } : {}),
     });
     return sales.map(withReturns);
   }

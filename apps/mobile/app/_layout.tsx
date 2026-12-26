@@ -12,6 +12,9 @@ import { pageTitle } from "@/services/page-title";
 import { useEffect, useState } from "react";
 import "react-native-reanimated";
 
+// A screen that crashes shows a recovery screen instead of closing the app.
+export { AppError as ErrorBoundary } from "@/components/app-error";
+
 export const unstable_settings = {
   // SDK 58: `anchor` replaces `initialRouteName` (the screen under deep links).
   anchor: "index",
@@ -61,6 +64,10 @@ export default function RootLayout() {
               options={{ headerShown: false, animation: "slide_from_right" }}
             />
             <Stack.Screen
+              name="auth/reset-password"
+              options={{ headerShown: false, animation: "slide_from_right" }}
+            />
+            <Stack.Screen
               name="business/setup"
               options={{ headerShown: false, animation: "slide_from_right" }}
             />
@@ -107,10 +114,6 @@ export default function RootLayout() {
             <Stack.Screen
               name="guest/account"
               options={{ headerShown: false, animation: "slide_from_right" }}
-            />
-            <Stack.Screen
-              name="modal"
-              options={{ presentation: "modal", title: "Modal" }}
             />
           </Stack>
         </View>

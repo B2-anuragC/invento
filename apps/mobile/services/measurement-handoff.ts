@@ -19,8 +19,11 @@ export function receiveMeasurement(target: MeasurementTarget): Measurement | nul
   return measurement;
 }
 
-/** Square feet as a quantity input: at most three decimals, without trailing zeros. */
-export function measurementQuantity(squareFeet: number): string {
+/** The largest quantity a bill line accepts (as the server: 9 whole digits). */
+export const MAX_MEASUREMENT = 999999999.999;
+/** Square feet as a quantity input: at most three decimals, without trailing zeros; null when too large for a bill line. */
+export function measurementQuantity(squareFeet: number): string | null {
+  if (!Number.isFinite(squareFeet) || squareFeet <= 0 || squareFeet > MAX_MEASUREMENT) return null;
   return Number(squareFeet.toFixed(3)).toString();
 }
 

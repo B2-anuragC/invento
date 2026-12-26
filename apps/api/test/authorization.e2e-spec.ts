@@ -5,6 +5,10 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
+import { AuthRateLimiter } from '../src/auth/auth-rate-limit.js';
+import { AccountEmailService } from '../src/auth/account-email.service.js';
+import { EmailCodes } from '../src/auth/email-codes.js';
+import { EmailService } from '../src/email/email.service.js';
 import { AuthController } from '../src/auth/auth.controller.js';
 import { AccessTokenGuard } from '../src/auth/auth.guard.js';
 import { AccessManagementController } from '../src/access/access.controller.js';
@@ -67,6 +71,8 @@ describe.runIf(process.env.RUN_AUTHORIZATION_DATABASE_TESTS === '1')(
         .send({ email, password, name: 'Authorization test' })
         .expect(201);
       accounts.push(res.body.data.user.id);
+      // Members can only be added once their email is verified (a code sent by email).
+      await db.user.update({ where: { id: res.body.data.user.id }, data: { emailVerifiedAt: new Date() } });
       return {
         id: res.body.data.user.id,
         token: res.body.data.accessToken,
@@ -105,6 +111,10 @@ describe.runIf(process.env.RUN_AUTHORIZATION_DATABASE_TESTS === '1')(
         providers: [
           PrismaService,
           AuthService,
+          AuthRateLimiter,
+          EmailService,
+          EmailCodes,
+          AccountEmailService,
           AccessTokenGuard,
           AccessManagementService,
           BusinessPermissionGuard,

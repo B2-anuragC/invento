@@ -11,7 +11,8 @@ export function InAppCamera({ onResult }: { onResult: (result: ImagePickerResult
   const mounted = useRef(true);
   const capturing = useRef(false);
   const resultHandler = useRef(onResult);
-  resultHandler.current = onResult;
+  // Kept current after each render, so the background listener calls the latest handler.
+  useEffect(() => { resultHandler.current = onResult; }, [onResult]);
   const [facing, setFacing] = useState<CameraType>('back');
   const [ready, setReady] = useState(false);
   const [taking, setTaking] = useState(false);

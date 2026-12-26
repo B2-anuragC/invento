@@ -4,6 +4,7 @@ import { savedLineKey } from '@/services/bill-lines';
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshPill } from '@/components/listing-layout';
 
 import { ActionButton, AppScreen, ListCard, formatUnitLabel } from '@/components/invento-ui';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
@@ -25,9 +26,10 @@ export default function PurchaseDetailsScreen() {
 
   useFocusEffect(useCallback(() => {
     let active = true;
+    // Coming back (after a payment or a return) refreshes the bill without blanking it.
     setLoading(true);
     setError('');
-    setPurchase(null);
+    setPurchase((current) => (current?.id === id ? current : null));
     const session = appSession.current;
     if (!session || !id) {
       setError('Sign in to view this purchase.');
@@ -50,8 +52,9 @@ export default function PurchaseDetailsScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, retry]));
 
-    if (!loading && !error && purchase) {
-    return <><TransactionReceipt data={{ syncState: purchase.syncState, syncError: purchase.syncError, attachment: purchase.attachment, status: purchase.status, cancelReason: purchase.cancelReason, cancelledAt: purchase.cancelledAt, editedAt: purchase.editedAt, editReason: purchase.editReason, revision: purchase.revision, id: purchase.id, kind: 'purchase', chargeGst: purchase.chargeGst, date: purchase.purchaseDate, invoice: purchase.invoiceNumber, documentNumber: purchase.documentNumber, contact: purchase.supplier.name, contactPhone: purchase.supplier.phone, contactAddress: purchase.supplier.address, total: purchase.total, subtotal: purchase.subtotal, taxTotal: purchase.taxTotal, amountPaid: purchase.amountPaid, dueDate: purchase.dueDate, payments: purchase.payments, note: purchase.note, returns: purchase.returns, returnedTotal: purchase.returnedTotal, netTotal: purchase.netTotal, items: purchase.items.map((item) => ({ id: item.id, lineKey: savedLineKey('purchase', item), name: item.product?.name ?? 'Product unavailable', sku: item.product?.sku, quantity: Number(item.quantity), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, label: formatUnitLabel(item.product?.unit ?? 'PIECE'), unit: item.product?.unit ?? 'PIECE', price: item.purchasePrice == null ? undefined : Number(item.purchasePrice), returnedQuantity: item.returnedQuantity })) }} onBack={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/activity')} onNew={() => router.push('/purchase/create')} onPayment={purchase.syncState !== 'conflict' && canRecordPayment && purchase.total != null ? setPaymentFor : undefined} />{paymentFor ? <RecordPaymentModal kind="purchase" id={purchase.id} total={paymentFor.total} amountPaid={paymentFor.amountPaid} billDate={purchase.purchaseDate} onClose={() => setPaymentFor(null)} onSaved={() => { setPaymentFor(null); setRetry((value) => value + 1); }} /> : null}</>;
+  // The bill stays on screen while it refreshes; a failed refresh keeps the last copy and says so.
+  if (purchase && purchase.id === id) {
+    return <><TransactionReceipt data={{ syncState: purchase.syncState, syncError: purchase.syncError, attachment: purchase.attachment, status: purchase.status, cancelReason: purchase.cancelReason, cancelledAt: purchase.cancelledAt, editedAt: purchase.editedAt, editReason: purchase.editReason, revision: purchase.revision, id: purchase.id, kind: 'purchase', chargeGst: purchase.chargeGst, date: purchase.purchaseDate, invoice: purchase.invoiceNumber, documentNumber: purchase.documentNumber, contact: purchase.supplier.name, contactPhone: purchase.supplier.phone, contactAddress: purchase.supplier.address, total: purchase.total, subtotal: purchase.subtotal, taxTotal: purchase.taxTotal, amountPaid: purchase.amountPaid, dueDate: purchase.dueDate, payments: purchase.payments, note: purchase.note, returns: purchase.returns, returnedTotal: purchase.returnedTotal, netTotal: purchase.netTotal, items: purchase.items.map((item) => ({ id: item.id, lineKey: savedLineKey('purchase', item), name: item.product?.name ?? 'Product unavailable', sku: item.product?.sku, quantity: Number(item.quantity), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, label: formatUnitLabel(item.product?.unit ?? 'PIECE'), unit: item.product?.unit ?? 'PIECE', price: item.purchasePrice == null ? undefined : Number(item.purchasePrice), returnedQuantity: item.returnedQuantity })) }} onBack={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/activity')} onNew={() => router.push('/purchase/create')} onPayment={purchase.syncState !== 'conflict' && canRecordPayment && purchase.total != null ? setPaymentFor : undefined} />{paymentFor ? <RecordPaymentModal kind="purchase" id={purchase.id} total={paymentFor.total} amountPaid={paymentFor.amountPaid} billDate={purchase.purchaseDate} onClose={() => setPaymentFor(null)} onSaved={() => { setPaymentFor(null); setRetry((value) => value + 1); }} /> : null}<RefreshPill what="purchase" loading={loading} error={error} onRetry={() => setRetry((value) => value + 1)} /></>;
   }
 
   return (

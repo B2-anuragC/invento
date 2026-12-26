@@ -25,6 +25,8 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Shop activity log (Postg
   async function account(name: string) {
     const res = await server().post('/api/auth/register').send({ name, email: `${randomUUID()}@activity.test`, password }).expect(201);
     users.push(res.body.data.user.id);
+    // Members can only be added once their email is verified (a code sent by email).
+    await db.user.update({ where: { id: res.body.data.user.id }, data: { emailVerifiedAt: new Date() } });
     return { id: res.body.data.user.id as string, token: res.body.data.accessToken as string };
   }
   async function shopOf(token: string) {

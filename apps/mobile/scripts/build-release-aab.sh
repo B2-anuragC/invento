@@ -43,7 +43,7 @@ BUNDLE=android/app/build/outputs/bundle/release/app-release.aab
 [[ -f "$BUNDLE" ]] || fail "No bundle at $BUNDLE"
 
 # The bundle must carry the upload key, never the debug key (Play refuses that).
-EXPECTED=$(keytool -list -v -keystore "$ORG_GRADLE_PROJECT_INVENTO_UPLOAD_STORE_FILE" -storepass "$ORG_GRADLE_PROJECT_INVENTO_UPLOAD_STORE_PASSWORD" -alias "$ORG_GRADLE_PROJECT_INVENTO_UPLOAD_KEY_ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}')
+EXPECTED=$(keytool -list -v -keystore "$ORG_GRADLE_PROJECT_INVENTO_UPLOAD_STORE_FILE" -storepass:env ORG_GRADLE_PROJECT_INVENTO_UPLOAD_STORE_PASSWORD -alias "$ORG_GRADLE_PROJECT_INVENTO_UPLOAD_KEY_ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}')
 SIGNED=$(keytool -printcert -jarfile "$BUNDLE" 2>/dev/null | awk '/SHA256:/{print $2; exit}')
 [[ -n "$EXPECTED" && "$SIGNED" == "$EXPECTED" ]] || fail "The bundle is not signed with the upload key (signed with: ${SIGNED:-nothing})"
 

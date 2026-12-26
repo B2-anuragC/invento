@@ -22,7 +22,12 @@ RUN apt-get update -y && apt-get install -y openssl poppler-utils && rm -rf /var
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV APP_API_PREFIX=api
-COPY --from=build /app /app
+# The app files belong to the unprivileged "node" user that runs the server.
+COPY --from=build --chown=node:node /app /app
+COPY apps/api/docker-entrypoint.sh /usr/local/bin/invento-entrypoint
+RUN chmod 755 /usr/local/bin/invento-entrypoint && command -v setpriv && mkdir -p /app/uploads && chown node:node /app/uploads
 WORKDIR /app/apps/api
 EXPOSE 3000
-CMD ["sh", "-c", "npx prisma migrate deploy --schema=./prisma/schema.prisma && node dist/main"]
+# The entrypoint fixes ownership of the mounted upload disk, then runs
+# `prisma migrate deploy` and the server as "node" (never as root).
+CMD ["/usr/local/bin/invento-entrypoint"]

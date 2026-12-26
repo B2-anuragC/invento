@@ -3,14 +3,8 @@ import type { AppSession } from "./api";
 import type { OfflineSnapshot } from "./offline-model";
 const disk = vi.hoisted(() => new Map<string, string>());
 const fault = vi.hoisted(() => ({ write: false }));
-vi.mock("./offline-storage", () => ({
-  readOfflineState: async (key: string) => disk.get(key) ?? null,
-  writeOfflineState: async (key: string, value: string) => {
-    if (fault.write) throw new Error("Storage full");
-    disk.set(key, value);
-  },
-  deleteOfflineState: async (key: string) => { disk.delete(key); },
-}));
+const rows = vi.hoisted(() => new Map<string, string>());
+vi.mock("./offline-storage", async () => (await import("./test-support/memory-storage")).memoryStorage(disk, fault, rows));
 vi.mock("expo-crypto", () => ({ randomUUID: () => crypto.randomUUID() }));
 let api: typeof import("./local-api");
 let session: AppSession;
@@ -23,6 +17,7 @@ const send = <T>(path: string, body?: unknown) =>
 beforeEach(async () => {
   vi.resetModules();
   disk.clear();
+  rows.clear();
   fault.write = false;
   api = await import("./local-api");
   session = await api.localSession();
@@ -101,9 +96,22 @@ it("records local sales and purchases once, updates stock, numbers them per fina
   await send(`/sales/${sale.id}/payments`, payment);
   const view = await send<OfflineSnapshot>("/sync/snapshot");
   expect(view.sales).toHaveLength(1);
-  expect(view.sales[0].amountPaid).toBe(23.6);
+  expect(Number(view.sales[0].amountPaid)).toBe(23.6);
   expect(view.sales[0].payments).toHaveLength(1);
   expect(view.inventory[0].quantity).toBe(12);
+});
+it("keeps the payment date chosen on the phone and accepts the exact remaining balance", async () => {
+  await setup();
+  const today = new Date().toISOString();
+  const sale = await send<any>("/sales", { requestId: "exact_sale", customerId: "customer", saleDate: today, amountPaid: "0", items: [{ productId: "product", quantity: "1", sellingPrice: "10.30" }] });
+  const owed = sale.total;
+  const half = (Math.round(Number(owed) * 100) / 2 / 100).toFixed(2);
+  const rest = (Math.round(Number(owed) * 100) - Math.round(Number(half) * 100)) / 100;
+  await send(`/sales/${sale.id}/payments`, { requestId: "p1", amount: half, method: "CASH", paidAt: today });
+  const paid = await send<any>(`/sales/${sale.id}/payments`, { requestId: "p2", amount: rest.toFixed(2), method: "UPI", paidAt: today });
+  expect(Number(paid.amountPaid)).toBe(Number(owed));
+  expect(paid.payments.at(-1).paidAt).toBe(today);
+  await expect(send(`/sales/${sale.id}/payments`, { requestId: "p3", amount: "0.01", method: "CASH" })).rejects.toThrow("remaining balance");
 });
 it("numbers device bills consecutively, by financial year, and keeps counting after a restart", async () => {
   await setup();
@@ -208,6 +216,24 @@ it("deletes everything on the device and returns the businesses it held", async 
   expect(await send("/businesses")).toEqual([]);
   expect(await api.guestJournal(id)).toEqual([]);
 });
+it("keeps the device database in pieces, writes nothing for reads, and converts the old single value", async () => {
+  await setup();
+  const before = new Map(rows);
+  await send("/sync/snapshot");
+  await send("/products/product/stock");
+  expect(new Map(rows)).toEqual(before);
+  expect([...rows.keys()].some((key) => key.startsWith("invento.standalone.v2|snap|"))).toBe(true);
+  // An older version kept everything as one value: it is read, then converted by the next change.
+  const legacy = JSON.parse(JSON.stringify(await api.guestJournal(session.businessId)));
+  const view = await send<OfflineSnapshot>("/sync/snapshot");
+  const old = { version: 1, profile: { id: "local-owner", name: "Owner", email: "" }, businesses: [{ id: session.businessId, name: "My shop", slug: "my-shop" }], snapshots: { [session.businessId]: view }, operations: {}, journals: { [session.businessId]: legacy } };
+  rows.clear(); disk.set("invento.standalone.v1", JSON.stringify(old));
+  vi.resetModules(); api = await import("./local-api");
+  expect((await send<OfflineSnapshot>("/sync/snapshot")).products.length).toBe(view.products.length);
+  await send("/inventory/adjustments", { productId: "product", type: "DAMAGE", quantity: "1" });
+  expect(disk.has("invento.standalone.v1")).toBe(false);
+  expect(await api.guestJournal(session.businessId)).toHaveLength(legacy.length + 1);
+});
 it("adjusts stock on the device and journals the adjustment", async () => {
   await setup();
   expect(await send<any>("/products/product/stock")).toMatchObject({ productId: "product", quantity: "10" });
@@ -217,6 +243,16 @@ it("adjusts stock on the device and journals the adjustment", async () => {
   expect(view.inventory[0].quantity).toBe(8);
   expect(view.inventoryActivity[0]).toMatchObject({ type: "DAMAGE", note: "Cracked" });
   expect((await api.guestJournal(session.businessId)).at(-1)).toMatchObject({ method: "POST", path: "/inventory/adjustments", body: { type: "DAMAGE", quantity: "2" } });
+});
+it("applies an adjustment sent twice with the same request id only once", async () => {
+  await setup();
+  const journalled = (await api.guestJournal(session.businessId)).length;
+  const body = { productId: "product", type: "DAMAGE", quantity: "2", requestId: "adjust_1" };
+  const first = await send<any>("/inventory/adjustments", body);
+  const again = await send<any>("/inventory/adjustments", body);
+  expect(again).toMatchObject({ id: first.id, balanceAfter: 8 });
+  expect((await send<OfflineSnapshot>("/sync/snapshot")).inventory[0].quantity).toBe(8);
+  expect(await api.guestJournal(session.businessId)).toHaveLength(journalled + 1);
 });
 describe("returns on the device", () => {
   const post = <T>(path: string, body: unknown) => send<T>(path, body);

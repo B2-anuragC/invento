@@ -1,9 +1,14 @@
 import { discountAmountFor, discountError, lineGstRate, splitDiscount, type DiscountInput } from '@invento/shared';
 
 export const moneyValue = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+/** An amount in whole paise, so money is compared exactly (100.30 - 50.10 is 50.199999… as decimals). */
+export const toPaise = (value: string | number | null | undefined) => Math.round(Number(value ?? 0) * 100);
+/** What is left to pay on a bill, in paise, never below zero. */
+export const remainingPaise = (total: string | number, paid: string | number | null | undefined) => Math.max(0, toPaise(total) - toPaise(paid));
 
 // Whole units of 10^-digits; anything not a usable number counts as zero while it is typed.
-const scaled = (value: number, digits: number) => (Number.isFinite(value) && value > 0 ? BigInt(value.toFixed(digits).replace('.', '')) : 0n);
+// Above 1e15 toFixed() can switch to exponent form, which BigInt cannot read: such a value is not a usable quantity or price.
+const scaled = (value: number, digits: number) => (Number.isFinite(value) && value > 0 && value < 1e15 ? BigInt(value.toFixed(digits).replace('.', '')) : 0n);
 const decimal = (paise: bigint) => `${paise / 100n}.${String(paise % 100n).padStart(2, '0')}`;
 
 /**

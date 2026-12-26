@@ -1,8 +1,10 @@
 // Reads an Excel or CSV file into plain tables for the Gallery's read-only
 // preview. Big sheets are cut to a size a phone can draw quickly; the preview
 // says so, and the whole file stays as it is in Drive.
-import { read, utils } from 'xlsx';
+// The spreadsheet library (about 1 MB) is loaded only when a preview opens.
 
+/** Files larger than this are not decoded on the phone; they open in Drive instead. */
+export const PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 export const PREVIEW_MAX_ROWS = 300;
 export const PREVIEW_MAX_COLUMNS = 26;
 export const PREVIEW_MAX_CELL = 80;
@@ -23,8 +25,18 @@ const cellText = (value: unknown) => {
   return text.length > PREVIEW_MAX_CELL ? `${text.slice(0, PREVIEW_MAX_CELL - 1)}…` : text;
 };
 
+export class SheetTooLargeError extends Error {
+  constructor() { super('This file is too large to preview.'); this.name = 'SheetTooLargeError'; }
+}
+
+/** True when a file of `bytes` should not be opened for preview. Unknown sizes are allowed. */
+export const tooLargeToPreview = (bytes: number | undefined | null) => typeof bytes === 'number' && bytes > PREVIEW_MAX_BYTES;
+
 /** The file as sheets of text cells, as Excel shows them (formatted numbers and dates). */
-export function previewSheets(base64: string, kind: 'csv' | 'excel'): PreviewSheet[] {
+export async function previewSheets(base64: string, kind: 'csv' | 'excel'): Promise<PreviewSheet[]> {
+  // Base64 is 4 characters per 3 bytes: refuse before decoding or unzipping anything.
+  if (tooLargeToPreview(Math.floor((base64.length * 3) / 4))) throw new SheetTooLargeError();
+  const { read, utils } = await import('xlsx');
   const workbook = read(base64, { type: 'base64', raw: kind === 'csv', cellDates: false, sheetRows: PREVIEW_MAX_ROWS + 1, dense: true });
   return workbook.SheetNames.slice(0, MAX_SHEETS).map((name) => {
     const sheet = workbook.Sheets[name];

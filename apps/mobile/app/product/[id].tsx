@@ -11,9 +11,11 @@ import { receiveStockNotice } from '@/services/stock-adjustment';
 import { groupSizeLabel, sellingOptionRows, stockWarning, taxSummary } from '@/services/product-summary';
 import { addedProductNotice, openingStockError, sendAddedProduct } from '@/services/new-product';
 import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
+import { sellingPriceWarning } from '@/services/price-warning';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -80,7 +82,7 @@ export default function ProductDetailsScreen() {
   const [categories, setCategories] = useState<string[]>([]);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [newCategory, setNewCategory] = useState(false);
-  const [categoryLoading, setCategoryLoading] = useState(true);
+  const [categoryLoading, setCategoryLoading] = useState(() => Boolean(appSession.current));
   const [categoryLoadError, setCategoryLoadError] = useState(false);
   const [unit, setUnit] = useState('PIECE');
   const [piecesPerUnit, setPiecesPerUnit] = useState('');
@@ -99,15 +101,23 @@ export default function ProductDetailsScreen() {
   const navigation = useNavigation();
   const [leaveAction, setLeaveAction] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
   const leavingAfterSave = useRef(false);
+  // A ref, not state: two quick taps on Create both run before React re-renders with saving=true.
+  const submitting = useRef(false);
   const barcodeCheck = useRef(createBarcodeCheck());
 
   // Unsaved changes: compare the editable fields with the snapshot taken when editing began.
   const currentForm = formSnapshot({ photo, name, sku, barcode, category, unit, piecesPerUnit, sellingOptions, purchasePrice, sellingPrice, gstRate, hsnCode, minimumStock, openingStock });
-  const baselineForm = useRef<string | undefined>(isNew ? currentForm : undefined);
-  useEffect(() => {
-    if (!editing) baselineForm.current = currentForm;
-  }, [editing, currentForm]);
-  const unsaved = editing && hasUnsavedChanges(baselineForm.current, currentForm);
+  const [baselineForm, setBaselineForm] = useState<string | undefined>(isNew ? currentForm : undefined);
+  // While reading (not editing) the baseline follows the form, so editing starts from what is shown.
+  if (!editing && baselineForm !== currentForm) setBaselineForm(currentForm);
+  const unsaved = editing && hasUnsavedChanges(baselineForm, currentForm);
+  // A different product opened on this screen starts loading afresh.
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    setShownId(id);
+    setLoading(!isNew);
+    setError('');
+  }
   usePreventRemove(unsaved && !saving, ({ data }) => {
     // After a save the guard may not have caught up with the saving state yet; let that leave go ahead.
     if (leavingAfterSave.current) navigation.dispatch(data.action);
@@ -168,7 +178,7 @@ export default function ProductDetailsScreen() {
   useEffect(() => {
     let active = true;
     const session = appSession.current;
-    if (!session) { setCategoryLoading(false); return; }
+    if (!session) return;
     fetchProductCategories(session).then((values) => {
       if (active) setCategories([...new Set(values)].sort((left, right) => left.localeCompare(right)));
     }).catch(() => { if (active) setCategoryLoadError(true); }).finally(() => { if (active) setCategoryLoading(false); });
@@ -178,8 +188,6 @@ export default function ProductDetailsScreen() {
   useEffect(() => {
     if (isNew) return;
     let active = true;
-    setLoading(true);
-    setError('');
     const session = appSession.current;
     if (!session) {
       router.replace('/auth/login');
@@ -226,7 +234,7 @@ export default function ProductDetailsScreen() {
 
   const saveProduct = async () => {
     const session = appSession.current;
-    if (!session || saving || photoBusy) return;
+    if (!session || saving || photoBusy || submitting.current) return;
     const cleanName = name.trim();
     const cleanSku = sku.trim();
     if (cleanName.length < 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cleanSku)) {
@@ -265,6 +273,7 @@ export default function ProductDetailsScreen() {
       minimumStock: decimalValue(minimumStock, 3),
     };
 
+    submitting.current = true;
     setSaving(true);
     setError('');
     setNotice('');
@@ -294,13 +303,15 @@ export default function ProductDetailsScreen() {
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save product.');
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
   const saveOpeningStock = async () => {
     const session = appSession.current;
-    if (!session || !product || !quantityPattern.test(openingStock) || openingStock === '') return;
+    if (!session || !product || !quantityPattern.test(openingStock) || openingStock === '' || submitting.current) return;
+    submitting.current = true;
     setSaving(true);
     setError('');
     setNotice('');
@@ -314,6 +325,7 @@ export default function ProductDetailsScreen() {
     } catch (stockError) {
       setError(stockError instanceof Error ? stockError.message : 'Could not record opening stock.');
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
@@ -375,7 +387,9 @@ export default function ProductDetailsScreen() {
 
   return (
     <AppScreen>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {/* Edge-to-edge Android no longer shrinks the window for the keyboard, so padding is applied on both platforms. */}
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <View style={styles.header}>
           <BackButton fallback="/(tabs)/products" style={styles.backButton} />
           <View style={styles.headerText}>
@@ -513,7 +527,7 @@ export default function ProductDetailsScreen() {
               const shape = optionShape(unit, option, groupSize);
               const summary = optionSummary(option, unit, groupSize);
               const number = index + 1;
-              const quantityField = <TextInput accessibilityLabel={`Option ${number}: quantity in ${unitLabel(option.unit, 2)}`} value={option.quantity} placeholder="e.g. 6" onChangeText={(value) => { if (/^\d*(?:\.\d{0,3})?$/.test(value)) update({ ...option, quantity: value }); }} keyboardType="decimal-pad" style={[styles.input, styles.optionInput, styles.optionSmallInput]} />;
+              const quantityField = <TextInput accessibilityLabel={`Option ${number}: quantity in ${unitLabel(option.unit, 2)}`} value={option.quantity} placeholder="e.g. 6" onChangeText={(value) => { if (/^\d{0,9}(?:\.\d{0,3})?$/.test(value)) update({ ...option, quantity: value }); }} keyboardType="decimal-pad" style={[styles.input, styles.optionInput, styles.optionSmallInput]} />;
               return <View key={option.id} style={styles.optionEditor}>
                 <View style={styles.optionHeading}><Text style={styles.optionNumber}>OPTION {number}</Text><Pressable accessibilityRole="button" accessibilityLabel={`Remove option ${number}${option.name.trim() ? `, ${option.name.trim()}` : ''}`} onPress={() => setSellingOptions((current) => current.filter((entry) => entry.id !== option.id))} style={styles.optionRemove}><Text style={styles.optionRemoveText}>Remove</Text></Pressable></View>
                 <Text style={styles.label}>Sold as</Text>
@@ -577,6 +591,7 @@ export default function ProductDetailsScreen() {
                 />
               </View>
             </View>
+            {sellingPriceWarning(sellingPrice, purchasePrice) ? <Text accessibilityLiveRegion="polite" style={[styles.helperText, styles.barcodeWarning]}>{sellingPriceWarning(sellingPrice, purchasePrice)}</Text> : null}
             <Text style={styles.label}>Low-stock alert level</Text>
             <TextInput accessibilityLabel="Low-stock alert level"
               value={minimumStock}
@@ -715,6 +730,7 @@ export default function ProductDetailsScreen() {
           </>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
       <ConfirmationDialog
         visible={!!leaveAction}
         title="Discard unsaved changes?"

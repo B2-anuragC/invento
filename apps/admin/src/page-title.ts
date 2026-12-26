@@ -12,7 +12,8 @@ const platformPages: Record<string, [list: string, detail: string]> = {
 
 /** Title while signed out: create account, or the sign-in page for any other route. */
 export function signedOutPageTitle(route: string): string {
-  return `${route === "/register" ? "Create account" : "Sign in"} · ${APP}`;
+  const page = route === "/register" ? "Create account" : route === "/reset-password" ? "Reset password" : route === "/delete-account" ? "Delete your account" : "Sign in";
+  return `${page} · ${APP}`;
 }
 
 /** Title for a hash route ("/businesses/abc") outside a shop's workspace. */

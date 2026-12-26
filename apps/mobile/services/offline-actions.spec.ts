@@ -6,10 +6,8 @@ import { applyAction, planAdjustment, planBillEdit, planBillReturn, planBusiness
 import { buildOfflineTransaction } from './offline-transactions';
 
 const disk = vi.hoisted(() => new Map<string, string>());
-vi.mock('./offline-storage', () => ({
-  readOfflineState: async (scope: string) => disk.get(scope) ?? null,
-  writeOfflineState: async (scope: string, value: string) => { disk.set(scope, value); },
-}));
+const rows = vi.hoisted(() => new Map<string, string>());
+vi.mock('./offline-storage', async () => (await import('./test-support/memory-storage')).memoryStorage(disk, {}, rows));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
 const now = new Date('2026-10-20T10:00:00Z');
@@ -118,6 +116,18 @@ describe('item edits on the phone', () => {
   });
 });
 
+describe('actions keep the time they were done on the phone', () => {
+  it('sends when a cancellation, return or edit happened, so a later sync does not redate it', () => {
+    const at = now.toISOString();
+    const cancel = planCancel(business(), 'sale', 'sale_1', { reason: 'Wrong customer' }, now);
+    expect(cancel.request.body.cancelledAt).toBe(at);
+    expect((cancel.record as SaleRecord).cancelledAt).toBe(at);
+    expect(planBillReturn(business(), 'sale', 'sale_1', { requestId: 'req_return_t', items: [{ itemId: 'line_1', quantity: '1' }] }, now).request.body.returnDate).toBe(at);
+    const edit = planBillEdit(business(), 'sale', 'sale_1', { requestId: 'req_edit_t', revision: 1, reason: 'r', chargeGst: true, expectedTotal: '23.60', expectedRefund: '0.00', items: [{ productId: 'product', quantity: '2', sellingPrice: '10.00' }] }, now);
+    expect(edit.request.body.editedAt).toBe(at);
+  });
+});
+
 describe('stock adjustments and shop details on the phone', () => {
   it('works a count out from the phone’s stock and keeps the server’s out-of-date check', () => {
     const { action, plan } = planAdjustment(business(), { productId: 'product', mode: 'count', quantity: '7', reason: 'COUNT_CORRECTION', unit: 'PIECE' });
@@ -161,7 +171,7 @@ describe('queued actions and the sync', () => {
   };
   beforeEach(async () => {
     vi.resetModules();
-    disk.clear();
+    disk.clear(); rows.clear();
     server = business();
     online = true;
     sent = [];

@@ -12,6 +12,27 @@ export type StoredAttachment = { name: string; mimeType: string; url: string; th
 type Manifest = StoredAttachment & { id: string; kind: UploadKind; cloud: 'disabled' | 'pending' | 'uploaded'; originalType: string; size: number };
 const run = promisify(execFile);
 const maxBytes = 10 * 1024 * 1024;
+const pdfType = 'application/pdf';
+const documentTypes = {
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
+  csv: 'text/csv',
+} as const;
+const csvClientTypes = new Set(['text/csv', 'text/comma-separated-values', 'application/csv', 'text/plain', 'application/vnd.ms-excel', 'application/octet-stream', '']);
+const startsWith = (bytes: Buffer, signature: number[]) => bytes.length >= signature.length && signature.every((value, index) => bytes[index] === value);
+/** Purchase references are limited to bills people actually keep: PDF, Excel and CSV. The type comes from the bytes, never from the client's label. */
+export function purchaseDocumentType(name: string, clientType: string, bytes: Buffer): string | null {
+  const extension = /\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase() ?? '';
+  const type = (clientType || '').toLowerCase().split(';')[0].trim();
+  if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return pdfType;
+  if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) return extension === 'xlsx' || type === documentTypes.xlsx ? documentTypes.xlsx : null;
+  if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return extension === 'xls' || type === documentTypes.xls ? documentTypes.xls : null;
+  if (extension === 'csv' || type === 'text/csv' || type === 'text/comma-separated-values' || type === 'application/csv') {
+    if (!csvClientTypes.has(type) || bytes.includes(0)) return null;
+    try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return documentTypes.csv; } catch { return null; }
+  }
+  return null;
+}
 
 @Injectable()
 export class FilesService implements OnModuleInit, OnModuleDestroy {
@@ -54,6 +75,12 @@ export class FilesService implements OnModuleInit, OnModuleDestroy {
     if (kind !== 'purchase' && !file.mimeType.startsWith('image/')) throw new BadRequestException('Choose an image for this upload.');
     const bytes = Buffer.from(file.base64, 'base64');
     if (!bytes.length || bytes.length > maxBytes) throw new BadRequestException('Choose a file up to 10 MB.');
+    let documentType = '';
+    if (!file.mimeType.startsWith('image/')) {
+      if (file.mimeType === pdfType && !bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new BadRequestException('Choose a valid PDF.');
+      documentType = purchaseDocumentType(file.name, file.mimeType, bytes) ?? '';
+      if (!documentType) throw new BadRequestException('Attach a photo, PDF, Excel (.xlsx or .xls) or CSV file.');
+    }
     const id = createHash('sha256').update(kind).update('\0').update(file.name).update('\0').update(file.mimeType).update('\0').update(bytes).digest('hex');
     const dir = this.directory(businessId, id);
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -70,8 +97,7 @@ export class FilesService implements OnModuleInit, OnModuleDestroy {
         thumbnail = await image.clone().resize({ width: 320, height: 320, fit: 'inside', withoutEnlargement: true }).webp({ quality: 65 }).toBuffer();
         mimeType = 'image/webp';
       } catch { throw new BadRequestException('Could not process this image. Choose a valid image under 40 megapixels.'); }
-    } else if (file.mimeType === 'application/pdf') {
-      if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new BadRequestException('Choose a valid PDF.');
+    } else if ((mimeType = documentType) === pdfType) {
       // Only the first page is rendered, in a bounded subprocess. The PDF stays intact.
       const input = join(dir, 'original');
       await writeFile(input, bytes, { mode: 0o600 });
@@ -81,8 +107,7 @@ export class FilesService implements OnModuleInit, OnModuleDestroy {
         const { unlink } = await import('node:fs/promises'); await unlink(join(dir, 'preview.png'));
       } catch { throw new BadRequestException('Could not generate the PDF preview. Check the PDF and ensure Poppler is installed on the server.'); }
     } else {
-      if (kind !== 'purchase') throw new BadRequestException('Choose an image for this upload.');
-      // Other reference files receive a small generic preview; never execute their content.
+      // Spreadsheet references receive a small generic preview; never execute their content.
       thumbnail = await sharp(Buffer.from('<svg width="240" height="300" xmlns="http://www.w3.org/2000/svg"><rect width="240" height="300" rx="16" fill="#edf4f0"/><path d="M65 50h80l30 30v165H65z" fill="white" stroke="#176b50" stroke-width="5"/><path d="M85 120h70m-70 30h70m-70 30h50" stroke="#176b50" stroke-width="6"/></svg>')).webp({ quality: 65 }).toBuffer();
     }
     await writeFile(join(dir, 'original'), original, { mode: 0o600 });
