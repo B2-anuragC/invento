@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SHOP_ID_MAX, SHOP_NAME_MAX, backupSummary, canCreateShop, shopIdFrom, type BackupPreview } from "@invento/shared";
-import type { PanelAccess } from "./api";
+import { api, type PanelAccess } from "./api";
+import { shopIdHint } from "./registration";
+import { restoreFailure } from "./restore-retry";
 import { backupDate, backupFileProblem, downloadBackup, restoreAsNewShop, restoreBackup, saveBlob, uploadBackup } from "./backup-model";
 
 /** Downloads the whole shop (records, images, history) as one .zip file. */
@@ -82,11 +84,37 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
+  // The shop already has records, so a restore into it would be refused.
+  const [hasData, setHasData] = useState(false);
+  // The last restore was refused because the shop has data: offer a new shop.
+  const [suggestNew, setSuggestNew] = useState(false);
+  const existingShopId = target.kind === "existing" ? target.shopId : "";
+  useEffect(() => {
+    if (!existingShopId) return;
+    let current = true;
+    // The same check the restore makes: any product, supplier, bill, stock
+    // movement or customer (the walk-in aside) means the shop is not empty.
+    api<{ empty: boolean }>("/backup/target", { headers: { "X-Business-Id": existingShopId } })
+      .then((status) => {
+        if (current) setHasData(!status.empty);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [existingShopId]);
+
+  /** Forgets the chosen file, so choosing the same one again uploads it afresh. */
+  function forgetFile() {
+    setPreview(null);
+    if (input.current) input.current.value = "";
+  }
 
   async function choose(file: File | undefined) {
     setPreview(null);
     setError("");
     setDone("");
+    setSuggestNew(false);
     if (!file) return;
     const problem = backupFileProblem(file);
     if (problem) return setError(problem);
@@ -107,6 +135,7 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
   async function restore() {
     if (!preview) return;
     setError("");
+    setSuggestNew(false);
     setProgress("Restoring… this can take a few minutes for a large shop.");
     try {
       if (target.kind === "new") {
@@ -119,13 +148,21 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
         target.onRestored();
       }
     } catch (err) {
-      setError((err as Error).message);
+      const failure = restoreFailure(err as Error & { status?: number });
+      setError(failure.message);
+      if (failure.chooseAgain) forgetFile();
+      if (failure.shopHasData) {
+        setHasData(true);
+        setSuggestNew(true);
+      }
     } finally {
       setProgress("");
     }
   }
 
-  const ready = target.kind === "existing" || canCreateShop({ name, shopId: shopIdFrom(slug) });
+  const blocked = target.kind === "existing" && hasData;
+  const ready = target.kind === "existing" ? !hasData : canCreateShop({ name, shopId: shopIdFrom(slug) });
+  const idHint = target.kind === "new" && preview ? shopIdHint(name, slug) : "";
   return (
     <section className="panel backup-panel" aria-labelledby="backup-restore">
       <h2 id="backup-restore">{target.kind === "new" ? "Restore a shop from a backup" : "Restore a backup into this shop"}</h2>
@@ -134,6 +171,11 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
           ? "Choose a backup .zip file made by Invento. It becomes a new shop that you own, with every product, image, bill and payment exactly as it was."
           : "Only works while this shop has no products, customers, suppliers or bills of its own. Team members are not part of a backup."}
       </p>
+      {blocked && (
+        <p className="notice">
+          This shop already has records, so a backup cannot be restored into it. <a href="#/setup">Restore it as a new shop</a> instead.
+        </p>
+      )}
       <label>
         <span className="muted">Backup file (.zip) </span>
         <input ref={input} type="file" accept=".zip,application/zip" disabled={!!progress} onChange={(e) => choose(e.target.files?.[0])} />
@@ -149,7 +191,20 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
               </label>
               <label>
                 Unique shop ID
-                <input value={slug} maxLength={SHOP_ID_MAX} autoCapitalize="none" spellCheck={false} onChange={(e) => setSlug(e.target.value)} />
+                <input
+                  value={slug}
+                  maxLength={SHOP_ID_MAX}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={idHint ? true : undefined}
+                  aria-describedby={idHint ? "restore-shop-id-hint" : undefined}
+                  onChange={(e) => setSlug(e.target.value)}
+                />
+                {idHint && (
+                  <span id="restore-shop-id-hint" className="form-hint error">
+                    {idHint}
+                  </span>
+                )}
               </label>
               <p className="form-hint">If this shop already exists on this server, choose a different shop ID, e.g. {shopIdFrom(`${preview.shop.slug}-copy`)}.</p>
             </div>
@@ -168,6 +223,12 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
       {error && (
         <p role="alert" className="error">
           {error}
+          {suggestNew && (
+            <>
+              {" "}
+              <a href="#/setup">Restore as a new shop</a>
+            </>
+          )}
         </p>
       )}
       {done && (

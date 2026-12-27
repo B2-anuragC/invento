@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { login, logout, setSessionExpired, type PanelAccess } from "./api";
+import { hasStoredSession, login, logout, resumeSession, setSessionExpired, type PanelAccess } from "./api";
 import { label } from "./components";
 import { Overview, Directory, Detail, Audit } from "./pages";
 import { ShopWorkspace } from "./shop";
@@ -9,6 +9,7 @@ import { AuthLayout, RegisterPage, ShopSetupPage } from "./onboarding";
 import { DeleteAccountPage } from "./delete-account";
 import { ResetPasswordPage } from "./reset-password";
 import { entryRoute, guardRoute } from "./registration";
+import { VerifyEmailBanner } from "./verify-email";
 import "./style.css";
 
 function App() {
@@ -16,6 +17,20 @@ function App() {
   const [route, setRoute] = useState(location.hash.slice(1) || "/overview");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // A reload keeps the tab signed in: renew the stored session before showing sign-in.
+  const [resuming, setResuming] = useState(hasStoredSession);
+  useEffect(() => {
+    if (!hasStoredSession()) return;
+    let current = true;
+    resumeSession()
+      .then((panel) => {
+        if (current && panel) setAccess(panel);
+      })
+      .finally(() => current && setResuming(false));
+    return () => {
+      current = false;
+    };
+  }, []);
   useEffect(() => {
     const handler = () => setRoute(location.hash.slice(1) || "/overview");
     window.addEventListener("hashchange", handler);
@@ -51,6 +66,12 @@ function App() {
   };
   // Open to anyone, signed in or not: the account deletion link for Google Play.
   if (route === "/delete-account") return <DeleteAccountPage />;
+  if (!access && resuming)
+    return (
+      <AuthLayout>
+        <p className="muted" role="status">Signing you back in…</p>
+      </AuthLayout>
+    );
   if (!access && route === "/reset-password")
     return (
       <ResetPasswordPage
@@ -208,6 +229,8 @@ function App() {
           </span>
         </header>
         <div className="page">
+          {/* Until the email is verified, no owner can add this account to a team. */}
+          {!access.isPlatformAdmin && <VerifyEmailBanner />}
           {!access.isPlatformAdmin ||
           section === "shops" ||
           (section === "businesses" && !!id) ? (
@@ -215,6 +238,11 @@ function App() {
               key={`${id || "owner"}/${shopSection || "overview"}`}
               shops={access.shops}
               platform={access.isPlatformAdmin}
+              onFreshShops={(shops) =>
+                setAccess((current) =>
+                  current && JSON.stringify(current.shops) !== JSON.stringify(shops) ? { ...current, shops } : current,
+                )
+              }
               requestedId={id}
               initialSection={shopSection}
             />

@@ -97,5 +97,7 @@ export function apiErrorMessage(body: unknown, status: number): string {
   if (details.length) return [...new Set(details)].join(" ");
   if (typeof error?.message === "string" && error.message) return error.message;
   if (typeof message === "string" && message) return message;
+  // A gateway with no API behind it (502/503/504): the server is down or restarting, not a mistake in the form.
+  if (status === 502 || status === 503 || status === 504) return "Could not reach Invento. The server may be restarting: try again in a moment.";
   return `Request failed (${status}).`;
 }

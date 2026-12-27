@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { EMAIL_TAKEN_MESSAGE } from "@invento/shared";
-import { api, clearSession, createShop, login, register } from "../src/api.ts";
+import { api, clearSession, createShop, hasStoredSession, login, register, resumeSession } from "../src/api.ts";
 
 const session = { accessToken: "access-1", refreshToken: "refresh-1" };
 const reply = (status, data) => new Response(JSON.stringify(status < 400 ? { success: true, data } : data), { status, headers: { "Content-Type": "application/json" } });
@@ -80,4 +80,31 @@ test("a double click creates one shop", async () => {
   routes["GET /api/auth/panel-access"] = () => reply(200, { isPlatformAdmin: false, shops: [shop] });
   await Promise.all([createShop({ name: "Shop", slug: "shop" }), createShop({ name: "Shop", slug: "shop" })]);
   assert.equal(calls.filter((c) => c.url === "/api/businesses").length, 1);
+});
+
+test("a reload signs back in from the kept refresh token, once even if asked twice", async () => {
+  routes["POST /api/auth/login"] = () => reply(200, session);
+  routes["GET /api/auth/panel-access"] = () => reply(200, { isPlatformAdmin: false, shops: [] });
+  await login(user.email, user.password);
+  assert.equal(hasStoredSession(), true);
+  routes["POST /api/auth/refresh"] = () => reply(200, { accessToken: "access-2", refreshToken: "refresh-2" });
+  calls = [];
+  const [first, second] = await Promise.all([resumeSession(), resumeSession()]);
+  assert.deepEqual(first, { isPlatformAdmin: false, shops: [] });
+  assert.equal(second, first);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["POST /api/auth/refresh", "GET /api/auth/panel-access"]);
+  assert.deepEqual(calls[0].body, { refreshToken: "refresh-1" });
+  assert.equal(calls[1].auth, "Bearer access-2");
+});
+
+test("a refused or missing kept session shows sign-in", async () => {
+  assert.equal(hasStoredSession(), false);
+  assert.equal(await resumeSession(), null);
+  assert.equal(calls.length, 0);
+  routes["POST /api/auth/login"] = () => reply(200, session);
+  routes["GET /api/auth/panel-access"] = () => reply(200, { isPlatformAdmin: false, shops: [] });
+  await login(user.email, user.password);
+  routes["POST /api/auth/refresh"] = () => reply(401, { success: false, error: { message: "Invalid refresh token" } });
+  assert.equal(await resumeSession(), null);
+  assert.equal(hasStoredSession(), false);
 });

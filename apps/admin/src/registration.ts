@@ -1,6 +1,6 @@
 // Where a visitor may go while signing up: create account, then the first
 // shop. Kept free of React so the rules can be tested on their own.
-import { SHOP_ID_MAX, shopIdFrom } from "@invento/shared";
+import { SHOP_ID_MAX, SHOP_ID_MIN, SHOP_ID_RULE_MESSAGE, shopIdFrom } from "@invento/shared";
 
 type Access = { isPlatformAdmin: boolean; shops: readonly unknown[] } | null;
 
@@ -31,6 +31,16 @@ export function nextShopId(state: ShopIdState, change: { name: string } | { shop
     return { shopId: separating ? `${typed}-` : typed, edited: true };
   }
   return state.edited ? state : { shopId: shopIdFrom(change.name), edited: false };
+}
+
+/**
+ * Why "Create shop" is not ready yet, once a name is typed: a name in Hindi or
+ * another script gives no shop ID letters, so the owner must type an ID.
+ * Empty while the ID is long enough or nothing is typed yet.
+ */
+export function shopIdHint(name: string, shopId: string): string {
+  if (!name.trim() || shopIdFrom(shopId).length >= SHOP_ID_MIN) return "";
+  return `${SHOP_ID_RULE_MESSAGE} Type one in English letters, e.g. "my-shop".`;
 }
 
 /** fetch() rejects with a TypeError when the API cannot be reached at all. */

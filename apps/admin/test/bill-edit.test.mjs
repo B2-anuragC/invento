@@ -142,3 +142,13 @@ test("describes when and why a bill was edited, in India time", () => {
   assert.match(summary.title, /^Edited · 1 Nov 2026, 9:46\sam$/);
   assert.equal(summary.reason, "Wrong quantity");
 });
+
+import { isBillChangedError } from "../src/bill-edit.ts";
+
+test("a bill or price change while editing is told apart from other refusals", () => {
+  assert.equal(isBillChangedError(409, "This bill was changed while you were editing it. Reload it and try again."), true);
+  assert.equal(isBillChangedError(409, "Prices changed while you were editing. Review the new total and save again."), true);
+  assert.equal(isBillChangedError(409, "Not enough Rice in stock for this change."), false);
+  assert.equal(isBillChangedError(400, "This bill was changed while you were editing it."), false);
+  assert.equal(isBillChangedError(undefined, "changed while you were editing"), false);
+});

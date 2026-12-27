@@ -33,7 +33,13 @@ test("falls back to the error message, then the top-level message", () => {
 test("ignores malformed details and empty bodies", () => {
   assert.equal(apiErrorMessage({ error: { message: "Summary", details: [null, 4, { message: "" }] } }, 422), "Summary");
   assert.equal(apiErrorMessage({}, 500), "Request failed (500).");
-  assert.equal(apiErrorMessage(null, 502), "Request failed (502).");
+  assert.equal(apiErrorMessage(null, 418), "Request failed (418).");
+});
+
+test("a gateway with no API behind it says the server is unreachable", () => {
+  for (const status of [502, 503, 504]) assert.equal(apiErrorMessage(null, status), "Could not reach Invento. The server may be restarting: try again in a moment.");
+  // The API's own words win when it answered.
+  assert.equal(apiErrorMessage({ error: { message: "Maintenance until 5 pm." } }, 503), "Maintenance until 5 pm.");
 });
 
 test("rewrites the API's rule wording with the field's name", () => {

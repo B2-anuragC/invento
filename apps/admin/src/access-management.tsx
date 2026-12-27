@@ -13,9 +13,10 @@ import {
   type BusinessRoleRecord,
   type MembershipRecord,
   type Permission,
-  PERMISSIONS,
 } from "@invento/shared";
 import { api } from "./api";
+import { addMemberError } from "./access-errors";
+import { missingNeedsMessages, permissionGroups, permissionLabel, tickPermission } from "./permission-model";
 import { useLoad, Notice, ConfirmDialog } from "./components";
 
 type Pending = {
@@ -77,6 +78,7 @@ export function AccessManagement({
     method: string,
     data?: unknown,
     done?: string,
+    explain: (message: string) => string = (message) => message,
   ) {
     setError("");
     setMessage("");
@@ -93,7 +95,7 @@ export function AccessManagement({
       refreshAccess();
       return true;
     } catch (e) {
-      setError((e as Error).message);
+      setError(explain((e as Error).message));
       return false;
     } finally {
       setBusy(false);
@@ -248,6 +250,7 @@ export function AccessManagement({
                 "POST",
                 { email, role: chosenNewRole },
                 `${email.trim()} was added as ${roleName(roleList, chosenNewRole)}.`,
+                addMemberError,
               ).then((saved) => saved && form.reset()),
             );
           }}
@@ -401,25 +404,46 @@ export function AccessManagement({
                 defaultValue={editing.name}
               />
             </label>
-            <div className="permission-grid">
-              {PERMISSIONS.map((p) => (
-                <label key={p} className="checkbox">
-                  <input
-                    type="checkbox"
-                    disabled={!can(p)}
-                    checked={permissions.includes(p)}
-                    onChange={(e) =>
-                      setPermissions(
-                        e.target.checked
-                          ? [...permissions, p]
-                          : permissions.filter((x) => x !== p),
-                      )
-                    }
-                  />
-                  {p}
-                </label>
-              ))}
-            </div>
+            <p className="form-hint">
+              Ticking a permission also ticks what it needs to work, e.g. Make
+              sales ticks See products and See customers.
+            </p>
+            {permissionGroups().map((group) => (
+              <fieldset
+                key={group.area}
+                className="permission-grid"
+                style={{ border: 0, padding: 0, margin: "12px 0", minWidth: 0 }}
+              >
+                <legend style={{ fontWeight: 600, marginBottom: 6 }}>{group.label}</legend>
+                {group.permissions.map((p) => (
+                  <label key={p} className="checkbox" title={p}>
+                    <input
+                      type="checkbox"
+                      disabled={!can(p)}
+                      checked={permissions.includes(p)}
+                      onChange={(e) =>
+                        setPermissions(
+                          e.target.checked
+                            ? tickPermission(permissions, p, can)
+                            : permissions.filter((x) => x !== p),
+                        )
+                      }
+                    />
+                    {permissionLabel(p)}
+                  </label>
+                ))}
+              </fieldset>
+            ))}
+            {missingNeedsMessages(permissions).length > 0 && (
+              <div className="notice" role="status">
+                <p>Members with this role will be refused some screens:</p>
+                <ul>
+                  {missingNeedsMessages(permissions).map((text) => (
+                    <li key={text}>{text}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <button className="primary" disabled={busy}>
               Save role
             </button>

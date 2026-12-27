@@ -3,9 +3,32 @@ import { apiErrorMessage } from "./errors.ts";
 import { networkErrorMessage } from "./registration.ts";
 // import.meta.env is undefined when the unit tests load this file in node.
 const base = import.meta.env?.VITE_API_URL || "/api";
-// Session credentials remain in memory. Reloading requires a fresh login.
+// The access token stays in memory. The refresh token is also kept in this
+// tab's sessionStorage, so a reload (or a code change in development) signs
+// back in; closing the tab forgets it.
+const SESSION_KEY = "invento.refresh";
+const storage = (): Storage | undefined => {
+  try {
+    return typeof sessionStorage === "undefined" ? undefined : sessionStorage;
+  } catch {
+    return undefined;
+  }
+};
 let accessToken = "";
-let refreshToken = "";
+let refreshToken = storage()?.getItem(SESSION_KEY) ?? "";
+function keepRefreshToken(token: string) {
+  refreshToken = token;
+  try {
+    if (token) storage()?.setItem(SESSION_KEY, token);
+    else storage()?.removeItem(SESSION_KEY);
+  } catch {
+    // Storage full or blocked: the session still works until a reload.
+  }
+}
+/** True when this tab holds a session from before a reload. */
+export function hasStoredSession(): boolean {
+  return Boolean(refreshToken);
+}
 let refreshing: Promise<void> | undefined;
 let onSessionExpired = () => {};
 export function setSessionExpired(handler: () => void) {
@@ -14,7 +37,7 @@ export function setSessionExpired(handler: () => void) {
 export function clearSession() {
   platformSession = false;
   accessToken = "";
-  refreshToken = "";
+  keepRefreshToken("");
 }
 let platformSession = false;
 async function send(path: string, init: RequestInit = {}) {
@@ -104,7 +127,7 @@ async function startSession(session: {
   refreshToken: string;
 }): Promise<PanelAccess> {
   accessToken = session.accessToken;
-  refreshToken = session.refreshToken;
+  keepRefreshToken(session.refreshToken);
   try {
     const access = await api<PanelAccess>("/auth/panel-access");
     platformSession = access.isPlatformAdmin;
@@ -129,6 +152,20 @@ export const register = singleFlight(
       ),
     ),
 );
+/** The signed-in person's own account, including whether their email is verified. */
+export type AccountProfile = { id: string; name: string; email: string; emailVerified: boolean };
+export function loadAccount(): Promise<AccountProfile> {
+  return api<AccountProfile>("/auth/me");
+}
+/** Emails a 6-digit code to the signed-in person; `emailVerified` is true when nothing needed sending. */
+export function sendEmailVerification(): Promise<{ sent: boolean; emailVerified: boolean }> {
+  return api("/auth/verify-email/send", { method: "POST" });
+}
+/** Confirms the emailed code; a shop owner can add the account to their team after this. */
+export const confirmEmailVerification = singleFlight(
+  (code: string): Promise<{ emailVerified: boolean }> =>
+    api("/auth/verify-email/confirm", { method: "POST", body: JSON.stringify({ code: code.trim() }) }),
+);
 /** Creates a shop owned by the signed-in user and returns the updated access. */
 export const createShop = singleFlight(
   async (input: { name: string; slug: string }) => {
@@ -143,6 +180,25 @@ export const createShop = singleFlight(
     return { shop, access };
   },
 );
+/**
+ * Signs back in after a reload from the stored refresh token. Returns null
+ * when the token is missing, expired or refused, after forgetting it.
+ */
+// Shared: React runs start-up effects twice in development, and a refresh token is single-use.
+export const resumeSession = singleFlight(async (): Promise<PanelAccess | null> => {
+  if (!refreshToken) return null;
+  try {
+    const session = await parse<{ accessToken: string; refreshToken: string }>(
+      await send("/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken }) }),
+    );
+    return await startSession(session);
+  } catch (error) {
+    // Refused or expired: forget it. Offline: keep it, so the next reload can try again.
+    if ((error as { status?: number }).status) clearSession();
+    else accessToken = "";
+    return null;
+  }
+});
 export async function logout() {
   const token = refreshToken;
   clearSession();
@@ -170,7 +226,7 @@ async function authorized(path: string, init: RequestInit): Promise<Response> {
         }),
       );
       accessToken = session.accessToken;
-      refreshToken = session.refreshToken;
+      keepRefreshToken(session.refreshToken);
     })().finally(() => {
       refreshing = undefined;
     });

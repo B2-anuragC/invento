@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { chargeGstError, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
 import { api } from "./api";
 import { type Row } from "./components";
+import { NO_STOCK_MARK, noStockNote, noStockSetUp } from "./workspace-model";
 import {
   chargeGstSwitch,
   saleTotals,
@@ -19,12 +20,15 @@ export function SaleCreator({
   customers,
   shop,
   saved,
+  discarded,
 }: {
   id: string;
   products: SaleProduct[];
   customers: Row[];
   shop: Row;
   saved: () => void;
+  /** After an unconfirmed sale is discarded: refresh the list so the person can check whether it was saved. */
+  discarded?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [savedNumber, setSavedNumber] = useState("");
@@ -70,6 +74,37 @@ export function SaleCreator({
   // Credit needs a named customer to collect from.
   if (selectedCustomer?.isWalkIn && mode !== "full")
     validation ||= WALK_IN_PAYMENT_MESSAGE;
+  /** Back to an empty, closed composer. */
+  const resetForm = () => {
+    setPending(null);
+    setError("");
+    setLines([]);
+    setCustomer("");
+    setReview(false);
+    setOpen(false);
+    setMode("full");
+    setPaid("");
+    setDueDate("");
+    setDiscountMode("amount");
+    setDiscountValue("");
+    setChargeGstOn(false);
+    setMethod("CASH");
+    setSearch("");
+    setCustomerSearch("");
+    form.current?.reset();
+  };
+  // A sale whose answer never came (network error or server failure) locks the form so a retry
+  // cannot create it twice. Discarding unlocks it, after warning that it may have been saved.
+  const discardPending = () => {
+    if (
+      !window.confirm(
+        "This sale may already be saved. Check the Sales list before creating it again, or it could be recorded twice.\n\nDiscard this sale?",
+      )
+    )
+      return;
+    resetForm();
+    discarded?.();
+  };
   const updateLine = (index: number, patch: Partial<SaleLine>) => {
     setError("");
     setLines((current) =>
@@ -126,21 +161,7 @@ export function SaleCreator({
         body,
       });
       setSavedNumber(sale?.documentNumber ?? "");
-      setPending(null);
-      setLines([]);
-      setCustomer("");
-      setReview(false);
-      setOpen(false);
-      setMode("full");
-      setPaid("");
-      setDueDate("");
-      setDiscountMode("amount");
-      setDiscountValue("");
-      setChargeGstOn(false);
-      setMethod("CASH");
-      setSearch("");
-      setCustomerSearch("");
-      form.current?.reset();
+      resetForm();
       saved();
     } catch (e) {
       const status = (e as Error & { status?: number }).status;
@@ -274,6 +295,7 @@ export function SaleCreator({
                           <small>
                             {p.sku} · {money(Number(p.sellingPrice))} /{" "}
                             {p.unit?.replaceAll("_", " ").toLowerCase()}
+                            {noStockSetUp(p) ? ` · ${NO_STOCK_MARK}` : ""}
                           </small>
                           <span>
                             {lines.some((l) => l.product.id === p.id)
@@ -305,6 +327,9 @@ export function SaleCreator({
                       <small>
                         {line.product.unit?.replaceAll("_", " ").toLowerCase()}
                       </small>
+                      {noStockSetUp(line.product) && (
+                        <small className="error">{noStockNote(line.product)}</small>
+                      )}
                       {!!line.product.sellingOptions?.length && (
                         <label>
                           Selling option
@@ -524,10 +549,15 @@ export function SaleCreator({
             </p>
           )}
           {pending && !busy && (
-            <p className="muted">
-              The sale could not be confirmed. Retry sends the same bill safely;
-              editing is locked to prevent duplicate sales.
-            </p>
+            <div className="notice">
+              <p className="muted">
+                The sale could not be confirmed. Retry sends the same bill safely;
+                editing is locked to prevent duplicate sales.
+              </p>
+              <button type="button" className="danger" onClick={discardPending}>
+                Discard this sale
+              </button>
+            </div>
           )}
           <div className="sale-total">
             <div>
@@ -540,6 +570,9 @@ export function SaleCreator({
               <small>
                 The server confirms final prices, tax and stock when saving.
               </small>
+              {!review && !customer && lines.length > 0 && (
+                <small className="error">Choose who this sale is for above (Walk-in customer for a counter sale).</small>
+              )}
             </div>
             {/* Separate keys: reusing one element would turn the Review click into a submit. */}
             {!review ? (

@@ -20,6 +20,8 @@ import { api, type PanelAccess } from "./api";
 import { changedFields, istDateInput } from "./transaction-edit";
 import { ShopActivity } from "./activity-log";
 import { ImportPanel } from "./import-panel";
+import { SupplierOffer, type SupplierOfferValue } from "./supplier-offer";
+import { keptLoadAfter, NO_STOCK_MARK, noStockNote, noStockSetUp, purchaseChoices, type KeptLoad } from "./workspace-model";
 import {
   label,
   Notice,
@@ -118,6 +120,7 @@ function Editor({
   save,
   cancel,
   submitLabel = "Save changes",
+  children,
 }: {
   title: string;
   fields: Field[];
@@ -125,6 +128,8 @@ function Editor({
   save: (data: Row) => Promise<void>;
   cancel?: () => void;
   submitLabel?: string;
+  /** Extra inputs kept by the caller (such as a supplier's product list), shown under the fields. */
+  children?: React.ReactNode;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -198,6 +203,7 @@ function Editor({
           </label>
         ))}
       </div>
+      {children}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -342,16 +348,37 @@ function Records({
 }
 
 export function ShopWorkspace({
-  shops,
+  shops: signedInShops,
   platform,
   requestedId,
   initialSection,
+  onFreshShops,
 }: {
   shops: PanelAccess["shops"];
   platform: boolean;
   requestedId?: string;
   initialSection?: string;
+  /** Hands the fetched list up, so the route guard and setup page stop using the one from sign-in. */
+  onFreshShops?: (shops: PanelAccess["shops"]) => void;
 }) {
+  // The list from sign-in goes stale when a member is removed or added: fetch it again on every visit.
+  const [freshShops, setFreshShops] = useState<PanelAccess["shops"] | null>(null);
+  React.useEffect(() => {
+    if (platform) return;
+    let current = true;
+    api<PanelAccess>("/auth/panel-access")
+      .then((access) => {
+        if (!current) return;
+        setFreshShops(access.shops);
+        onFreshShops?.(access.shops);
+      })
+      // Offline or failing: keep showing the list from sign-in.
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [platform]);
+  const shops = freshShops ?? signedInShops;
   const permittedId =
     requestedId && (platform || shops.some((shop) => shop.id === requestedId));
   const id = permittedId ? requestedId : undefined;
@@ -394,6 +421,11 @@ export function ShopWorkspace({
             Choose a business from the business directory<span aria-hidden> →</span>
           </a>
         </p>
+      ) : !shops.length ? (
+        <p className="notice">
+          You are not a member of any business now.{" "}
+          <a href="#/setup">Add or restore a business</a>
+        </p>
       ) : (
         <div className="business-picker">
           {shops.map((shop) => (
@@ -415,26 +447,27 @@ export function ShopWorkspace({
   );
 }
 
-function useEffectiveAccess(id: string, revision: number) {
-  const [state, setState] = useState<{
-    data?: EffectiveAccess;
-    error?: string;
-    loading: boolean;
-  }>({ loading: true });
+/**
+ * Loads what the workspace is built on and refreshes it with `revision`. A
+ * failed refresh keeps the last good data (so open forms are not lost) and
+ * reports it as `stale`; 403 or 404 reports the access as `lost`.
+ */
+function useKeptLoad<T>(path: string, revision: number) {
+  const [state, setState] = useState<KeptLoad<T>>({ loading: true });
   const [retry, setRetry] = useState(0);
   React.useEffect(() => {
     let current = true;
-    api<EffectiveAccess>(`/businesses/${encodeURIComponent(id)}/access/me`)
+    api<T>(path)
       .then((data) => {
-        if (current) setState({ data, loading: false });
+        if (current) setState((previous) => keptLoadAfter(previous, { data }));
       })
-      .catch((error) => {
-        if (current) setState({ error: error.message, loading: false });
+      .catch((error: Error & { status?: number }) => {
+        if (current) setState((previous) => keptLoadAfter(previous, { error: error.message, status: error.status }));
       });
     return () => {
       current = false;
     };
-  }, [id, revision, retry]);
+  }, [path, revision, retry]);
   return { ...state, retry: () => setRetry((v) => v + 1) };
 }
 
@@ -450,8 +483,8 @@ function Shop({
   initialSection?: string;
 }) {
   const [revision, setRevision] = useState(0);
-  const access = useEffectiveAccess(id, revision);
-  const business = useLoad<Row>(
+  const access = useKeptLoad<EffectiveAccess>(`/businesses/${encodeURIComponent(id)}/access/me`, revision);
+  const business = useKeptLoad<Row>(
     `${platform ? "/platform-admin" : ""}/businesses/${encodeURIComponent(id)}`,
     revision,
   );
@@ -492,6 +525,19 @@ function Shop({
       shopName,
     );
   }, [active, shopName]);
+  // Removed from the shop (or it is gone) while it was open: say so, and lead back to a fresh list.
+  if (access.lost && !platform)
+    return (
+      <div role="alert" className="notice">
+        <p>
+          <strong>You no longer have access to this shop.</strong> The owner may have removed you, or the shop was closed.
+        </p>
+        <button className="primary" onClick={() => (location.hash = "/shops")}>
+          Back to your businesses
+        </button>
+      </div>
+    );
+  const stale = access.stale || business.stale;
   return (
     <>
       <a className="back" href={platform ? "#/businesses" : "#/shops"}>
@@ -532,6 +578,11 @@ function Shop({
         </div>
       )}
       {platform && <Notice {...business} />}
+      {stale && (
+        <p role="status" className="notice">
+          Couldn&apos;t refresh just now: {stale.replace(/\.$/, "")}. Showing what was last loaded; it will try again shortly.
+        </p>
+      )}
       {business.data?.isActive === false ? (
         <p className="notice">
           This business is suspended. Reactivate it to manage its operations.
@@ -569,6 +620,7 @@ function Shop({
               id={id}
               section={active}
               permissions={access.data.permissions}
+              isOwner={isOwner}
             />
           ) : (
             <p>No shop features are assigned. Contact your business owner.</p>
@@ -583,19 +635,27 @@ function ShopSection({
   id,
   section,
   permissions,
+  isOwner = false,
 }: {
   id: string;
   section: string;
   permissions: Permission[];
+  isOwner?: boolean;
 }) {
   const can = (p: string) => permissions.includes(p as Permission);
   const [revision, setRevision] = useState(0);
   const [editing, setEditingRow] = useState<Row | null>(null);
+  // The supplier being edited: the categories and products it sells (purchases are limited to these).
+  const [offer, setOffer] = useState<SupplierOfferValue>({ categories: [], productIds: [] });
   // The record opened with "View"; viewing and editing replace each other.
   const [viewing, setViewingRow] = useState<Row | null>(null);
   const setEditing = (row: Row | null) => {
     setViewingRow(null);
     setEditingRow(row);
+    setOffer({
+      categories: Array.isArray(row?.categories) ? (row.categories as string[]) : [],
+      productIds: Array.isArray(row?.productIds) ? (row.productIds as string[]) : [],
+    });
   };
   const setViewing = (row: Row | null) => {
     setEditingRow(null);
@@ -641,6 +701,9 @@ function ShopSection({
     revision,
   );
   const balances = partyBalances(billKind, (bills.data ?? []) as unknown as DetailBill[]);
+  // Products to choose a supplier's list from; without them the list is left as it is.
+  const offerProducts = useShopLoad<Row[]>(id, section === "suppliers" && can("products.view") ? "/products" : "", revision);
+  const offerEditable = section === "suppliers" && !!offerProducts.data;
   // Purchase amounts are hidden without cost prices, so suppliers then have no Balance column.
   const showBalance = !!bills.data && (section === "customers" || can("pricing.view"));
   const billKindOfSection = section === "sales" ? "sale" : "purchase";
@@ -723,7 +786,7 @@ function ShopSection({
                   `/${section}${editing.id ? `/${encodeURIComponent(String(editing.id))}` : ""}`,
                   {
                     method: editing.id ? "PATCH" : "POST",
-                    body: JSON.stringify(data),
+                    body: JSON.stringify(offerEditable ? { ...data, ...offer } : data),
                   },
                 );
                 // A new record closes the form and returns to the list with what was added.
@@ -733,7 +796,16 @@ function ShopSection({
                     : `${section === "products" ? "Product" : section === "customers" ? "Customer" : "Supplier"} added: ${String(data.name ?? "")}.`,
                 );
               }}
-            />
+            >
+              {section === "suppliers" && (
+                <SupplierOffer
+                  products={offerProducts.data}
+                  value={offer}
+                  onChange={setOffer}
+                  error={!can("products.view") ? "you don't have permission to view products." : offerProducts.error}
+                />
+              )}
+            </Editor>
           )}
           {viewing && people && (
             <PartyView
@@ -962,6 +1034,11 @@ function ShopSection({
             }}
           />
           {can("pricing.manage") && <Pricing id={id} />}
+          {!isOwner && (
+            <p className="muted" role="note">
+              Backup & restore is available to the shop owner.
+            </p>
+          )}
         </>
       )}
     </>
@@ -980,6 +1057,8 @@ function useShopLoad<T>(id: string, path: string, revision = 0) {
   const [state, setState] = useState<{
     data?: T;
     error?: string;
+    /** The member may not see this list: trying again will not help. */
+    forbidden?: boolean;
     loading: boolean;
   }>({ loading: true });
   const [retry, setRetry] = useState(0);
@@ -995,14 +1074,24 @@ function useShopLoad<T>(id: string, path: string, revision = 0) {
       .then((data) => {
         if (current) setState({ data, loading: false });
       })
-      .catch((e) => {
-        if (current) setState({ loading: false, error: e.message });
+      .catch((e: Error & { status?: number }) => {
+        if (current) setState({ loading: false, error: e.message, forbidden: e.status === 403 });
       });
     return () => {
       current = false;
     };
   }, [id, path, revision, retry]);
   return { ...state, retry: () => setRetry((v) => v + 1) };
+}
+/** A load's status; a permission refusal is shown plainly, without a Try again that cannot help. */
+function ShopNotice(load: { loading: boolean; error?: string; forbidden?: boolean; retry: () => void }) {
+  if (load.forbidden)
+    return (
+      <p role="alert" className="error">
+        {load.error}
+      </p>
+    );
+  return <Notice {...load} />;
 }
 function Inactive({
   id,
@@ -1093,11 +1182,14 @@ function RecordProductForm({
   fields,
   title,
   save,
+  markStock = false,
 }: {
   products: Row[];
   fields: Field[];
   title: string;
   save: (data: Row) => Promise<void>;
+  /** Mark products whose stock was never set up (a sale or purchase of them is refused). */
+  markStock?: boolean;
 }) {
   // Product names are visible in the selector; IDs are sent only to the API.
   const [productId, setProductId] = useState(String(products[0]?.id || ""));
@@ -1113,10 +1205,15 @@ function RecordProductForm({
           {products.map((p) => (
             <option value={String(p.id)} key={String(p.id)}>
               {String(p.name)} · {String(p.sku)}
+              {markStock && noStockSetUp(p) ? ` · ${NO_STOCK_MARK}` : ""}
             </option>
           ))}
         </select>
       </label>
+      {(() => {
+        const note = markStock ? noStockNote(products.find((p) => String(p.id) === productId) ?? {}) : "";
+        return note ? <p className="muted">{note}</p> : null;
+      })()}
       <Editor
         title={title}
         fields={fields}
@@ -1133,7 +1230,7 @@ function TransactionForm({
 }: {
   id: string;
   section: string;
-  saved: () => void;
+  saved: (message?: string) => void;
 }) {
   const sale = section === "sales";
   const products = useShopLoad<Row[]>(id, "/products");
@@ -1144,29 +1241,38 @@ function TransactionForm({
   const [chargeGst, setChargeGst] = useState(false);
   const [lines, setLines] = useState<Row[]>([]);
   const [version, setVersion] = useState(0);
+  // The shop's details only decide whether GST can be charged; without them the sale goes on without GST.
+  const shopReady = shop.data ?? (shop.error ? {} : undefined);
   if (sale)
     return (
       <>
-        <Notice {...products} />
-        <Notice {...people} />
-        <Notice {...shop} />
-        {products.data && people.data && shop.data && (
+        <ShopNotice {...products} />
+        <ShopNotice {...people} />
+        {(products.forbidden || people.forbidden) && (
+          <p className="muted">A sale needs the products and customers lists, so it can&apos;t be created from this account.</p>
+        )}
+        {!shop.forbidden && <Notice {...shop} />}
+        {products.data && people.data && shopReady && (
           <SaleCreator
             id={id}
             products={products.data as unknown as SaleProduct[]}
             customers={people.data}
-            shop={shop.data}
-            saved={saved}
+            shop={shopReady}
+            saved={() => saved()}
+            discarded={() => saved("Sale discarded. Check the Sales list below in case it was saved.")}
           />
         )}
       </>
     );
+  const supplier = people.data?.find((p) => p.id === person);
+  // Only what the chosen supplier sells: anything else is refused when saving.
+  const choices: Row[] = purchaseChoices((products.data ?? []) as (Row & { id: string })[], supplier as never);
   return (
     <details className="panel">
       <summary>+ New {sale ? "sale" : "purchase"}</summary>
       <div className="disclosure-body">
-        <Notice {...products} />
-        <Notice {...people} />
+        <ShopNotice {...products} />
+        <ShopNotice {...people} />
         <label>
           {sale ? "Customer" : "Supplier"}
           <select
@@ -1182,10 +1288,17 @@ function TransactionForm({
             ))}
           </select>
         </label>
-        {products.data && (
+        {products.data && supplier && !choices.length && (
+          <p className="notice">
+            {String(supplier.name)} has no active products on their list. Add some in Suppliers › Edit, under
+            &quot;Products this supplier sells&quot;.
+          </p>
+        )}
+        {products.data && (!supplier || choices.length > 0) && (
           <RecordProductForm
-            key={version}
-            products={products.data}
+            key={`${version}-${person}`}
+            products={choices}
+            markStock
             title="Add line item"
             fields={[
               field("quantity", true),
@@ -1212,18 +1325,24 @@ function TransactionForm({
             }}
           />
         )}
-        {lines.map((line, index) => (
-          <div className="transaction-line" key={String(line.productId)}>
-            {String(products.data?.find((p) => p.id === line.productId)?.name)}{" "}
-            · {String(line.quantity)} ×{" "}
-            {String(line[sale ? "sellingPrice" : "purchasePrice"])}{" "}
-            <button
-              onClick={() => setLines(lines.filter((_, i) => i !== index))}
-            >
-              Remove
-            </button>
-          </div>
-        ))}
+        {lines.map((line, index) => {
+          const product = products.data?.find((p) => p.id === line.productId);
+          const offMenu = supplier && product && !choices.includes(product);
+          const note = offMenu ? `Not on ${String(supplier.name)}'s product list: remove it or choose another supplier.` : product ? noStockNote(product) : "";
+          return (
+            <div className="transaction-line" key={String(line.productId)}>
+              {String(product?.name)}{" "}
+              · {String(line.quantity)} ×{" "}
+              {String(line[sale ? "sellingPrice" : "purchasePrice"])}{" "}
+              <button
+                onClick={() => setLines(lines.filter((_, i) => i !== index))}
+              >
+                Remove
+              </button>
+              {note && <small className="error"> {note}</small>}
+            </div>
+          );
+        })}
         <PurchaseGst
           lines={lines}
           products={products.data ?? []}

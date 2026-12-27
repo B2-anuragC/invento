@@ -11,6 +11,7 @@ import {
   editedSummary,
   editFormFromBill,
   editLineKey,
+  isBillChangedError,
   linePrice,
   productFromLines,
   productMatches,
@@ -59,6 +60,9 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
   const [tried, setTried] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Bumped to load the bill again in place (it changed meanwhile); the edited lines stay.
+  const [reload, setReload] = useState(0);
+  const [changedNotice, setChangedNotice] = useState("");
   const path = `/${sale ? "sales" : "purchases"}/${encodeURIComponent(String(bill.id))}`;
   useEffect(() => {
     if (!open) return;
@@ -78,8 +82,9 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
       }
       if (!current) return;
       setFresh(loaded);
-      setForm(editFormFromBill(kind, loaded));
-      setProducts(byId);
+      setForm((current) => (reload && current ? current : editFormFromBill(kind, loaded)));
+      // Products added to the form but not on the bill keep their entry, with the new copy winning.
+      setProducts((current) => (reload ? { ...current, ...byId } : byId));
       setCatalog(list);
       setShop(shopData);
       setMethod(billPaymentMethod(loaded));
@@ -87,7 +92,7 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
     return () => {
       current = false;
     };
-  }, [open, path, shopId, kind, sale]);
+  }, [open, path, shopId, kind, sale, reload]);
   if (!canEditBill(bill as EditableBill, true)) return null;
   if (!open)
     return (
@@ -128,6 +133,7 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
         if (!reason.trim()) return setError("Enter why this bill is edited.");
         setBusy(true);
         setError("");
+        setChangedNotice("");
         try {
           await api(`${path}/items`, {
             method: "PUT",
@@ -136,7 +142,12 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
           });
           done(`${number} edited. New total ${money(preview.total)}${refund > 0 ? `; ${money(refund)} ${sale ? "refunded" : "refund received"}` : ""}.`);
         } catch (e) {
-          setError((e as Error).message);
+          const failure = e as Error & { status?: number };
+          if (isBillChangedError(failure.status, failure.message)) {
+            // Someone else saved this bill (or its prices changed): load the new copy, keep what was typed.
+            setChangedNotice("The bill changed: totals updated, check and save again.");
+            setReload((value) => value + 1);
+          } else setError(failure.message);
         } finally {
           setBusy(false);
         }
@@ -280,6 +291,11 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
             </div>
           )}
         </>
+      )}
+      {changedNotice && (
+        <p role="status" className="notice">
+          {changedNotice}
+        </p>
       )}
       {(error || (tried && preview?.error)) && (
         <p role="alert" className="error">

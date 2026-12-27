@@ -272,3 +272,8 @@ export function productFromLines(kind: EditKind, items: BillLineDetails[], produ
         : [],
   };
 }
+
+/** The API refused a bill edit because the bill or its prices changed since the form was loaded. */
+export function isBillChangedError(status: number | undefined, message: string): boolean {
+  return status === 409 && /changed while you were editing/i.test(message);
+}

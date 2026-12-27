@@ -9,7 +9,8 @@ import {
 } from "@invento/shared";
 import { createShop, register, type PanelAccess } from "./api";
 import { BackupRestore } from "./backup-panel";
-import { nextShopId } from "./registration";
+import { nextShopId, shopIdHint } from "./registration";
+import { VerifyEmailBanner, VerifyEmailForm } from "./verify-email";
 
 /** The two-column page shared by sign-in, create account and shop setup. */
 export function AuthLayout({
@@ -52,6 +53,25 @@ export function RegisterPage({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // After sign-up the server emails a code by itself: verify it here, or later.
+  const [registered, setRegistered] = useState<{ access: PanelAccess; email: string } | null>(null);
+  if (registered)
+    return (
+      <AuthLayout>
+        <p className="eyebrow">VERIFY EMAIL</p>
+        <h2>Check your email</h2>
+        <p className="muted">
+          Enter the 6-digit code we emailed you. A shop owner can only add you
+          to their team once your email is verified.
+        </p>
+        <VerifyEmailForm
+          email={registered.email}
+          codeSent
+          onVerified={() => onRegistered(registered.access)}
+          onSkip={() => onRegistered(registered.access)}
+        />
+      </AuthLayout>
+    );
   return (
     <AuthLayout>
       <p className="eyebrow">CREATE ACCOUNT</p>
@@ -76,7 +96,8 @@ export function RegisterPage({
           setBusy(true);
           setError("");
           try {
-            onRegistered(await register(input));
+            const access = await register(input);
+            setRegistered({ access, email: input.email.trim() });
           } catch (err) {
             setError((err as Error).message);
             setBusy(false);
@@ -135,6 +156,7 @@ export function ShopSetupPage({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const ready = canCreateShop({ name, shopId: shopIdFrom(shopId.shopId) });
+  const idHint = shopIdHint(name, shopId.shopId);
   return (
     <AuthLayout label="SHOP SETUP">
       <div className="setup-heading">
@@ -147,6 +169,7 @@ export function ShopSetupPage({
       <p className="muted">
         Business data stays separate for each shop you belong to.
       </p>
+      <VerifyEmailBanner />
       {shops.length ? (
         <ul className="setup-shops" aria-label="Your businesses">
           {shops.map((shop) => (
@@ -212,6 +235,8 @@ export function ShopSetupPage({
             placeholder="shree-aluminium"
             autoCapitalize="none"
             spellCheck={false}
+            aria-invalid={idHint ? true : undefined}
+            aria-describedby={idHint ? "shop-id-hint" : undefined}
             onChange={(e) => {
               setShopId((state) =>
                 nextShopId(state, { shopId: e.target.value }),
@@ -219,6 +244,11 @@ export function ShopSetupPage({
               setError("");
             }}
           />
+          {idHint && (
+            <span id="shop-id-hint" className="form-hint error">
+              {idHint}
+            </span>
+          )}
         </label>
         {error && (
           <p role="alert" className="error">

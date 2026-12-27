@@ -35,7 +35,7 @@ export function DeleteAccountPage() {
       <ul className="muted">
         <li>Your name, email, phone and password are erased, and you are signed out on every device.</li>
         <li>A shop where you are the only member is deleted with all its products, customers, suppliers, stock, bills and payments.</li>
-        <li>In a shop shared with others you leave the team; the shop and its bills stay with them. If you are its only owner, make someone else the owner in the app first.</li>
+        <li>In a shop shared with others you leave the team; the shop and its bills stay with them. If you are its only owner, make someone else the owner first, in the app or on this website (open the shop's “Team and roles” tab and change their role to Owner).</li>
         <li>Photos you saved to Google Drive stay in your own Drive; delete the "Invento" folder there if you want them gone.</li>
       </ul>
       <p className="muted"><strong>This cannot be undone.</strong></p>

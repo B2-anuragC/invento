@@ -14,6 +14,7 @@ import {
   tally,
   type ImportPreview,
 } from "./import-model";
+import { remainingRecords } from "./import-retry";
 
 /** Rows with problems shown on screen; the rest are in the downloadable file. */
 const SHOWN_PROBLEMS = 100;
@@ -43,6 +44,8 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
   const [result, setResult] = useState<ImportRecordResult[] | null>(null);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  // The import stopped part way: some records were saved, the rest not sent yet.
+  const [interrupted, setInterrupted] = useState(false);
   const busy = progress !== "";
 
   const reset = () => {
@@ -50,9 +53,18 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
     setCheck(null);
     setResult(null);
     setError("");
+    setInterrupted(false);
+  };
+  const startAgain = () => {
+    reset();
+    setFileName("");
+    if (input.current) input.current.value = "";
   };
 
   async function choose(file: File | undefined) {
+    // Cleared at once (the File is already in hand), so choosing the same file
+    // again, e.g. after fixing it, still reads it.
+    if (input.current) input.current.value = "";
     reset();
     setFileName(file?.name ?? "");
     if (!file) return;
@@ -69,13 +81,16 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
   }
 
   /** Sends the records in chunks the API accepts; results arrive as each chunk is done. */
-  async function send(dryRun: boolean, records: ImportRecord[]) {
+  async function send(dryRun: boolean, records: ImportRecord[], previous: ImportRecordResult[] = []) {
     setError("");
-    const all: ImportRecordResult[] = [];
+    setInterrupted(false);
+    // Carrying on after an interruption: earlier answers are kept and counted.
+    const all: ImportRecordResult[] = [...previous];
+    const total = previous.length + records.length;
     const save = dryRun ? setCheck : setResult;
     try {
       for (const part of importChunks(type, records)) {
-        setProgress(`${dryRun ? "Checking" : "Importing"}… ${all.length} of ${records.length}`);
+        setProgress(`${dryRun ? "Checking" : "Importing"}… ${all.length} of ${total}`);
         const response = await api<ImportResponse>(`/imports/${type}`, {
           method: "POST",
           headers: { "X-Business-Id": shopId },
@@ -90,7 +105,9 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
       }
     } catch (e) {
       // Records saved before a request failed stay saved; importing again skips them.
-      setError(`${(e as Error).message}${!dryRun && all.length ? " What was imported so far is saved: import the file again to carry on." : ""}`);
+      const partial = !dryRun && all.length > 0;
+      setError(`${(e as Error).message}${partial ? ` What was imported so far is saved. Choose "Import the remaining ${noun.many}" to carry on.` : ""}`);
+      if (partial) setInterrupted(true);
       if (dryRun) setCheck(null);
     } finally {
       setProgress("");
@@ -102,6 +119,7 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
   const counts = shown ? tally(shown) : null;
   const problems = preview ? [...problemsByRow(preview.errors, [...(check ?? []), ...(result ?? [])]).entries()].sort((a, b) => a[0] - b[0]) : [];
   const existing = (shown ?? []).filter((r) => r.status === "exists");
+  const remaining = interrupted && result ? remainingRecords(ready, result) : [];
 
   return (
     <details
@@ -214,6 +232,16 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
               {!result && check && (
                 <button type="button" className="primary" disabled={busy || !ready.length} onClick={() => void send(false, ready)}>
                   Import {plural(ready.length, noun)}
+                </button>
+              )}
+              {remaining.length > 0 && result && (
+                <button type="button" className="primary" disabled={busy} onClick={() => void send(false, remaining, result)}>
+                  Import the remaining {plural(remaining.length, noun)}
+                </button>
+              )}
+              {result && (
+                <button type="button" disabled={busy} onClick={startAgain}>
+                  {interrupted ? "Start again" : "Import another file"}
                 </button>
               )}
               {problems.length > 0 && (
