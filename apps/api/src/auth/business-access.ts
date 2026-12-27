@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ForbiddenException } from '@nestjs/common';
-import { PERMISSIONS, isPermission, type Permission } from '@invento/shared';
+import { PERMISSIONS, isPermission, permissionDeniedMessage, type Permission } from '@invento/shared';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 export const supportAccess = new AsyncLocalStorage<{
@@ -70,6 +70,6 @@ export async function requireBusinessPermission(
 ) {
   const access = await requireBusinessMembership(prisma, userId, businessId);
   if (!access.permissions.includes(permission))
-    throw new ForbiddenException(`Permission required: ${permission}`);
+    throw new ForbiddenException(permissionDeniedMessage(permission));
   return access;
 }

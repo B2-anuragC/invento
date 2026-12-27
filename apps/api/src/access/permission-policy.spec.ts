@@ -107,11 +107,11 @@ describe('Permission policy completeness and default denial', () => {
     membership.roleDefinition.permissions = [];
     await expect(
       requireBusinessPermission(db as never, 'u', 'b', 'products.create'),
-    ).rejects.toThrow('products.create');
+    ).rejects.toThrow("You don't have permission to add products. Ask the shop owner to allow it.");
     membership.roleDefinition.permissions = ['platform.root'];
     await expect(
       requireBusinessPermission(db as never, 'u', 'b', 'products.create'),
-    ).rejects.toThrow('products.create');
+    ).rejects.toThrow("You don't have permission to add products. Ask the shop owner to allow it.");
     membership.roleDefinition.permissions = ['products.create'];
     membership.user.isActive = false;
     await expect(

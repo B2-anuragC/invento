@@ -81,8 +81,10 @@ export class ProductsService {
           : {}),
       },
       orderBy: { name: 'asc' },
+      // Only whether a stock record exists: sales and purchases need one, and pickers say so.
+      include: { inventory: { select: { id: true } } },
     });
-    return this.applyPurchasePriceVisibility(businessId, membership, products.map(({ imageOriginal: _original, images: _images, ...product }) => product));
+    return this.applyPurchasePriceVisibility(businessId, membership, products.map(({ imageOriginal: _original, images: _images, inventory, ...product }) => ({ ...product, stockSetUp: !!inventory })));
   }
 
   async search(userId: string, businessId: string, query: { search?: string; status?: (typeof productStatuses)[number] }) {

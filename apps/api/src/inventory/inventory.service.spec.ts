@@ -140,6 +140,8 @@ describe('InventoryService', () => {
     const transactionCountBefore = store.transactions.length;
 
     await expect(service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_OUT', quantity: '20.000' })).rejects.toBeInstanceOf(BadRequestException);
+    // The refusal names the product and what is left, so the person knows what to change.
+    await expect(service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_OUT', quantity: '20.000' })).rejects.toThrow(/^Not enough stock of .+: 10 left\.$/);
 
     expect(store.inventory?.quantity.toString()).toBe('10');
     expect(store.transactions).toHaveLength(transactionCountBefore);
@@ -186,6 +188,7 @@ describe('InventoryService', () => {
     const service = new InventoryService(prisma as never);
 
     await expect(service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_IN', quantity: '5.000' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.adjust('user-a', 'business-a', { productId: 'product-a', type: 'ADJUSTMENT_IN', quantity: '5.000' })).rejects.toThrow(/ has no opening stock yet\. Record its opening stock first: on the product's page in the app, or Inventory › Stock action › Opening stock on the web\.$/);
   });
 
   it('enforces tenant isolation by rejecting products outside the business', async () => {

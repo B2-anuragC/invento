@@ -348,7 +348,7 @@ export class PurchasesService {
           !(product.category && supplier.categories?.includes(product.category))
         )
           throw new BadRequestException(
-            'This product is not assigned to the selected supplier. Update their product list in People.',
+            "This product is not assigned to the selected supplier. Update the supplier's product list (People in the app, or Suppliers on the web).",
           );
     }
     const productsById = new Map(

@@ -6,6 +6,7 @@ import type { InventoryService } from '../inventory/inventory.service.js';
 import { billHeading, recordActivity } from '../activity/activity-log.js';
 import { money } from '../activity/activity-summary.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { InsufficientStockException } from '../inventory/inventory.errors.js';
 
 export type BillKind = 'sale' | 'purchase';
 
@@ -114,7 +115,7 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
           tx,
         );
       } catch (error) {
-        if (error instanceof BadRequestException && /Insufficient stock/.test(error.message)) {
+        if (error instanceof InsufficientStockException) {
           const name = plan.productNames.get(movement.productId) ?? product.name;
           throw new ConflictException(kind === 'sale' ? `Not enough ${name} in stock for this change.` : `Not enough ${name} in stock to take off this purchase: it has already been sold or used.`);
         }

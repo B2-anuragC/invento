@@ -7,6 +7,7 @@ import { allocateDocumentNumber, assertNotFutureDated } from './document-numbers
 import { billHeading, recordActivity } from '../activity/activity-log.js';
 import { money } from '../activity/activity-summary.js';
 import type { CreateReturnDto } from './dto/transaction-finance.dto.js';
+import { InsufficientStockException } from '../inventory/inventory.errors.js';
 
 export type ReturnKind = 'sale' | 'purchase';
 
@@ -184,7 +185,7 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
             tx,
           );
         } catch (error) {
-          if (kind === 'purchase' && error instanceof BadRequestException && /Insufficient stock/.test(error.message)) {
+          if (kind === 'purchase' && error instanceof InsufficientStockException) {
             throw new ConflictException(`Not enough ${entry.line.productName} in stock to return: it has already been sold or used.`);
           }
           throw error;

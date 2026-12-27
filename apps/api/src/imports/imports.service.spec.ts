@@ -53,7 +53,7 @@ describe('ImportsService bills', () => {
     const { service } = setup();
     const { results } = await service.importBills('sale', 'user', 'business-a', true, [bill({ lines: [{ row: 2, sku: 'NOPE', quantity: '1' }, { row: 3, sku: 'oil-1', quantity: '1' }] })]);
     expect(results[0].status).toBe('error');
-    expect(results[0].message).toBe('Row 2: no product with SKU NOPE. Row 3: set up opening stock for Oil first.');
+    expect(results[0].message).toBe('Row 2: no product with SKU NOPE. Row 3: Oil has no opening stock yet. Record its opening stock first: on the product\'s page in the app, or Inventory › Stock action › Opening stock on the web.');
   });
 
   it('runs stock down across the file in date order on a dry run (IMP-04)', async () => {
@@ -105,10 +105,10 @@ describe('ImportsService bills', () => {
 
   it('turns a refused bill into a row error and keeps going (IMP-08)', async () => {
     const { service, sales } = setup({ customers: [{ id: 'c1', name: 'Ravi', phone: null, status: 'ACTIVE' }] });
-    sales.create.mockRejectedValueOnce(new BadRequestException('Insufficient stock for this operation.'));
+    sales.create.mockRejectedValueOnce(new BadRequestException('Not enough stock of Rice: 1 left.'));
     const { results } = await service.importBills('sale', 'user', 'business-a', false, [bill(), bill({ billRef: 'INV-2' })]);
     expect(results.map((r) => [r.status, r.message])).toEqual([
-      ['error', 'Insufficient stock for this operation.'],
+      ['error', 'Not enough stock of Rice: 1 left.'],
       ['created', undefined],
     ]);
   });

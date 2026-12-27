@@ -144,3 +144,61 @@ export function clientRoutePermissions(path: string): Permission[] {
     )[tab || ""] ?? (path === "/" ? ["reports.view"] : [])
   );
 }
+
+/** Each permission as the action it allows, in plain words ("view customers"). */
+/** A readable name for each permission, as the role editor shows it. */
+export const PERMISSION_LABELS: Record<Permission, string> = {
+  "business.view": "See shop details",
+  "business.update": "Change shop settings",
+  "pricing.manage": "Change price settings",
+  "pricing.view": "See purchase prices",
+  "products.view": "See products",
+  "products.create": "Add products",
+  "products.update": "Edit products",
+  "products.delete": "Remove products",
+  "inventory.view": "See stock",
+  "inventory.adjust": "Adjust stock",
+  "customers.view": "See customers",
+  "customers.create": "Add customers",
+  "customers.update": "Edit customers",
+  "customers.delete": "Remove customers",
+  "suppliers.view": "See suppliers",
+  "suppliers.create": "Add suppliers",
+  "suppliers.update": "Edit suppliers",
+  "suppliers.delete": "Remove suppliers",
+  "sales.view": "See sales",
+  "sales.create": "Make sales",
+  "sales.update": "Edit sale details (date, reference, note)",
+  "sales.payments": "Record sale payments",
+  "sales.cancel": "Cancel sales",
+  "sales.return": "Record sale returns",
+  "sales.edit": "Change items on a sale",
+  "purchases.view": "See purchases",
+  "purchases.create": "Record purchases",
+  "purchases.update": "Edit purchase details (date, reference, note)",
+  "purchases.payments": "Record purchase payments",
+  "purchases.cancel": "Cancel purchases",
+  "purchases.return": "Record purchase returns",
+  "purchases.edit": "Change items on a purchase",
+  "reports.view": "See the dashboard and reports",
+  "members.view": "See team members",
+  "members.invite": "Add team members",
+  "members.update": "Change members' roles",
+  "members.remove": "Deactivate team members",
+  "roles.view": "See roles",
+  "roles.manage": "Create and change roles",
+  "audit.view": "See the activity log",
+  "files.upload": "Upload photos and files",
+  "files.view": "See photos and files",
+};
+
+/** The same names as an action ("see customers"), for "You don't have permission to …". */
+export const PERMISSION_ACTIONS = Object.fromEntries(
+  Object.entries(PERMISSION_LABELS).map(([permission, label]) => [permission, label.charAt(0).toLowerCase() + label.slice(1)]),
+) as Record<Permission, string>;
+
+/** A refusal people can act on: what they cannot do, and who can allow it. */
+export function permissionDeniedMessage(permission: string): string {
+  const action = isPermission(permission) ? PERMISSION_ACTIONS[permission] : "do this";
+  return `You don't have permission to ${action}. Ask the shop owner to allow it.`;
+}

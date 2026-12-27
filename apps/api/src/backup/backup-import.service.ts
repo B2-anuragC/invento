@@ -155,8 +155,18 @@ export class BackupImportService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Whether the owner's shop can take a backup now, so the restore screen offers it only when it will work. */
+  async targetStatus(userId: string, businessId: string): Promise<{ empty: boolean }> {
+    await requireOwner(this.prisma, userId, businessId);
+    return { empty: !(await this.hasData(businessId)) };
+  }
+
   /** A shop can take a backup only while it has no records of its own (its built-in walk-in customer aside). */
   private async assertEmpty(businessId: string, client: Prisma.TransactionClient | PrismaService = this.prisma) {
+    if (await this.hasData(businessId, client)) throw new ConflictException('This shop already has data. Restore the backup as a new shop instead.');
+  }
+
+  private async hasData(businessId: string, client: Prisma.TransactionClient | PrismaService = this.prisma) {
     const where = { businessId };
     const counts = await Promise.all([
       client.product.count({ where }),
@@ -166,6 +176,6 @@ export class BackupImportService implements OnModuleInit, OnModuleDestroy {
       client.inventoryTransaction.count({ where }),
       client.customer.count({ where: { businessId, isWalkIn: null } }),
     ]);
-    if (counts.some((n) => n > 0)) throw new ConflictException('This shop already has data. Restore the backup as a new shop instead.');
+    return counts.some((n) => n > 0);
   }
 }

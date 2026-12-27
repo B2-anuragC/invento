@@ -27,6 +27,15 @@ export class BackupController {
     await this.exporter.export(req.user.id, businessId, res);
   }
 
+  /** Whether the shop is empty, so a backup can be restored into it. */
+  @Get('target')
+  @ApiHeader({ name: 'X-Business-Id', description: 'The shop to restore into.', required: true })
+  target(@Req() req: Request) {
+    const businessId = req.header('X-Business-Id')?.trim();
+    if (!businessId) throw new BadRequestException('X-Business-Id header is required.');
+    return this.importer.targetStatus(req.user.id, businessId);
+  }
+
   /** Uploads a backup file; it is checked completely and kept for an hour for the restore. */
   @Post('imports')
   @HttpCode(200)

@@ -17,3 +17,12 @@ describe('clientRoutePermissions', () => {
     expect(clientRoutePermissions('/inventory')).toEqual(['inventory.view']);
   });
 });
+
+import { permissionDeniedMessage } from './permissions.js';
+
+describe('permissionDeniedMessage', () => {
+  it('names the action in plain words and who can allow it', () => {
+    expect(permissionDeniedMessage('customers.view')).toBe("You don't have permission to see customers. Ask the shop owner to allow it.");
+    expect(permissionDeniedMessage('not.a.permission')).toBe("You don't have permission to do this. Ask the shop owner to allow it.");
+  });
+});

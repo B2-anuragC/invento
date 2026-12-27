@@ -6,6 +6,8 @@ import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { stockSummary } from '../activity/activity-summary.js';
 import { adjustmentTypes } from './dto/inventory.dto.js';
 import { isInflowTransaction } from './inventory.movement-types.js';
+import { InsufficientStockException } from './inventory.errors.js';
+import { noOpeningStockMessage } from '@invento/shared';
 
 export interface ApplyMovementInput {
   businessId: string;
@@ -195,7 +197,7 @@ export class InventoryService {
         Prisma.sql`SELECT "id", "quantity" FROM "inventories" WHERE "productId" = ${input.productId} FOR UPDATE`,
       );
       if (!locked[0]) {
-        throw new BadRequestException('Opening stock must be recorded before adjustments can be made.');
+        throw new BadRequestException(noOpeningStockMessage(product.name));
       }
       const current = new Prisma.Decimal(locked[0].quantity);
       if (input.expectedQuantity !== undefined) {
@@ -211,7 +213,9 @@ export class InventoryService {
       const signedDelta = isInflowTransaction(input.type) ? magnitude : magnitude.negated();
       const balanceAfter = current.plus(signedDelta);
       if (balanceAfter.lessThan(0)) {
-        throw new BadRequestException('Insufficient stock for this operation.');
+        // Grouped stock is kept in pieces: say what is left in pieces, never "1.916666… dozen".
+        const left = product.piecesPerUnit ? `${current.toString()} ${current.equals(1) ? 'piece' : 'pieces'}` : current.toString();
+        throw new InsufficientStockException(product.name, left);
       }
       this.validateQuantity(balanceAfter, true, true);
       if (balanceAfter.div(product.piecesPerUnit ?? 1).gt('999999999.999')) throw new BadRequestException('Inventory balance exceeds the supported stock quantity.');

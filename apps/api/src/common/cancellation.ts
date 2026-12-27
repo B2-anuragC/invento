@@ -1,5 +1,5 @@
 import { actionTime } from './document-numbers.js';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client';
 import type { InventoryService } from '../inventory/inventory.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
@@ -7,6 +7,7 @@ import type { CancelTransactionDto } from './dto/transaction-finance.dto.js';
 import { billHeading, recordActivity } from '../activity/activity-log.js';
 import { money } from '../activity/activity-summary.js';
 import { readBillStockEffect } from './bill-edits.js';
+import { InsufficientStockException } from '../inventory/inventory.errors.js';
 
 /**
  * Cancels a completed sale or purchase in one transaction: the stock it holds
@@ -47,7 +48,7 @@ export async function cancelTransaction(prisma: PrismaService, inventory: Invent
           tx,
         );
       } catch (error) {
-        if (kind === 'purchase' && error instanceof BadRequestException && /Insufficient stock/.test(error.message)) {
+        if (kind === 'purchase' && error instanceof InsufficientStockException) {
           throw new ConflictException('Stock from this purchase has already been sold or used, so the purchase cannot be cancelled.');
         }
         throw error;

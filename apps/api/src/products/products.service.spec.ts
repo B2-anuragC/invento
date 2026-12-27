@@ -92,6 +92,11 @@ describe('ProductsService', () => {
     expect(prisma.product.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ imageThumbnail: thumbnail, imageOriginal: original }) }));
     const list = await service.list('user-a', 'business-a', {});
     expect(list[0]).not.toHaveProperty('imageOriginal');
+    // Pickers mark products whose stock was never set up; no inventory row here.
+    expect(list[0]).toMatchObject({ stockSetUp: false });
+    expect(list[0]).not.toHaveProperty('inventory');
+    prisma.product.findMany.mockResolvedValueOnce([{ ...product, inventory: { id: 'inv-1' } }]);
+    expect((await service.list('user-a', 'business-a', {}))[0]).toMatchObject({ stockSetUp: true });
     expect(list[0].imageThumbnail).toBe(thumbnail);
     await expect(service.create('user-a', 'business-a', { ...productInput, imageThumbnail: thumbnail, imageOriginal: null })).rejects.toThrow('uploaded product image');
   });

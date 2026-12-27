@@ -87,3 +87,12 @@ describe('inventoryMovementNote', () => {
     expect(inventoryMovementNote(null)).toBe('');
   });
 });
+
+import { noOpeningStockMessage, notEnoughStockMessage } from './stock-adjustment.js';
+
+describe('stock refusals', () => {
+  it('name the product and the way forward', () => {
+    expect(noOpeningStockMessage('Rice')).toBe('Rice has no opening stock yet. Record its opening stock first: on the product\'s page in the app, or Inventory › Stock action › Opening stock on the web.');
+    expect(notEnoughStockMessage('Rice', '2.5')).toBe('Not enough stock of Rice: 2.5 left.');
+  });
+});

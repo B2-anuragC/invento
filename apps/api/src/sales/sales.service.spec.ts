@@ -149,7 +149,7 @@ describe('SalesService', () => {
     await expect(service.create('user-a', 'business-a', {
       ...saleInput,
       items: ['a', 'b', 'c'].map((id) => ({ productId: `product-${id}`, quantity: '10', sellingPrice: '5.00' })),
-    })).rejects.toThrow('Insufficient stock');
+    })).rejects.toThrow('Not enough stock of b: 2 left.');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(txClient.sale.create).toHaveBeenCalledTimes(1);
     expect(txClient.saleItem.create).toHaveBeenCalledTimes(1);
@@ -169,7 +169,7 @@ describe('SalesService', () => {
 
   it('rejects missing opening stock without persisting a sale', async () => {
     const { service, store } = createFakeEnvironment({ openingStock: {} });
-    await expect(service.create('user-a', 'business-a', saleInput)).rejects.toThrow('Opening stock');
+    await expect(service.create('user-a', 'business-a', saleInput)).rejects.toThrow(/has no opening stock yet. Record its opening stock first: on the product's page in the app, or Inventory › Stock action › Opening stock on the web./);
     expect(store.sales).toEqual({});
   });
 
@@ -402,7 +402,7 @@ describe('SalesService', () => {
 
     it('uses no number for a sale that rolls back', async () => {
       const { service, store } = createFakeEnvironment({ openingStock: { 'product-a': '1' } });
-      await expect(service.create('user-a', 'business-a', { ...saleInput, items: [{ productId: 'product-a', quantity: '2.000', sellingPrice: '40.00' }] })).rejects.toThrow('Insufficient stock');
+      await expect(service.create('user-a', 'business-a', { ...saleInput, items: [{ productId: 'product-a', quantity: '2.000', sellingPrice: '40.00' }] })).rejects.toThrow('Not enough stock of Rice: 1 left.');
       expect(store.counters).toEqual({});
       const sale = await service.create('user-a', 'business-a', { ...saleInput, items: [{ productId: 'product-a', quantity: '1.000', sellingPrice: '40.00' }] });
       expect(sale).toMatchObject({ documentNumber: 'INV/2025-26/0001' });
@@ -620,7 +620,7 @@ describe('Retail sales of grouped products', () => {
     expect(store.inventory['product-a'].quantity.toString()).toBe('0');
     expect(store.saleItems).toHaveLength(size);
     expect(store.saleItems[0]).toMatchObject({ unit: 'PIECE' });
-    await expect(service.create('user-a', 'business-a', { ...saleInput, items: [{ productId: 'product-a', unit: 'PIECE', quantity: '1', sellingPrice: '10.00' }] })).rejects.toThrow('Insufficient stock');
+    await expect(service.create('user-a', 'business-a', { ...saleInput, items: [{ productId: 'product-a', unit: 'PIECE', quantity: '1', sellingPrice: '10.00' }] })).rejects.toThrow('Not enough stock of Grouped product: 0 pieces left.');
   });
 
   it('deducts a full dozen as 12 pieces and keeps the dozen price', async () => {

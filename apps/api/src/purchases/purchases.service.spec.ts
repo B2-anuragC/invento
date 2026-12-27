@@ -12,7 +12,7 @@ function createFakeEnvironment(
   options: {
     role?: string;
     isActive?: boolean;
-    supplier?: { id: string; businessId: string; status: string } | null;
+    supplier?: { id: string; businessId: string; status: string; categories?: string[]; productIds?: string[] } | null;
     products?: { id: string; businessId: string; status: string; name: string; unit?: string; piecesPerUnit?: number; gstRate?: string }[];
     openingStock?: Record<string, string>;
     failInventoryOnProductId?: string;
@@ -230,6 +230,14 @@ describe('PurchasesService', () => {
     const { service } = createFakeEnvironment({ supplier: { id: 'supplier-a', businessId: 'business-a', status: 'INACTIVE' } });
 
     await expect(service.create('user-a', 'business-a', purchaseInput)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("refuses a product off the supplier's list and says where to update it", async () => {
+    const { service } = createFakeEnvironment({ supplier: { id: 'supplier-a', businessId: 'business-a', status: 'ACTIVE', productIds: ['product-z'] } });
+
+    await expect(service.create('user-a', 'business-a', purchaseInput)).rejects.toThrow(
+      "This product is not assigned to the selected supplier. Update the supplier's product list (People in the app, or Suppliers on the web).",
+    );
   });
 
   it('rejects a purchase referencing a product outside the business', async () => {

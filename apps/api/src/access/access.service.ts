@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PERMISSIONS, isPermission, type Permission } from '@invento/shared';
+import { PERMISSIONS, isPermission, permissionDeniedMessage, type Permission } from '@invento/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   requireBusinessMembership,
@@ -330,7 +330,7 @@ export class AccessManagementService {
           input.isActive === false &&
           !actor.permissions.includes('members.remove')
         )
-          throw new ForbiddenException('Permission required: members.remove');
+          throw new ForbiddenException(permissionDeniedMessage('members.remove'));
         const target = await tx.businessUser.findUnique({
           where: { businessId_userId: { businessId, userId } },
           include: {

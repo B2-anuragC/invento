@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { HttpException, Injectable } from '@nestjs/common';
 import { CustomerStatus, PaymentMethod, Prisma, ProductStatus, SupplierStatus } from '@prisma/client';
-import type { BillImportRecord, ImportRecordResult, ImportResponse, ProductImportRecord } from '@invento/shared';
+import { noOpeningStockMessage, type BillImportRecord, type ImportRecordResult, type ImportResponse, type ProductImportRecord } from '@invento/shared';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { assertNotFutureDated } from '../common/document-numbers.js';
@@ -167,7 +167,7 @@ export class ImportsService {
         const product = products.get(line.sku.trim().toUpperCase());
         if (!product) lineErrors.push(`Row ${line.row}: no product with SKU ${line.sku}.`);
         else if (product.status !== ProductStatus.ACTIVE) lineErrors.push(`Row ${line.row}: ${product.name} is inactive.`);
-        else if (!product.inventory) lineErrors.push(`Row ${line.row}: set up opening stock for ${product.name} first.`);
+        else if (!product.inventory) lineErrors.push(`Row ${line.row}: ${noOpeningStockMessage(product.name)}`);
         else items.push({ product, quantity: line.quantity, row: line.row, price: line.price ?? (kind === 'sale' ? product.sellingPrice : product.purchasePrice).toFixed(2) });
       }
       if (new Set(items.map((i) => i.product.id)).size !== items.length) lineErrors.push('The same product is on two lines of this bill.');

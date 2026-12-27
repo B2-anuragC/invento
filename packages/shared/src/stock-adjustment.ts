@@ -156,3 +156,16 @@ export function inventoryMovementNote(note: string | null | undefined): string {
   const reversed = /^(Cancelled|Edited) (sale|purchase) \S+$/.exec(text);
   return reversed ? `${reversed[1]} ${reversed[2]}` : text;
 }
+
+/** Where opening stock is recorded, in the app's and the web portal's own words: the message is shown in both. */
+export const OPENING_STOCK_PATH = "on the product's page in the app, or Inventory › Stock action › Opening stock on the web";
+
+/** Refusal for a sale, purchase or adjustment of a product that has no stock record yet. */
+export function noOpeningStockMessage(productName: string): string {
+  return `${productName} has no opening stock yet. Record its opening stock first: ${OPENING_STOCK_PATH}.`;
+}
+
+/** Refusal for taking out more than is in stock: names the product and what is left. */
+export function notEnoughStockMessage(productName: string, left: string): string {
+  return `Not enough stock of ${productName}: ${left} left.`;
+}

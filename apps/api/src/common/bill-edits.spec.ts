@@ -1,10 +1,11 @@
 // Activity lines have their own tests (src/activity); here they are not the subject.
 vi.mock('../activity/activity-log.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../activity/activity-log.js')>()), recordActivity: vi.fn() }));
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { vi } from 'vitest';
 import { applyBillEdit, billStockEffect, stockEditMovements, type BillEditPlan } from './bill-edits.js';
 import type { InventoryService } from '../inventory/inventory.service.js';
+import { InsufficientStockException } from '../inventory/inventory.errors.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
@@ -102,7 +103,7 @@ describe('applyBillEdit', () => {
 
   it('turns a stock shortage into a conflict naming the product', async () => {
     const h = harness({ ledger: [{ productId: 'p1', quantity: D(10) }] });
-    h.inventory.applyMovement.mockRejectedValueOnce(new BadRequestException('Insufficient stock for this operation.'));
+    h.inventory.applyMovement.mockRejectedValueOnce(new InsufficientStockException('Rice', '4'));
     const edit = applyBillEdit(h.prisma, h.inventoryService, 'purchase', 'b1', 'u1', 'p9', input, h.plan({ stock: map({ p1: 4 }) }));
     await expect(edit).rejects.toBeInstanceOf(ConflictException);
     await expect(applyBillEdit(h.prisma, h.inventoryService, 'purchase', 'b1', 'u1', 'p9', { ...input, reason: '  ' }, h.plan())).rejects.toThrow('Enter why this bill is edited.');
