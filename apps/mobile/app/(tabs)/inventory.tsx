@@ -15,6 +15,8 @@ type StockItem = {
   id: string;
   name: string;
   quantity: number;
+  /** No stock record yet: opening stock was never recorded. */
+  notSetUp: boolean;
   minimumStock: number;
   unit: string;
 };
@@ -79,6 +81,7 @@ export default function InventoryScreen() {
     id: product.id,
     name: product.name,
     quantity: Number(inventory[product.id]?.quantity ?? 0),
+    notSetUp: !inventory[product.id],
     minimumStock: Number(product.minimumStock),
     unit: product.unit,
   })).sort((left, right) => {
@@ -146,12 +149,12 @@ export default function InventoryScreen() {
               <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>
-                  {formatQuantity(item.quantity, item.unit)} available / min {formatQuantity(item.minimumStock, item.unit)}
+                  {item.notSetUp ? 'Tap to record its opening stock' : `${formatQuantity(item.quantity, item.unit)} available / min ${formatQuantity(item.minimumStock, item.unit)}`}
                 </Text>
               </View>
-              <View style={[styles.badge, item.quantity <= 0 ? styles.danger : item.quantity < item.minimumStock ? styles.warning : styles.safe]}>
+              <View style={[styles.badge, item.notSetUp ? styles.warning : item.quantity <= 0 ? styles.danger : item.quantity < item.minimumStock ? styles.warning : styles.safe]}>
                 <Text style={styles.badgeText}>
-                  {item.quantity <= 0 ? 'Out' : item.quantity < item.minimumStock ? 'Low' : 'Healthy'}
+                  {item.notSetUp ? 'No opening stock' : item.quantity <= 0 ? 'Out' : item.quantity < item.minimumStock ? 'Low' : 'Healthy'}
                 </Text>
               </View>
             </Pressable>

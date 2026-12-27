@@ -12,6 +12,7 @@ import { groupSizeLabel, sellingOptionRows, stockWarning, taxSummary } from '@/s
 import { addedProductNotice, openingStockError, sendAddedProduct } from '@/services/new-product';
 import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
 import { sellingPriceWarning } from '@/services/price-warning';
+import { UNIT_LOCKED_MESSAGE, unitLocked } from '@/services/product-unit-lock';
 import {
   ActivityIndicator,
   Alert,
@@ -100,7 +101,9 @@ export default function ProductDetailsScreen() {
   const [notice, setNotice] = useState('');
   const navigation = useNavigation();
   const [leaveAction, setLeaveAction] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
-  const leavingAfterSave = useRef(false);
+  // Set once a new product is saved: the guard below turns off first, then an effect leaves the screen.
+  // Leaving straight from the save could run before the guard updates; it would then catch its own leave over and over.
+  const [leaveAfterSave, setLeaveAfterSave] = useState(false);
   // A ref, not state: two quick taps on Create both run before React re-renders with saving=true.
   const submitting = useRef(false);
   const barcodeCheck = useRef(createBarcodeCheck());
@@ -118,11 +121,15 @@ export default function ProductDetailsScreen() {
     setLoading(!isNew);
     setError('');
   }
-  usePreventRemove(unsaved && !saving, ({ data }) => {
-    // After a save the guard may not have caught up with the saving state yet; let that leave go ahead.
-    if (leavingAfterSave.current) navigation.dispatch(data.action);
-    else setLeaveAction(data.action);
-  });
+  // Leave only after the guard has turned off: dispatching while it is on would be caught again.
+  const [confirmedLeave, setConfirmedLeave] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
+  useEffect(() => { if (confirmedLeave) navigation.dispatch(confirmedLeave); }, [confirmedLeave, navigation]);
+  usePreventRemove(unsaved && !saving && !leaveAfterSave && !confirmedLeave, ({ data }) => setLeaveAction(data.action));
+  useEffect(() => {
+    if (!leaveAfterSave) return;
+    if (router.canGoBack()) router.back();
+    else router.replace('/products');
+  }, [leaveAfterSave, router]);
 
   const fillForm = (productData: ProductRecord) => {
     setPhoto({ images: productData.images, imageThumbnail: productData.imageThumbnail ?? null, imageOriginal: productData.imageOriginal ?? null });
@@ -291,9 +298,7 @@ export default function ProductDetailsScreen() {
           }
         }
         sendAddedProduct({ id: createdProduct.id, name: createdProduct.name, notice: addedProductNotice(createdProduct.name, createdProduct.unit, opening, can('inventory.adjust')) });
-        leavingAfterSave.current = true;
-        if (router.canGoBack()) router.back();
-        else router.replace('/products');
+        setLeaveAfterSave(true);
       } else {
         const updated = await updateProduct(session, id, input);
         setProduct(updated);
@@ -379,6 +384,8 @@ export default function ProductDetailsScreen() {
 
   const currentStock = Number(inventory?.quantity ?? 0);
   const needsOpeningStock = !isNew && inventory?.createdAt === null;
+  // The server refuses a new unit or box size once stock exists: show them read-only instead of failing on save.
+  const unitFixed = !isNew && unitLocked(inventory, transactions.length);
   // Read mode: warn about low or no stock on an active product once its stock has been recorded.
   const warning = product && product.status === 'ACTIVE' && !needsOpeningStock ? stockWarning(currentStock, Number(product.minimumStock), product.unit) : null;
   const tax = product ? taxSummary(product) : null;
@@ -498,6 +505,10 @@ export default function ProductDetailsScreen() {
             <View style={[styles.form, styles.formGap]}>
             <Text style={styles.sectionTitle}>Stock & transaction unit</Text>
             <Text style={styles.label}>Unit</Text>
+            {unitFixed ? <>
+              <Text style={styles.lockedValue}>{formatUnitLabel(unit)}{groupSizeLabel(unit, Number(piecesPerUnit) || null) ? ` · ${groupSizeLabel(unit, Number(piecesPerUnit) || null)}` : ''}</Text>
+              <Text style={styles.helperText}>{UNIT_LOCKED_MESSAGE}</Text>
+            </> : <>
             <View style={styles.units}>
               {productUnits.map((value) => {
                 const selected = unit === value;
@@ -514,6 +525,7 @@ export default function ProductDetailsScreen() {
               <TextInput accessibilityLabel="Pieces per group" value={piecesPerUnit} onChangeText={(value) => { if (/^\d{0,6}$/.test(value)) setPiecesPerUnit(value); }} keyboardType="number-pad" placeholder="e.g. 24" style={styles.input} />
               <Text style={styles.helperText}>Set before recording opening stock to enable retail sales by piece. Prices and stock below use the selected stock unit.</Text>
             </> : null}
+            </>}
             </View>
             <View style={[styles.form, styles.formGap]}>
             <View style={styles.optionHeading}>
@@ -636,21 +648,49 @@ export default function ProductDetailsScreen() {
           </>
         ) : (
           <>
-            <View style={[styles.stockCard, warning && (warning.tone === 'out' ? styles.stockCardOut : styles.stockCardLow)]}>
-              <Text style={[styles.stockLabel, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow)]}>Current stock</Text>
-              <Text style={[styles.stockValue, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow)]}>{formatQuantity(currentStock, product?.unit ?? 'PIECE')}</Text>
+            <View style={[styles.stockCard, warning && (warning.tone === 'out' ? styles.stockCardOut : styles.stockCardLow), needsOpeningStock && styles.stockCardLow]}>
+              <Text style={[styles.stockLabel, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Current stock</Text>
+              <Text style={[styles.stockValue, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{formatQuantity(currentStock, product?.unit ?? 'PIECE')}</Text>
               {warning ? (
                 <View accessibilityRole="alert" style={styles.warningBox}>
                   <Text style={[styles.warningTitle, warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow]}>{warning.tone === 'out' ? '⚠ ' : '▼ '}{warning.title}</Text>
                   <Text style={[styles.warningText, warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow]}>{warning.message}</Text>
                 </View>
               ) : null}
-              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow)]}>Minimum level: {formatQuantity(Number(product?.minimumStock ?? 0), product?.unit ?? 'PIECE')}</Text>
-              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow)]}>
+              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Minimum level: {formatQuantity(Number(product?.minimumStock ?? 0), product?.unit ?? 'PIECE')}</Text>
+              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>
                 {product?.purchasePrice ? `Buy ${formatMoney(Number(product.purchasePrice))} · ` : ''}
                 Sell {formatMoney(Number(product?.sellingPrice ?? 0))} / {formatUnitLabel(product?.unit ?? 'PIECE')}
               </Text>
+              {needsOpeningStock ? <Text style={[styles.stockMeta, styles.stockTextLow]}>No opening stock yet: record it below before selling or buying this product.</Text> : null}
+              {product && Number(product.sellingPrice) <= 0 && !optionRows.length ? <Text style={[styles.stockMeta, styles.stockTextLow]}>No selling price set: tap Edit to add one. Until then, type the price on each bill.</Text> : null}
             </View>
+
+            {/* The next step for a new product, so it comes first. */}
+            {needsOpeningStock && can('inventory.adjust') ? (
+              <View style={styles.openingCard}>
+                <Text style={styles.sectionTitle}>Record opening stock</Text>
+                <Text style={styles.helperText}>This creates the initial inventory ledger entry. It can only be recorded once.</Text>
+                <View style={styles.openingRow}>
+                  <TextInput accessibilityLabel={`Opening stock in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
+                    value={openingStock}
+                    onChangeText={(value) => {
+                      if (quantityPattern.test(value)) {
+                        setOpeningStock(value);
+                      }
+                      clearErrorOnEdit();
+                    }}
+                    style={[styles.input, styles.openingInput]}
+                    placeholder={`Quantity in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
+                    placeholderTextColor="#9CA3AF"
+                    keyboardType="decimal-pad"
+                  />
+                  <Pressable disabled={saving || openingStock === ''} onPress={() => void saveOpeningStock()} style={[styles.smallAction, (saving || openingStock === '') && styles.disabled]}>
+                    <Text style={styles.smallActionText}>{saving ? 'Saving' : 'Record'}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
 
             {tax ? (
               <View style={styles.detailCard}>
@@ -681,30 +721,6 @@ export default function ProductDetailsScreen() {
               </Pressable>
             ) : null}
 
-            {needsOpeningStock && can('inventory.adjust') ? (
-              <View style={styles.openingCard}>
-                <Text style={styles.sectionTitle}>Record opening stock</Text>
-                <Text style={styles.helperText}>This creates the initial inventory ledger entry. It can only be recorded once.</Text>
-                <View style={styles.openingRow}>
-                  <TextInput accessibilityLabel={`Opening stock in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
-                    value={openingStock}
-                    onChangeText={(value) => {
-                      if (quantityPattern.test(value)) {
-                        setOpeningStock(value);
-                      }
-                      clearErrorOnEdit();
-                    }}
-                    style={[styles.input, styles.openingInput]}
-                    placeholder={`Quantity in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
-                    placeholderTextColor="#9CA3AF"
-                    keyboardType="decimal-pad"
-                  />
-                  <Pressable disabled={saving || openingStock === ''} onPress={() => void saveOpeningStock()} style={[styles.smallAction, (saving || openingStock === '') && styles.disabled]}>
-                    <Text style={styles.smallActionText}>{saving ? 'Saving' : 'Record'}</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
 
             <View style={styles.historyHeader}>
               <Text style={styles.sectionTitle}>Stock history</Text>
@@ -742,7 +758,7 @@ export default function ProductDetailsScreen() {
           if (!leaveAction) return;
           const action = leaveAction;
           setLeaveAction(null);
-          navigation.dispatch(action);
+          setConfirmedLeave(action);
         }}
       />
     </AppScreen>
@@ -834,6 +850,7 @@ const styles = StyleSheet.create({
   optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#F0F2F1' },
   openingCard: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 14, padding: 15, marginBottom: 22 },
   helperText: { color: '#6B7280', fontSize: 12, lineHeight: 18, marginTop: 8 },
+  lockedValue: { color: '#24332A', fontSize: 15, fontWeight: '600' },
   openingRow: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 12 },
   openingInput: { flex: 1, minWidth: 0 },
   smallAction: { minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#E9F9F1', paddingHorizontal: 15 },

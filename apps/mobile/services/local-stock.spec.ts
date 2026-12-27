@@ -51,14 +51,14 @@ describe('applyLocalAdjustment', () => {
   });
 
   it('refuses what the server refuses', () => {
-    expect(() => adjust(shop('2'), { type: 'ADJUSTMENT_OUT', quantity: '3' })).toThrow('Insufficient stock for this operation.');
+    expect(() => adjust(shop('2'), { type: 'ADJUSTMENT_OUT', quantity: '3' })).toThrow(/^Not enough stock of .+: 2 left\.$/);
     expect(() => adjust(shop('2'), { type: 'ADJUSTMENT_IN', quantity: '0' })).toThrow('greater than zero');
     expect(() => adjust(shop('2'), { type: 'ADJUSTMENT_IN', quantity: '1.0005' })).toThrow('Inventory quantity must be finite');
     expect(() => adjust(shop('2'), { type: 'SALE', quantity: '1' })).toThrow('valid adjustment type');
     expect(() => adjust(shop('2'), { type: 'ADJUSTMENT_IN', quantity: '1', unit: 'DOZEN' })).toThrow('Unsupported inventory movement unit');
     const noOpening = shop('0');
     noOpening.inventory = [];
-    expect(() => adjust(noOpening, { type: 'ADJUSTMENT_IN', quantity: '1' })).toThrow('Opening stock must be recorded before adjustments can be made.');
+    expect(() => adjust(noOpening, { type: 'ADJUSTMENT_IN', quantity: '1' })).toThrow(/has no opening stock yet\. Record its opening stock first/);
     expect(() => applyLocalAdjustment(shop('2'), { id: 'm', productId: 'missing', type: 'ADJUSTMENT_IN', quantity: '1' }, now)).toThrow('Product not found.');
   });
 });

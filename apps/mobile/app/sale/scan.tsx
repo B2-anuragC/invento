@@ -8,7 +8,7 @@ import { NewProductSheet, ProductPickerSheet } from '@/components/scan-line-edit
 import { StoredImage } from '@/components/stored-image';
 import { Ionicons } from '@/components/ui/icon';
 import { ApiError, appSession, fetchProductAliases, fetchProducts, scanSaleBill, type ProductRecord } from '@/services/api';
-import { assignProduct, blockingLines, initialReviewLines, reviewLineError, reviewStatus, learnedAliasesFrom, toQuickLines, type ReviewLine, type ReviewStatus } from '@/services/bill-scan';
+import { assignProduct, blockingLines, initialReviewLines, rematchUnpicked, reviewLineError, reviewStatus, learnedAliasesFrom, toQuickLines, type ReviewLine, type ReviewStatus } from '@/services/bill-scan';
 import { fileSource, storePickedFile } from '@/services/file-storage';
 import { formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
@@ -21,11 +21,14 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 type Phase = 'capture' | 'reading' | 'review';
 
+const PHOTO_STRIP = 110;
 const STATUS_TEXT: Record<ReviewStatus, string> = { ready: 'Matched', check: 'Check this', pick: 'Choose product', fix: 'Fix value', removed: 'Removed' };
+
+const PRODUCTS_FAILED = 'Could not load your products, so lines can’t be matched to them.';
 
 function scanError(cause: unknown): string {
   if (cause instanceof ApiError) return cause.message;
@@ -39,6 +42,18 @@ export default function ScanSaleBillScreen() {
   const { can } = usePermissions();
   const window = useWindowDimensions();
   const [phase, setPhase] = useState<Phase>('capture');
+  // The photo shrinks to a strip while the lines are scrolled, so they get the screen; back at the top it grows again.
+  const [photoSmall, setPhotoSmall] = useState(false);
+  const dragging = useRef(false);
+  const resizedAt = useRef(0);
+  const resizePhoto = (small: boolean) => {
+    if (small === photoSmall) return;
+    // A short list can fit once the photo shrinks and snap back to the top: wait a moment before growing it again.
+    if (!small && Date.now() - resizedAt.current < 500) return;
+    resizedAt.current = Date.now();
+    LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity'));
+    setPhotoSmall(small);
+  };
   const [photo, setPhoto] = useState<string | null>(null);
   const [scan, setScan] = useState<SaleBillScan | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
@@ -49,6 +64,9 @@ export default function ScanSaleBillScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // Kept apart from the scan error, which each new reading clears: without products no line can match.
+  const [productsError, setProductsError] = useState('');
+  const [reloadingProducts, setReloadingProducts] = useState(false);
   const [leaveAction, setLeaveAction] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
   // Leaving is a state change first, so the unsaved-scan guard is off before navigating.
   const [exit, setExit] = useState<(() => void) | null>(null);
@@ -70,8 +88,26 @@ export default function ScanSaleBillScreen() {
     if (!session) return;
     const load = fetchProducts(session);
     productsLoad.current = load;
-    load.then(setProducts).catch(() => setError('Could not load your products. Matching may be incomplete.'));
+    load.then((list) => { setProducts(list); setProductsError(''); }).catch(() => setProductsError(PRODUCTS_FAILED));
   }, []);
+
+  const reloadProducts = async () => {
+    const session = appSession.current;
+    if (!session || reloadingProducts) return;
+    setReloadingProducts(true);
+    try {
+      const load = fetchProducts(session);
+      productsLoad.current = load;
+      const list = await load;
+      setProducts(list);
+      setProductsError('');
+      if (scan) setLines((current) => rematchUnpicked(current, scan, list));
+    } catch {
+      setProductsError(PRODUCTS_FAILED);
+    } finally {
+      setReloadingProducts(false);
+    }
+  };
 
   const read = async (image: string) => {
     const session = appSession.current;
@@ -165,6 +201,7 @@ export default function ScanSaleBillScreen() {
             <CameraPhoto kind="sale" disabled={busy} onBusy={setBusy} onChange={(file) => void read(file.url)} />
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => void pickFromGallery()} style={styles.link}><Text style={styles.green}>Choose from gallery</Text></Pressable>
           </View>
+          {productsError ? <Text style={styles.warning}>{productsError}</Text> : null}
           {photo && error ? <Pressable accessibilityRole="button" onPress={() => void read(photo)} style={styles.link}><Text style={styles.green}>Try this photo again</Text></Pressable> : null}
           <FormError message={error} />
         </ScrollView>
@@ -186,10 +223,35 @@ export default function ScanSaleBillScreen() {
       {phase === 'review' && scan ? (
         <>
           <View style={styles.previewWrap}>
-            <BillScanPreview uri={photo ?? scan.image.url} image={scan.image} lines={previewLines} selectedId={selectedId} onSelect={select} height={Math.min(window.height * 0.34, 320)} />
+            <BillScanPreview uri={photo ?? scan.image.url} image={scan.image} lines={previewLines} selectedId={selectedId} onSelect={select} height={photoSmall ? PHOTO_STRIP : Math.min(window.height * 0.34, 320)} />
           </View>
-          <ScrollView ref={list} style={styles.fill} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+          <ScrollView
+            ref={list}
+            style={styles.fill}
+            contentContainerStyle={styles.content}
+            keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
+            scrollEventThrottle={32}
+            onScrollBeginDrag={() => { dragging.current = true; }}
+            onScrollEndDrag={() => { dragging.current = false; }}
+            onMomentumScrollBegin={() => { dragging.current = true; }}
+            onMomentumScrollEnd={() => { dragging.current = false; }}
+            onScroll={(event) => {
+              const y = event.nativeEvent.contentOffset.y;
+              if (y > 24) resizePhoto(true);
+              // Only a person scrolling back up grows it: the list snapping back after the photo shrank must not.
+              else if (y <= 2 && dragging.current) resizePhoto(false);
+            }}
+          >
             {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+            {productsError ? (
+              <View style={[styles.warningBox, styles.row]}>
+                <Text style={[styles.warningText, styles.fill]}>{productsError}</Text>
+                <Pressable accessibilityRole="button" disabled={reloadingProducts} onPress={() => void reloadProducts()} style={styles.link}>
+                  <Text style={styles.green}>{reloadingProducts ? 'Reloading…' : 'Reload products'}</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {scan.warnings.filter((warning) => !warning.startsWith('The lines add up')).map((warning) => <Text key={warning} style={styles.warning}>{warning}</Text>)}
             {mismatch ? <Text style={styles.warning}>{mismatch}</Text> : null}
             {scan.written.customerName || scan.written.date ? (
@@ -211,7 +273,7 @@ export default function ScanSaleBillScreen() {
                   <View style={styles.row}>
                     <View style={[styles.number, { backgroundColor: STATUS_COLOR[status] }]}><Text style={styles.numberText}>{index + 1}</Text></View>
                     <Text numberOfLines={1} style={[styles.meta, styles.fill]}>“{line.scanned.text || line.scanned.name}”</Text>
-                    <Text style={[styles.status, { color: STATUS_COLOR[status] }]}>{STATUS_TEXT[status]}</Text>
+                    <Text style={[styles.status, { color: STATUS_COLOR[status] }]}>{status === 'pick' && product ? 'Confirm product' : STATUS_TEXT[status]}</Text>
                   </View>
                   {line.included ? (
                     <>
@@ -237,7 +299,7 @@ export default function ScanSaleBillScreen() {
                       {line.scanned.amount && Math.abs(Number(line.scanned.amount) - (Number(line.quantity) || 0) * (Number(line.price) || 0)) > 1 ? <Text style={styles.meta}>Bill says {formatMoney(Number(line.scanned.amount))} for this line.</Text> : null}
                       {problem && product ? <Text style={styles.error}>{problem}</Text> : null}
                       <View style={styles.row}>
-                        {product && status === 'check' ? <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, confirmed: true }))} style={styles.link}><Text style={styles.green}>Looks right</Text></Pressable> : null}
+                        {product && !problem && (status === 'check' || status === 'pick') ? <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, confirmed: true }))} style={styles.link}><Text style={styles.green}>Looks right</Text></Pressable> : null}
                         <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, included: false }))} style={styles.link}><Text style={styles.danger}>Remove line</Text></Pressable>
                       </View>
                     </>
@@ -248,7 +310,7 @@ export default function ScanSaleBillScreen() {
               );
             })}
             {!lines.length ? <Text style={styles.body}>No items were found. Retake the photo closer and in better light.</Text> : null}
-            <Pressable accessibilityRole="button" onPress={() => { setPhase('capture'); setScan(null); setLines([]); }} style={styles.link}><Text style={styles.green}>Retake photo</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => { setPhase('capture'); setScan(null); setLines([]); setPhotoSmall(false); }} style={styles.link}><Text style={styles.green}>Retake photo</Text></Pressable>
           </ScrollView>
           <View style={styles.footer}>
             <View style={styles.row}>
@@ -345,5 +407,7 @@ const styles = StyleSheet.create({
   danger: { color: '#B42318', fontWeight: '700' },
   error: { color: '#B42318' },
   warning: { color: '#8A5A00', backgroundColor: '#FFF7E6', borderRadius: 8, padding: 10 },
+  warningBox: { backgroundColor: '#FFF7E6', borderRadius: 8, paddingHorizontal: 10 },
+  warningText: { color: '#8A5A00' },
   notice: { color: '#176B50', backgroundColor: '#EDF4F0', borderRadius: 8, padding: 10 },
 });

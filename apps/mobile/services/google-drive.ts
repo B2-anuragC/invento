@@ -129,7 +129,7 @@ async function requestToken(): Promise<string> {
       throw new DriveRequestError('Could not reach Google. Check the internet connection.', 0);
     }
     console.warn('[google-drive] getTokens failed', cause);
-    throw new DriveRequestError('Google Drive needs you to sign in again. Reconnect it in Settings › Google Drive.', 401);
+    throw new DriveRequestError('Google Drive needs you to sign in again. In Profile › Google Drive, disconnect, then connect again.', 401);
   }
 }
 

@@ -90,7 +90,8 @@ export default function PeopleDirectoryScreen() {
       if (filter === (kind === 'customer' ? 'Suppliers' : 'Customers')) continue;
       const items = people.filter((item) => item.kind === kind);
       list.push({ type: 'heading', key: `heading-${kind}`, kind });
-      if (!loading && filter === (kind === 'customer' ? 'Customers' : 'Suppliers') && items.length === 0) list.push({ type: 'empty', key: `empty-${kind}`, kind });
+      // An empty group says so, in "All" too, so a heading never stands alone.
+      if (!loading && items.length === 0) list.push({ type: 'empty', key: `empty-${kind}`, kind });
       chunkRows(items, grid.columns).forEach((row) => list.push({ type: 'row', key: `${kind}-${row.map((item) => item.id).join('|')}`, items: row }));
     }
     return list;
@@ -159,7 +160,7 @@ export default function PeopleDirectoryScreen() {
               {can(permission) ? <Pressable accessibilityRole="button" onPress={() => openCreate(entry.kind)} style={styles.addButton}><Text style={styles.addLink}>+ Add {entry.kind}</Text></Pressable> : null}
             </View>;
           }
-          if (entry.type === 'empty') return <Text style={styles.emptyGroup}>No {entry.kind === 'customer' ? 'customers' : 'suppliers'} match your search.</Text>;
+          if (entry.type === 'empty') return <Text style={styles.emptyGroup}>{search.trim() ? `No ${entry.kind === 'customer' ? 'customers' : 'suppliers'} match your search.` : entry.kind === 'customer' ? 'No customers yet. Walk-in sales need none; add regular buyers to track what they owe.' : 'No suppliers yet. Add the people you buy stock from.'}</Text>;
           return <ListingRow cardWidth={grid.cardWidth}>{entry.items.map((item) => (
             <Pressable key={`${item.kind}-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.kind}${item.phone ? `, ${item.phone}` : ''}`} onPress={() => router.push(item.kind === 'customer' ? `/people/customers/${item.id}` : `/people/suppliers/${item.id}`)} style={[styles.personCard, isGrid && styles.gridCard]}>
               {item.kind === 'customer'

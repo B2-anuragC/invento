@@ -1,4 +1,4 @@
-import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
+import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE, notEnoughStockMessage } from "@invento/shared";
 import type {
   CreateSaleInput,
   CreatePurchaseInput,
@@ -10,6 +10,17 @@ import type {
 } from "./api";
 import type { OfflineSnapshot } from "./offline-model";
 import { provisionalSaleGst } from "./gst";
+import { INSUFFICIENT_STOCK } from "./local-stock";
+
+/** What is left to sell, as the server says it: grouped stock in pieces. */
+function stockLeft(product: { piecesPerUnit?: number | null }, available: number): string {
+  const value = Math.max(0, available);
+  if (product.piecesPerUnit) {
+    const pieces = Math.round(value * product.piecesPerUnit);
+    return `${pieces} ${pieces === 1 ? "piece" : "pieces"}`;
+  }
+  return String(Number(value.toFixed(3)));
+}
 import { validDueDate } from "./transaction-accounting";
 
 export type TransactionKind = "sale" | "purchase";
@@ -198,8 +209,9 @@ export function buildOfflineTransaction(
         ) +
           1e-9
       )
-        throw new Error(
-          `Insufficient stock for ${product.name} on this device.`,
+        throw Object.assign(
+          new Error(notEnoughStockMessage(product.name, stockLeft(product, Number(view.inventory.find((entry) => entry.productId === product.id)?.quantity ?? 0) - alreadyReserved))),
+          { code: INSUFFICIENT_STOCK, productName: product.name },
         );
       reserved.set(product.id, alreadyReserved + stockQuantity);
     } else if (

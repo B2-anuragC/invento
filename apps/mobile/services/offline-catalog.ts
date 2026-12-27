@@ -1,4 +1,5 @@
 import { mergeLearnedAliases, type EffectiveAccess, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
+import { UNIT_LOCKED_MESSAGE } from './product-unit-lock';
 import { randomUUID } from 'expo-crypto';
 import { readOfflineRows, readOfflineState, writeOfflineRows } from './offline-storage';
 import { acknowledgeCommand, accessChanged, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
@@ -388,7 +389,7 @@ export async function saveOfflineCatalog(session: AppSession, entity: CatalogEnt
       if (product.piecesPerUnit && (!Number.isInteger(product.piecesPerUnit) || product.piecesPerUnit < 1 || product.piecesPerUnit > 100000 || !['BOX', 'PACK', 'DOZEN'].includes(product.unit) || (product.unit === 'DOZEN' && product.piecesPerUnit !== 12))) throw new Error('Enter a valid pieces-per-group size.');
       if (view.products.some((item) => item.id !== entityId && ((item as ProductRecord).sku === product.sku || (product.barcode && (item as ProductRecord).barcode === product.barcode)))) throw new Error('A product with this SKU or barcode already exists on this device.');
       product.piecesPerUnit = product.unit === 'DOZEN' ? 12 : product.piecesPerUnit ?? null;
-      if (previous && view.inventory.some((stock) => stock.productId === entityId) && (product.unit !== (previous as ProductRecord).unit || product.piecesPerUnit !== ((previous as ProductRecord).piecesPerUnit ?? null))) throw new Error('Stock unit and group size cannot change after opening stock.');
+      if (previous && view.inventory.some((stock) => stock.productId === entityId) && (product.unit !== (previous as ProductRecord).unit || product.piecesPerUnit !== ((previous as ProductRecord).piecesPerUnit ?? null))) throw new Error(UNIT_LOCKED_MESSAGE);
     }
     state.commands.push({ operationId: randomUUID(), entityId, entity, action: previous ? 'update' : 'create', ...(previous ? { baseRevision: previous.revision } : {}), payload: clean, localRecord: record, state: 'pending', attempts: 0, retryAt: 0 });
     return record;

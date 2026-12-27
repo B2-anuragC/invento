@@ -34,7 +34,10 @@ export default function BillScanSettingsScreen() {
     if ('geminiApiKey' in next || 'geminiModel' in next) { testRun.current += 1; setTesting(false); setTestResult(null); }
   };
   const changed = settings.onDevice !== saved.onDevice || settings.geminiApiKey !== saved.geminiApiKey || settings.geminiModel !== saved.geminiModel;
-  usePreventRemove(changed && !saving, ({ data }) => setLeaveAction(data.action));
+  // Leave only after the guard has turned off: dispatching while it is on would be caught again.
+  const [confirmedLeave, setConfirmedLeave] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
+  useEffect(() => { if (confirmedLeave) navigation.dispatch(confirmedLeave); }, [confirmedLeave, navigation]);
+  usePreventRemove(changed && !saving && !confirmedLeave, ({ data }) => setLeaveAction(data.action));
 
   const testKey = async () => {
     const run = ++testRun.current;
@@ -153,7 +156,7 @@ export default function BillScanSettingsScreen() {
           if (!leaveAction) return;
           const action = leaveAction;
           setLeaveAction(null);
-          navigation.dispatch(action);
+          setConfirmedLeave(action);
         }}
       />
     </AppScreen>

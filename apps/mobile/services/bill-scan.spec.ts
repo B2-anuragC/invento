@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SaleBillScan, SaleScanLine } from '@invento/shared';
-import { assignProduct, blockingLines, boxLayout, initialReviewLines, productChoices, reviewLineError, reviewStatus, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
+import { assignProduct, blockingLines, boxLayout, initialReviewLines, productChoices, rematchUnpicked, reviewLineError, reviewStatus, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
 
 const products = [
   { id: 'rice', name: 'Rice', sku: 'RICE-1', unit: 'KG', sellingPrice: '50', status: 'ACTIVE', sellingOptions: [{ id: 'rice-bag', unit: 'BOX', sellingPrice: '1200' }] },
@@ -91,5 +91,23 @@ describe('suggestSku and productChoices', () => {
     expect(productChoices(line, products, '').map((product) => product.id)).toEqual(['eggs']);
     expect(productChoices(line, products, 'ric').map((product) => product.id)).toEqual(['rice']);
     expect(productChoices({ ...line, scanned: { ...line.scanned, candidates: [] } }, products, '').map((product) => product.id)).toEqual(['eggs', 'rice']);
+  });
+});
+
+describe('rematchUnpicked', () => {
+  it('matches lines left without a product once the products load', () => {
+    const bill = scan([scanned({}), scanned({ id: 'l2', name: 'eggs', match: { productId: 'eggs', source: 'exact' }, quantity: '6', rate: '7', amount: '42' })]);
+    const before = initialReviewLines(bill, []);
+    expect(before.map((line) => line.productId)).toEqual([null, null]);
+    const removed = before.map((line) => (line.id === 'l2' ? { ...line, included: false } : line));
+    const after = rematchUnpicked(removed, bill, products);
+    expect(after.map((line) => line.productId)).toEqual(['rice', 'eggs']);
+    expect(after[1].included).toBe(false);
+  });
+
+  it('keeps a product the person already chose', () => {
+    const bill = scan([scanned({})]);
+    const chosen = { ...assignProduct(initialReviewLines(bill, [])[0], products[1]), confirmed: true };
+    expect(rematchUnpicked([chosen], bill, products)[0]).toBe(chosen);
   });
 });

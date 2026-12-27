@@ -1,6 +1,6 @@
 import { randomUUID } from 'expo-crypto';
 import type { PurchaseEditInput, SaleEditInput } from './bill-edit';
-import { DEFAULT_ROLE_PERMISSIONS, PASSWORD_RULE_MESSAGE, planStockAdjustment, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
+import { DEFAULT_ROLE_PERMISSIONS, PASSWORD_RULE_MESSAGE, permissionDeniedMessage, planStockAdjustment, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
 import { isDeviceOnly, LOCAL_ONLY } from './runtime-mode';
 import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, localSession } from './local-api';
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
@@ -1296,7 +1296,7 @@ export async function accessRequest<T = unknown>(path: string, options: RequestI
 export const GUEST_ACCOUNT_MESSAGE = 'Create an account to add staff and choose what they can do.';
 async function assertClientPermission(session: AppSession, permission: Permission) {
   const access = await fetchEffectiveAccess(session);
-  if (!access.permissions.includes(permission)) throw new ApiError(`Permission required: ${permission}`, 403);
+  if (!access.permissions.includes(permission)) throw new ApiError(permissionDeniedMessage(permission), 403);
 }
 /** Account email requests (verify the email, reset a forgotten password): used by services/account-email.ts. */
 export function accountEmailRequest<T>(path: string, method: 'GET' | 'POST', body?: unknown, session?: AppSession | null): Promise<T> {

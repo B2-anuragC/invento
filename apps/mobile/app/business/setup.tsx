@@ -5,7 +5,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { canCreateShop, SHOP_ID_MAX, SHOP_NAME_MAX, shopIdFrom } from '@invento/shared';
 
-import { appSession, createBusiness, fetchBusinesses, persistSession, type BusinessMembership } from '@/services/api';
+import { appSession, createBusiness, fetchBusinesses, logoutSession, persistSession, type AppSession, type BusinessMembership } from '@/services/api';
+import { shopIdHint } from '@/services/shop-id-hint';
+
+// Kept outside the component: the session is app-wide state, not render state.
+function setCurrentSession(session: AppSession | null) {
+  appSession.current = session;
+}
 
 export default function BusinessSetupScreen() {
   const router = useRouter();
@@ -17,6 +23,8 @@ export default function BusinessSetupScreen() {
   const [businessesLoadFailed, setBusinessesLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
 
   const clearErrorOnEdit = () => {
     if (error) setError('');
@@ -45,7 +53,7 @@ export default function BusinessSetupScreen() {
           };
           await persistSession(updatedSession);
           if (!active) return;
-          appSession.current = updatedSession;
+          setCurrentSession(updatedSession);
           router.replace('/(tabs)');
         }
       })
@@ -60,7 +68,28 @@ export default function BusinessSetupScreen() {
       });
 
     return () => { active = false; };
-  }, [router]);
+  }, [router, loadAttempt]);
+
+  const retryLoad = () => {
+    setError('');
+    setBusinessesLoadFailed(false);
+    setLoading(true);
+    setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    const session = appSession.current;
+    if (session) {
+      try {
+        await logoutSession(session);
+      } catch {
+        setCurrentSession(null);
+      }
+    }
+    router.replace('/auth/login');
+  };
 
   const chooseBusiness = async (businessId: string, businessName?: string) => {
     const session = appSession.current;
@@ -76,12 +105,12 @@ export default function BusinessSetupScreen() {
       businessId,
       ...(selectedBusinessName ? { businessName: selectedBusinessName } : {}),
     };
-    appSession.current = selected;
+    setCurrentSession(selected);
     try {
       await persistSession(selected);
       router.replace('/(tabs)');
     } catch (saveError) {
-      appSession.current = session;
+      setCurrentSession(session);
       setError(saveError instanceof Error ? saveError.message : 'Could not save the selected business.');
     }
   };
@@ -105,6 +134,7 @@ export default function BusinessSetupScreen() {
   };
 
   const canCreate = canCreateShop({ name, shopId: slug });
+  const slugHint = shopIdHint(name, slug);
 
   return (
     <SafeAreaView edges={['bottom']} style={styles.safeArea}>
@@ -113,7 +143,15 @@ export default function BusinessSetupScreen() {
         <Text style={styles.title}>Choose your shop</Text>
         <Text style={styles.subtitle}>{appSession.current?.mode === 'guest' ? 'Guest mode · your shop is saved only on this phone. You can create an account later and move it online.' : 'Business data stays separate for each shop you belong to.'}</Text>
 
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        {!loading && businessesLoadFailed ? <View style={styles.recovery}>
+          <Pressable accessibilityRole="button" onPress={retryLoad} disabled={signingOut} style={styles.createButton}>
+            <Text style={styles.createButtonText}>Try again</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void signOut()} disabled={signingOut} style={styles.linkButton}>
+            <Text style={styles.linkText}>{signingOut ? 'Signing out…' : appSession.current?.mode === 'guest' ? 'Leave guest mode' : 'Sign out'}</Text>
+          </Pressable>
+        </View> : null}
 
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Your businesses</Text>
@@ -171,9 +209,10 @@ export default function BusinessSetupScreen() {
             placeholder="shree-aluminium"
             placeholderTextColor="#9CA3AF"
             autoCapitalize="none"
-            style={styles.input}
+            style={[styles.input, slugHint ? styles.inputWithHint : null]}
             maxLength={SHOP_ID_MAX}
           />
+          {slugHint ? <Text style={styles.fieldHint}>{slugHint}</Text> : null}
           <Pressable
             accessibilityRole="button"
             disabled={saving || !canCreate}
@@ -212,4 +251,9 @@ const styles = StyleSheet.create({
   createButton: { minHeight: 50, alignItems: 'center', justifyContent: 'center', backgroundColor: '#176B50', borderRadius: 12, marginTop: 4 },
   createButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   disabled: { backgroundColor: '#9CA3AF' },
+  recovery: { marginBottom: 20 },
+  linkButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
+  linkText: { color: '#176B50', fontSize: 14, fontWeight: '700' },
+  inputWithHint: { marginBottom: 6 },
+  fieldHint: { color: '#A74737', fontSize: 12, lineHeight: 17, marginBottom: 15 },
 });

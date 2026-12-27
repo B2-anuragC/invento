@@ -225,7 +225,7 @@ describe("Durable offline transactions", () => {
         ...sale("request_sale_2", "9"),
         amountPaid: "0",
       }),
-    ).rejects.toThrow("Insufficient stock");
+    ).rejects.toThrow(/^Not enough stock of /);
   });
   it("reconciles a lost response from a fresh snapshot without applying stock or posting twice", async () => {
     await api.saveOfflineTransaction(session, "sale", sale());
@@ -456,7 +456,7 @@ describe("Durable offline transactions", () => {
   });
   it('checks stock across all lines of a product and rejects identical lines', () => {
     withPack();
-    expect(() => buildOfflineTransaction(snapshot, 'sale', packAndLoose('3'))).toThrow('Insufficient stock');
+    expect(() => buildOfflineTransaction(snapshot, 'sale', packAndLoose('3'))).toThrow(/^Not enough stock of /);
     const pack = packAndLoose('1').items[0];
     expect(() => buildOfflineTransaction(snapshot, 'sale', { ...packAndLoose('1'), items: [pack, pack] })).toThrow('Combine the quantity');
     expect(() => buildOfflineTransaction(snapshot, 'purchase', { ...purchase(), items: [purchase().items[0], purchase().items[0]] })).toThrow('only once');

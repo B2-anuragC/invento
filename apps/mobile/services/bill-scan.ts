@@ -79,6 +79,20 @@ export function initialReviewLines(scan: SaleBillScan, products: ScanProduct[]):
   });
 }
 
+/**
+ * After the shop's products load late (the first load failed), matches again
+ * the lines that still have no product. Lines the person already set, and
+ * whether a line is kept, are left as they are.
+ */
+export function rematchUnpicked(lines: ReviewLine[], scan: SaleBillScan, products: ScanProduct[]): ReviewLine[] {
+  const fresh = new Map(initialReviewLines(scan, products).map((line) => [line.id, line]));
+  return lines.map((line) => {
+    if (line.productId) return line;
+    const next = fresh.get(line.id);
+    return next?.productId ? { ...next, included: line.included } : line;
+  });
+}
+
 /** Why the line can't go on the bill yet, or ''. */
 export function reviewLineError(line: ReviewLine, product: ScanProduct | undefined): string {
   if (!line.included) return '';

@@ -1,7 +1,7 @@
 import { billEditBlockReason, billEditSettlement, NOTHING_RETURNED, returnLineAmounts, returnQuantityError, returnSettlement, sumAmounts, sumQuantities, type DocumentSeries, type ReturnedSoFar } from '@invento/shared';
 
 import type { CreatePurchaseInput, CreateSaleInput } from './api';
-import { applyLocalMovement } from './local-stock';
+import { applyLocalMovement, INSUFFICIENT_STOCK, isInsufficientStock } from './local-stock';
 import type { OfflineSnapshot } from './offline-model';
 import { buildOfflineTransaction } from './offline-transactions';
 
@@ -152,7 +152,7 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
     try {
       applyLocalMovement(snapshot, { id: `${noteId}_${entry.line.productId}`, productId: entry.line.productId, type: kind === 'sale' ? 'RETURN_IN' : 'RETURN_OUT', quantity: entry.stockQuantity, unit: entry.item.piecesPerUnit ? 'PIECE' : undefined, note: `${kind === 'sale' ? 'Credit note' : 'Debit note'} ${number.documentNumber}` }, context.now);
     } catch (error) {
-      if (kind === 'purchase' && /Insufficient stock/.test((error as Error).message)) throw fail(`Not enough ${entry.item.name} in stock to return: it has already been sold or used.`, 409);
+      if (kind === 'purchase' && isInsufficientStock(error)) throw fail(`Not enough ${entry.item.name} in stock to return: it has already been sold or used.`, 409);
       throw error;
     }
   }
@@ -221,7 +221,7 @@ function moveStockDifference(snapshot: OfflineSnapshot, kind: BillKind, bill: Lo
     try {
       applyLocalMovement(snapshot, { id: `${bill.id}_${context.newId()}`, productId, type: kind === 'sale' ? (more ? 'SALE' : 'RETURN_IN') : more ? 'PURCHASE' : 'RETURN_OUT', quantity: fromThousandths(more ? difference : -difference), unit: grouped ? 'PIECE' : undefined, note: note(more) }, context.now);
     } catch (error) {
-      if (/Insufficient stock/.test((error as Error).message)) throw fail(short((snapshot.products.find((entry) => entry.id === productId) as { name?: string } | undefined)?.name ?? 'this item'), 409);
+      if (isInsufficientStock(error)) throw fail(short((snapshot.products.find((entry) => entry.id === productId) as { name?: string } | undefined)?.name ?? 'this item'), 409);
       throw error;
     }
   }
@@ -271,8 +271,8 @@ export function editLocalBill(snapshot: OfflineSnapshot, kind: BillKind, billId:
     built = build();
   } catch (error) {
     // The builder checks stock with the bill's own stock put back, as the server checks the difference.
-    const short = /^Insufficient stock for (.+) on this device\.$/.exec((error as Error).message);
-    if (short) throw fail(`Not enough ${short[1]} in stock for this change.`, 409);
+    const short = (error as { code?: string; productName?: string } | null)?.code === INSUFFICIENT_STOCK ? (error as { productName?: string }).productName : undefined;
+    if (short) throw fail(`Not enough ${short} in stock for this change.`, 409);
     throw error;
   }
   const total = text(built.record.total);

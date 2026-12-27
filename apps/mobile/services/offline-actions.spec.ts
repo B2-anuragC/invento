@@ -108,7 +108,7 @@ describe('item edits on the phone', () => {
     view.inventory[0].quantity = '0';
     const edit = (quantity: string, total: string) => planBillEdit(view, 'sale', 'sale_1', { requestId: 'req_edit', reason: 'r', chargeGst: true, expectedTotal: total, expectedRefund: '0.00', items: [{ productId: 'product', quantity, sellingPrice: '10.00' }] }, now);
     expect(edit('2', '23.60').movements).toEqual([]);
-    expect(() => edit('3', '35.40')).toThrow('Insufficient stock');
+    expect(() => edit('3', '35.40')).toThrow(/^Not enough stock of /);
   });
 
   it('refuses an edit opened at an older revision', () => {

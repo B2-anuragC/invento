@@ -4,6 +4,8 @@ import { Ionicons } from '@/components/ui/icon';
 import { appSession, createProduct, recordOpeningStock, type ProductRecord } from '@/services/api';
 import { productChoices, suggestSku, type ReviewLine } from '@/services/bill-scan';
 import { formatMoney } from '@/services/format';
+import { piecesPerUnitError } from '@/services/form-blockers';
+import { openingStockError } from '@/services/new-product';
 import { sellingUnitChoices } from '@invento/shared';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
@@ -76,6 +78,10 @@ export function NewProductSheet({ line, name: initialName, products, canAdjustSt
   const [sku, setSku] = useState(() => suggestSku(initialName, products.map((product) => product.sku)));
   const [unit, setUnit] = useState(line.scanned.unit ?? 'PIECE');
   const [price, setPrice] = useState(line.price);
+  // Pieces in one box or pack, so the product can also be sold by the piece.
+  const [pieces, setPieces] = useState('');
+  const grouped = unit === 'BOX' || unit === 'PACK';
+  const piecesPerUnit = grouped && pieces ? Number(pieces) : null;
   const [stockOn, setStockOn] = useState(canAdjustStock);
   const [stock, setStock] = useState(line.scanned.quantity ?? line.quantity ?? '');
   const [saving, setSaving] = useState(false);
@@ -84,14 +90,16 @@ export function NewProductSheet({ line, name: initialName, products, canAdjustSt
     : !SKU.test(sku) ? 'SKU can use letters, digits, dot, dash and underscore.'
     : products.some((product) => product.sku.toUpperCase() === sku.toUpperCase()) ? 'Another product already uses this SKU.'
     : !PRICE.test(price) || Number(price) <= 0 ? 'Enter a selling price greater than zero.'
+    : grouped && piecesPerUnitError(pieces) ? piecesPerUnitError(pieces)
     : stockOn && (!QUANTITY.test(stock) || Number(stock) <= 0 || (unit === 'PIECE' && !Number.isInteger(Number(stock)))) ? 'Enter the opening stock, or turn it off.'
+    : stockOn && openingStockError(stock, unit, piecesPerUnit) ? openingStockError(stock, unit, piecesPerUnit)
     : '';
   const save = async () => {
     const session = appSession.current;
     if (!session || saving || problem) return;
     setSaving(true); setError('');
     try {
-      const product = await createProduct(session, { name: name.trim(), sku: sku.trim(), unit, sellingPrice: Number(price).toFixed(2), purchasePrice: '0', minimumStock: '0' });
+      const product = await createProduct(session, { name: name.trim(), sku: sku.trim(), unit, sellingPrice: Number(price).toFixed(2), purchasePrice: '0', minimumStock: '0', ...(piecesPerUnit ? { piecesPerUnit } : {}) });
       let notice = `${product.name} added. Set its purchase price later in Products.`;
       if (stockOn) {
         try { await recordOpeningStock(session, product.id, stock); notice = `${product.name} added with ${stock} ${formatUnitLabel(unit)} opening stock.`; }
@@ -120,6 +128,13 @@ export function NewProductSheet({ line, name: initialName, products, canAdjustSt
             </Pressable>
           ))}
         </ScrollView>
+        {grouped ? (
+          <>
+            <Text style={styles.label}>Pieces per {unit === 'BOX' ? 'box' : 'pack'} · optional</Text>
+            <TextInput accessibilityLabel={`Pieces per ${unit === 'BOX' ? 'box' : 'pack'}`} value={pieces} onChangeText={(value) => { if (/^\d{0,6}$/.test(value)) setPieces(value); }} keyboardType="number-pad" placeholder="e.g. 24" placeholderTextColor="#89918C" style={styles.input} />
+            <Text style={styles.meta}>Fill this in to also sell single pieces.</Text>
+          </>
+        ) : null}
         <Text style={styles.label}>Selling price (₹ per {formatUnitLabel(unit)})</Text>
         <TextInput accessibilityLabel="Selling price" value={price} onChangeText={setPrice} keyboardType="decimal-pad" style={styles.input} />
         {canAdjustStock ? (

@@ -2,6 +2,8 @@ import { DatePicker } from '@/components/date-picker';
 import { BackButton } from '@/components/back-button';
 import { dateKey, dayToTimestamp } from '@/services/date-limits';
 import { supplierOffersProduct } from '@/services/supplier-catalog';
+import { NOT_FROM_SUPPLIER, linesFromSupplier, removedBySupplierNotice, saveBlocker } from '@/services/form-blockers';
+import { usePermissions } from '@/services/permissions';
 import { PurchaseAttachment } from '@/components/purchase-attachment';
 import { SupplierCatalogFields } from '@/components/supplier-catalog-fields';
 import { TransactionFinanceFields } from '@/components/transaction-finance-fields';
@@ -43,6 +45,7 @@ const paramValue = (value: string | string[] | undefined) => Array.isArray(value
 
 export default function CreatePurchaseScreen() {
   const router = useRouter();
+  const { can } = usePermissions();
   const params = useLocalSearchParams<RouteParams>();
   const initialSupplierId = paramValue(params.supplierId);
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -78,6 +81,8 @@ export default function CreatePurchaseScreen() {
   usePreventRemove(saving, () => {});
   const [addingSupplier, setAddingSupplier] = useState(false);
   const [error, setError] = useState('');
+  // Items taken off because the chosen supplier doesn't supply them.
+  const [supplierNotice, setSupplierNotice] = useState('');
   const [receiptVisible, setReceiptVisible] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
@@ -185,7 +190,11 @@ export default function CreatePurchaseScreen() {
     const draft = draftCandidate;
     if (!draft) return;
     const available = new Set(products.map((product) => product.id));
-    setQuantities(Object.fromEntries(Object.entries(draft.quantities).filter(([id]) => available.has(id))));
+    // The same rule as choosing a supplier: items it doesn't supply are taken off, and the person is told.
+    const supplier = suppliers.find((entry) => entry.id === draft.contactId);
+    const { kept, removed } = linesFromSupplier(Object.fromEntries(Object.entries(draft.quantities).filter(([id]) => available.has(id))), products, supplier);
+    setQuantities(kept);
+    setSupplierNotice(removedBySupplierNotice(removed, supplier?.name));
     setAttachment(draft.attachment); setPrices(editedPricesFromDraft(draft, products, (product) => Number(product.purchasePrice ?? 0))); setSupplierId(draft.contactId); setShowSupplierPicker(!draft.contactId); setStep(draft.step);
     setPaymentMode(draft.paymentMode); setChargeGst(draft.chargeGst === true); setPaidInput(draft.paidInput); setDueDate(draft.dueDate); setPaymentMethod(draft.paymentMethod as string); setSaveRequestId(draft.requestId); setSaveOutcome(draft.outcome);
     setInvoiceNumber(draft.invoiceNumber ?? '');
@@ -218,6 +227,17 @@ export default function CreatePurchaseScreen() {
   // Flush once, when the screen closes.
   useEffect(() => () => flushDraft(), []);
 
+  // Back from creating a product: pick up the new product.
+  const focusedOnce = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!focusedOnce.current) { focusedOnce.current = true; return; }
+    const session = appSession.current;
+    if (!session) return;
+    let active = true;
+    fetchProducts(session).then((productData) => { if (active) setProducts(productData); }).catch(() => {});
+    return () => { active = false; };
+  }, []));
+
   // Applies a glass-calculator result when returning from the calculator.
   useFocusEffect(useCallback(() => {
     const measurement = receiveMeasurement('purchase');
@@ -238,10 +258,9 @@ export default function CreatePurchaseScreen() {
 
   const selectSupplier = (supplier: SupplierRecord) => {
     setSupplierId(supplier.id);
-    setQuantities((current) => Object.fromEntries(Object.entries(current).filter(([productId]) => {
-      const product = products.find((entry) => entry.id === productId);
-      return product && supplierOffersProduct(supplier, product);
-    })));
+    const { kept, removed } = linesFromSupplier(quantities, products, supplier);
+    setQuantities(kept);
+    setSupplierNotice(removedBySupplierNotice(removed, supplier.name));
     setCategory('All'); setShowSupplierPicker(false);
   };
 
@@ -343,6 +362,9 @@ export default function CreatePurchaseScreen() {
     else router.back();
   };
 
+  // A supplier that is gone from the list counts as not chosen.
+  const saveBlock = saveBlocker({ contact: 'supplier', hasContact: Boolean(selectedSupplier), itemCount: purchaseItems.length });
+
   if (loading) {
     return (
       <AppScreen style={styles.centered}>
@@ -385,6 +407,7 @@ export default function CreatePurchaseScreen() {
         <ScrollView pointerEvents={saving ? 'none' : 'auto'} style={{ flex: 1 }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {draftStorageError ? <Text accessibilityRole="alert" style={styles.error}>{draftStorageError}</Text> : null}
           {draftCandidate ? <View style={styles.reviewCard}><Text style={styles.sectionTitle}>Continue your saved draft?</Text><Text style={styles.productMeta}>{draftCandidate.contactName || 'No contact selected'} · {Object.keys(draftCandidate.quantities).length} items · {formatDateTime(draftCandidate.updatedAt)}</Text><View style={{ flexDirection: 'row', gap: 18, marginTop: 12 }}><Pressable accessibilityRole="button" onPress={restoreDraft} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.changeText}>Restore draft</Text></Pressable><Pressable accessibilityRole="button" onPress={() => void discardStoredDraft()} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.changeText}>Discard saved draft</Text></Pressable></View></View> : null}
+          {supplierNotice ? <View style={styles.notice}><Text style={[styles.noticeText, { flex: 1 }]}>{supplierNotice}</Text><Pressable accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={8} onPress={() => setSupplierNotice('')}><Text style={styles.changeText}>OK</Text></Pressable></View> : null}
           <TransactionSaveNotice kind="purchase" saving={saving} outcome={saveOutcome} error={error} onEdit={() => setStep(2)} onActivity={() => router.push('/(tabs)/activity')} />
           {selectedSupplier && !showSupplierPicker ? (
             <View style={styles.selectedSupplier}>
@@ -464,7 +487,8 @@ export default function CreatePurchaseScreen() {
                 );
               })}
               {filteredProducts.length > 50 ? <Text style={styles.helperText}>{moreResultsHint(filteredProducts.length - 50)}</Text> : null}
-              {!filteredProducts.length ? <Text style={styles.empty}>{supplierId ? 'No matching items for this supplier. Edit the supplier’s categories or products in People.' : 'Choose a supplier to see available products.'}</Text> : null}
+              {!filteredProducts.length ? <Text style={styles.empty}>{!supplierId ? 'Choose a supplier to see available products.' : products.length ? 'No matching items for this supplier. Only products on the supplier’s list are shown; edit its categories or products in People.' : 'No products yet.'}</Text> : null}
+              {!filteredProducts.length && supplierId && can('products.create') ? <Pressable accessibilityRole="link" onPress={() => router.push('/product/new')} style={[styles.measureLink, { alignSelf: 'center', padding: 12 }]}><Text style={styles.measureText}>Create a product ›</Text></Pressable> : null}
             </>
           ) : null}
 
@@ -477,8 +501,9 @@ export default function CreatePurchaseScreen() {
               {purchaseItems.map(({ product, quantity, price }) => {
                 const invalidPrice = price <= 0;
                 const invalidQuantity = quantity <= 0 || (product.unit === 'PIECE' && !Number.isInteger(quantity));
+                const notSupplied = !supplierOffersProduct(selectedSupplier, product);
                 return (
-                  <View key={product.id} style={[styles.quantityCard, (invalidPrice || invalidQuantity) && styles.quantityCardInvalid]}>
+                  <View key={product.id} style={[styles.quantityCard, (invalidPrice || invalidQuantity || notSupplied) && styles.quantityCardInvalid]}>
                     <View style={styles.productTop}>
                       <View style={styles.productCopy}>
                         <Text style={styles.productName}>{product.name}</Text>
@@ -498,6 +523,7 @@ export default function CreatePurchaseScreen() {
                     </View>
                     {invalidQuantity ? <Text style={styles.invalidText}>{quantity <= 0 ? 'Enter a quantity greater than zero.' : 'Enter a whole number of pieces.'}</Text> : null}
                     {invalidPrice ? <Text style={styles.invalidText}>Enter a valid purchase price.</Text> : null}
+                    {notSupplied ? <Text style={styles.invalidText}>{selectedSupplier ? NOT_FROM_SUPPLIER : 'Choose a supplier for this purchase.'}</Text> : null}
                     {product.unit === 'SQUARE_FOOT' ? (
                       <Pressable onPress={() => router.push(`/calculator/glass?productId=${encodeURIComponent(product.id)}&for=purchase`)} style={styles.measureLink}>
                         <Text style={styles.measureText}>Calculate from glass dimensions ›</Text>
@@ -556,9 +582,12 @@ export default function CreatePurchaseScreen() {
           ) : step === 2 ? (
             <Pressable onPress={continueToReview} style={styles.submitButton}><Text style={styles.submitText}>Review purchase · {formatMoney(total)}</Text></Pressable>
           ) : (
-            <Pressable disabled={!linesValid || saving || attachmentBusy || !supplierId || !paymentValid || Boolean(draftCandidate)} onPress={() => void savePurchase()} style={[styles.submitButton, (!linesValid || saving || attachmentBusy || !supplierId || !paymentValid || Boolean(draftCandidate)) && styles.disabled]}>
+            <>
+            {saveBlock ? <Text accessibilityRole="alert" style={[styles.invalidText, { marginTop: 0, marginBottom: 8 }]}>{saveBlock}</Text> : null}
+            <Pressable disabled={Boolean(saveBlock) || !linesValid || saving || attachmentBusy || !paymentValid || Boolean(draftCandidate)} onPress={() => void savePurchase()} style={[styles.submitButton, (Boolean(saveBlock) || !linesValid || saving || attachmentBusy || !paymentValid || Boolean(draftCandidate)) && styles.disabled]}>
               <Text style={styles.submitText}>{transactionSaveLabel({ busy: attachmentBusy ? 'Preparing file…' : undefined, saving, outcome: saveOutcome, savingLabel: 'Saving purchase…', saveLabel: `Save purchase · ${formatMoney(total)}` })}</Text>
             </Pressable>
+            </>
           )}
         </View>
         </KeyboardAvoidingView>
@@ -677,6 +706,8 @@ const styles = StyleSheet.create({
   submitButton: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#176B50', borderRadius: 12 },
   submitText: { textAlign: 'center', flexShrink: 1, color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   disabled: { opacity: 0.5 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFF3DB', borderRadius: 11, padding: 12, marginBottom: 12 },
+  noticeText: { color: '#5C4A1F', fontSize: 12, lineHeight: 17 },
   receiptBackdrop: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(20, 31, 25, 0.4)' },
   receiptCard: { maxHeight: '85%', padding: 20, backgroundColor: '#FFFFFF', borderRadius: 19 },
   receiptIcon: { alignSelf: 'center', width: 54, height: 54, borderRadius: 27, backgroundColor: '#E7F2ED', alignItems: 'center', justifyContent: 'center' },

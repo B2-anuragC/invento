@@ -191,7 +191,8 @@ export default function DashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  pendingShortcut: { minHeight: 44, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  // A card like the sections around it, so the shortcut does not float on the page.
+  pendingShortcut: { minHeight: 52, marginTop: 16, paddingHorizontal: 16, borderRadius: 14, borderWidth: 1, borderColor: '#E5E7EB', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   content: { backgroundColor: '#F5F5F5' },
   avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#E7F2ED', alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#176B50', fontSize: 16, fontWeight: '800' },

@@ -23,6 +23,8 @@ import { formatDateTime, formatMoney, formatQuantity } from '@/services/format';
 import { chargeGstSwitch, saleGstDetails } from '@/services/gst';
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { usePermissions } from '@/services/permissions';
+import { OPTION_PRICE_ZERO, saveBlocker, stockShortfallFix } from '@/services/form-blockers';
 import {
   ActivityIndicator,
   BackHandler,
@@ -61,6 +63,7 @@ const paramValue = (value: string | string[] | undefined) => Array.isArray(value
 
 export default function CreateSaleScreen() {
   const router = useRouter();
+  const { can } = usePermissions();
   const params = useLocalSearchParams<RouteParams>();
   const initialProductId = paramValue(params.productId);
   const initialQuantity = paramValue(params.quantity);
@@ -259,8 +262,12 @@ export default function CreateSaleScreen() {
     const conversion = sellingUnitConversion(product.unit, product.piecesPerUnit, unit, option?.piecesPerUnit);
     return conversion ? quantity * (conversion.perOption ? 1 : Number(option?.quantity ?? 1)) * conversion.numerator / conversion.denominator / (conversion.unit === 'PIECE' ? product.piecesPerUnit ?? 1 : 1) : 0;
   };
-  const priceError = (price: number) => (Number.isFinite(price) && price > 0 ? '' : 'Enter a selling price above zero.');
-  const quantitiesValid = saleItems.every((item) => !priceError(item.price) && !quantityError(item.product, item.quantity));
+  const priceError = (price: number, option?: SellingOption) => (Number.isFinite(price) && price > 0 ? '' : option ? OPTION_PRICE_ZERO : 'Enter a selling price above zero.');
+  /** Why a line can't be saved, or ''. Shown on the line and on its review card. */
+  const lineError = (item: { product: ProductRecord; quantity: number; price: number; option?: SellingOption }) => quantityError(item.product, item.quantity) || priceError(item.price, item.option);
+  /** True when the line asks for more stock than the shop has. */
+  const overStock = (item: { product: ProductRecord; quantity: number; option?: SellingOption; unit: string }) => item.quantity > 0 && stockUsed(item.product, item.quantity, item.option, item.unit) > (stock[item.product.id] ?? 0) + 1e-9;
+  const quantitiesValid = saleItems.every((item) => !lineError(item));
   const hasChanges = Boolean(customerId || referenceImage) || saleItems.length > 0;
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
 
@@ -317,6 +324,23 @@ export default function CreateSaleScreen() {
   }, [referenceImage, draftReady, draftCandidate, loading, saving, receiptVisible, quantities, prices, sellingUnits, selectedOptions, customerId, selectedCustomer?.name, chargeGstOn, discountMode, discountValue, saleDay, paymentMode, paidInput, dueDate, paymentMethod, step, saveRequestId, saveOutcome]);
   // Flush once, when the screen closes.
   useEffect(() => () => flushDraft(), []);
+
+  // Back from adding stock or creating a product: pick up the new stock and products.
+  const focusedOnce = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!focusedOnce.current) { focusedOnce.current = true; return; }
+    const session = appSession.current;
+    if (!session) return;
+    let active = true;
+    Promise.all([fetchProducts(session), fetchInventory(session)])
+      .then(([productData, inventoryData]) => {
+        if (!active) return;
+        setProducts(productData);
+        setStock(Object.fromEntries(inventoryData.map((item) => [item.productId, Number(item.quantity)])));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []));
 
   // Applies a glass-calculator result when returning from the calculator.
   useFocusEffect(useCallback(() => {
@@ -442,6 +466,14 @@ export default function CreateSaleScreen() {
     clearErrorOnEdit();
   };
 
+  const saveBlock = saveBlocker({ contact: 'customer', hasContact: Boolean(customerId), itemCount: saleItems.length });
+  const stockFixLink = (productId: string, name: string) => {
+    const fix = stockShortfallFix(stock[productId] !== undefined, can('inventory.adjust'));
+    if (fix.kind === 'ask') return <Text style={styles.helperText}>{fix.message}</Text>;
+    return <Pressable accessibilityRole="link" accessibilityLabel={`Add stock for ${name}`} onPress={() => fix.kind === 'adjust' ? router.push({ pathname: '/inventory/adjust', params: { productId } }) : router.push({ pathname: '/product/[id]', params: { id: productId } })} style={styles.measureLink}><Text style={styles.measureText}>Add stock ›</Text></Pressable>;
+  };
+  const createProductLink = () => <Pressable accessibilityRole="link" onPress={() => router.push('/product/new')} style={[styles.measureLink, { padding: 14, marginTop: 0 }]}><Text style={styles.measureText}>Create a product ›</Text></Pressable>;
+
   if (loading) {
     return (
       <AppScreen style={styles.centered}>
@@ -560,6 +592,7 @@ export default function CreateSaleScreen() {
                   })}
                   {shownProducts.hidden ? <Text style={[styles.helperText, { padding: 14 }]}>{moreResultsHint(shownProducts.hidden)}</Text> : null}
                   {!filteredProducts.length ? <Text style={[styles.helperText, { padding: 14 }]}>No matching products. Try another search or category.</Text> : null}
+                  {!filteredProducts.length && can('products.create') ? createProductLink() : null}
                 </ScrollView>
               </View> : null}
               <View style={styles.sectionHeading}>
@@ -571,7 +604,8 @@ export default function CreateSaleScreen() {
                 const option = product.sellingOptions?.find((entry) => entry.id === selectedOptions[product.id]);
                 const unit = option?.unit ?? sellingUnits[product.id] ?? product.unit;
                 const price = Number(option?.sellingPrice ?? prices[product.id] ?? product.sellingPrice);
-                const invalidMessage = selected ? quantityError(product, quantity) || (option ? '' : priceError(price)) : null;
+                const invalidMessage = selected ? lineError({ product, quantity, price, option }) : null;
+                const short = Boolean(invalidMessage) && overStock({ product, quantity, option, unit });
                 return (
                   <View key={product.id} style={[styles.quantityCard, invalidMessage && styles.quantityCardInvalid]}>
                     <View style={styles.productHeader}>
@@ -625,6 +659,7 @@ export default function CreateSaleScreen() {
                       </View>
                     </View>
                     {invalidMessage ? <Text accessibilityLiveRegion="polite" style={styles.invalidText}>{invalidMessage}</Text> : null}
+                    {short ? stockFixLink(product.id, product.name) : null}
                     {repeatPriceNotes[product.id] ? <Text style={styles.helperText}>{repeatPriceNotes[product.id]}</Text> : null}
                     {product.unit === 'SQUARE_FOOT' ? (
                       <Pressable onPress={() => router.push(`/calculator/glass?productId=${encodeURIComponent(product.id)}&for=sale`)} style={styles.measureLink}>
@@ -638,7 +673,8 @@ export default function CreateSaleScreen() {
                   </View>
                 );
               })}
-              {!saleItems.length ? <Text style={styles.empty}>Search above and select a product to start this sale.</Text> : null}
+              {!saleItems.length ? <Text style={styles.empty}>{products.length ? 'Search above and select a product to start this sale.' : 'No products yet.'}</Text> : null}
+              {!saleItems.length && !products.length && can('products.create') ? createProductLink() : null}
             </>
           ) : null}
 
@@ -654,8 +690,8 @@ export default function CreateSaleScreen() {
                 <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.chevron}>›</Text>
               </Pressable>
               <View style={styles.reviewHeading}><Text style={styles.sectionTitle}>Items · {saleItems.length}</Text><Pressable onPress={() => setStep(1)}><Text style={styles.changeText}>+ Add item</Text></Pressable></View>
-              {saleItems.map(({ product, quantity, price, unit, option }) => (
-                <View key={product.id} style={styles.reviewCard}>
+              {saleItems.map(({ product, quantity, price, unit, option }) => { const problem = lineError({ product, quantity, price, option }); return (
+                <View key={product.id} style={[styles.reviewCard, problem ? styles.quantityCardInvalid : null]}>
                   <Text style={styles.reviewProductName}>{product.name}</Text>
                   <Text style={styles.productMeta}>{product.sku}</Text>
                   <View style={styles.reviewLine}>
@@ -666,8 +702,11 @@ export default function CreateSaleScreen() {
                     Projected stock after saving: {formatQuantity(Math.max(0, (stock[product.id] ?? 0) - stockUsed(product, quantity, option, unit)), product.unit)}
                     {product.unit === 'PIECE' ? ' · Whole units confirmed' : ''}
                   </Text>
+                  {problem ? <Text accessibilityRole="alert" style={styles.invalidText}>{problem}</Text> : null}
+                  {problem && overStock({ product, quantity, option, unit }) ? stockFixLink(product.id, product.name) : null}
+                  {problem ? <Pressable accessibilityRole="button" onPress={() => setStep(1)} style={styles.measureLink}><Text style={styles.measureText}>Fix on Items ›</Text></Pressable> : null}
                 </View>
-              ))}
+              ); })}
               <View style={styles.reviewCard}>
                 <Text style={styles.sectionTitle}>Sale date</Text>
                 <Text style={styles.helperText}>Leave as today unless you are entering an older bill.</Text>
@@ -687,9 +726,12 @@ export default function CreateSaleScreen() {
               <Text style={styles.submitText}>Review sale · {saleItems.length} items · {formatMoney(total)}</Text>
             </Pressable>
           ) : (
-            <Pressable disabled={!quantitiesValid || saving || photoBusy || !paymentValid || Boolean(draftCandidate)} onPress={() => void saveSale()} style={[styles.submitButton, (!quantitiesValid || saving || photoBusy || !paymentValid || Boolean(draftCandidate)) && styles.disabled]}>
+            <>
+            {saveBlock ? <Text accessibilityRole="alert" style={[styles.invalidText, { marginTop: 0, marginBottom: 8 }]}>{saveBlock}</Text> : null}
+            <Pressable disabled={Boolean(saveBlock) || !quantitiesValid || saving || photoBusy || !paymentValid || Boolean(draftCandidate)} onPress={() => void saveSale()} style={[styles.submitButton, (Boolean(saveBlock) || !quantitiesValid || saving || photoBusy || !paymentValid || Boolean(draftCandidate)) && styles.disabled]}>
               <Text style={styles.submitText}>{transactionSaveLabel({ busy: photoBusy ? 'Preparing photo…' : undefined, saving, outcome: saveOutcome, savingLabel: 'Saving sale…', saveLabel: `Save sale · ${formatMoney(total)}` })}</Text>
             </Pressable>
+            </>
           )}
         </View>
         </KeyboardAvoidingView>

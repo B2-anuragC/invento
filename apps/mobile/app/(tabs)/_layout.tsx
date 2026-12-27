@@ -110,8 +110,9 @@ export default function TabLayout() {
         name="gallery"
         options={{
           title: 'Gallery',
+          // Android only: Google Drive, where it saves, works only in the Android app.
           // Shown with the other tabs once the role has loaded, not alone before it.
-          href: Platform.OS === 'web' || !access ? null : undefined,
+          href: Platform.OS !== 'android' || !access ? null : undefined,
           tabBarIcon: ({ color }) => <IconSymbol size={23} name="photo.on.rectangle" color={color} />,
         }}
       />

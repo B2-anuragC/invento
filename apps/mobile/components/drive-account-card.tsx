@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { ActionButton, ConfirmationDialog, appColors } from '@/components/invento-ui';
 import { Ionicons } from '@/components/ui/icon';
-import { connectDrive, currentDriveAccount, disconnectDrive, onDriveAccountChange, type DriveAccount } from '@/services/google-drive';
+import { connectDrive, currentDriveAccount, disconnectDrive, driveAvailable, onDriveAccountChange, type DriveAccount } from '@/services/google-drive';
 
 /** The Google account connected for the Gallery on this phone, kept in step everywhere. */
 export function useDriveAccount() {
@@ -36,6 +36,15 @@ export function DriveAccountCard({ account, checking, compact = false }: { accou
     catch { setError('Could not disconnect Google Drive.'); }
     finally { setBusy(false); }
   };
+
+  // No Connect button where it can never work (iPhone, web): say where it does.
+  if (!driveAvailable) {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.body}>Google Drive is available in the Android app.</Text>
+      </View>
+    );
+  }
 
   if (checking) return <View style={styles.card}><ActivityIndicator color={appColors.primary} /></View>;
 

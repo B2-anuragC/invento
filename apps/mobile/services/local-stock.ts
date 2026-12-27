@@ -1,4 +1,4 @@
-import type { StockAdjustmentRequest } from '@invento/shared';
+import { noOpeningStockMessage, notEnoughStockMessage, type StockAdjustmentRequest } from '@invento/shared';
 
 import type { OfflineSnapshot } from './offline-model';
 
@@ -8,6 +8,9 @@ import type { OfflineSnapshot } from './offline-model';
 // dozens, so they are exact like the server's decimals.
 
 const invalid = (message: string, status = 400) => Object.assign(new Error(message), { status });
+/** Marks a refusal for taking out more than is in stock, so callers can reword it without matching its text. */
+export const INSUFFICIENT_STOCK = 'INSUFFICIENT_STOCK';
+export const isInsufficientStock = (error: unknown) => (error as { code?: string } | null)?.code === INSUFFICIENT_STOCK;
 const QUANTITY_RULE = 'Inventory quantity must be finite, within range, and positive (zero is allowed for opening stock).';
 // The server's inflow types (inventory.movement-types.ts); everything else takes stock out.
 const inflow = new Set(['OPENING_STOCK', 'PURCHASE', 'RETURN_IN', 'ADJUSTMENT_IN']);
@@ -22,7 +25,7 @@ function thousandths(value: string | number): number | null {
 }
 const fromThousandths = (value: number) => `${Math.trunc(value / 1000)}${value % 1000 ? `.${String(value % 1000).padStart(3, '0').replace(/0+$/, '')}` : ''}`;
 
-type LocalProduct = { id: string; unit: string; piecesPerUnit?: number | null };
+type LocalProduct = { id: string; name?: string; unit: string; piecesPerUnit?: number | null };
 
 /** A stock movement on the device, in the product's unit or in pieces (`unit: 'PIECE'`) for a grouped product. */
 export type LocalMovementInput = { id: string; productId: string; type: string; quantity: string; unit?: string; note?: string | null; expectedQuantity?: string };
@@ -44,7 +47,7 @@ export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMoveme
   const size = product.piecesPerUnit || null;
   if (input.unit !== undefined && input.unit !== product.unit && !(input.unit === 'PIECE' && size)) throw invalid('Unsupported inventory movement unit for this product.');
   const stock = snapshot.inventory.find((record) => record.productId === product.id);
-  if (!stock) throw invalid('Opening stock must be recorded before adjustments can be made.');
+  if (!stock) throw invalid(noOpeningStockMessage(product.name ?? 'This product'));
 
   // Grouped products count in whole pieces; others in thousandths of their unit.
   const inPieces = input.unit === 'PIECE' && !!size;
@@ -64,7 +67,11 @@ export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMoveme
 
   const signed = inflow.has(input.type) ? delta : -delta;
   const after = current + signed;
-  if (after < 0) throw invalid('Insufficient stock for this operation.');
+  if (after < 0) {
+    // As the server words it: grouped stock is counted in pieces.
+    const left = size ? `${current} ${current === 1 ? 'piece' : 'pieces'}` : fromThousandths(current);
+    throw Object.assign(invalid(notEnoughStockMessage(product.name ?? 'this product', left)), { code: INSUFFICIENT_STOCK });
+  }
   if ((size ? after / size : after / scale) > 999999999.999) throw invalid('Inventory balance exceeds the supported stock quantity.');
 
   // The device keeps stock in the product's unit, as the server shows it.

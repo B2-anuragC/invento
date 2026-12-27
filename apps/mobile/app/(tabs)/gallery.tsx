@@ -6,13 +6,14 @@ import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import type { ImagePickerResult } from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AppScreen, appColors } from '@/components/invento-ui';
+import { ActionButton, AppScreen, appColors } from '@/components/invento-ui';
 import { HeaderIconButton, ListHeader } from '@/components/screen-heading';
 import { Ionicons } from '@/components/ui/icon';
 import { InAppCamera } from '@/components/in-app-camera';
 import { CameraAccessPrompt, useCameraAccess } from '@/components/barcode-scanner';
 import { DriveAccountCard, useDriveAccount } from '@/components/drive-account-card';
-import { driveAvailable, driveImageHeaders, listDriveFiles, uploadQueue } from '@/services/google-drive';
+import { connectDrive, disconnectDrive, driveAvailable, driveImageHeaders, listDriveFiles, uploadQueue } from '@/services/google-drive';
+import { DriveRequestError } from '@/services/drive-upload-queue';
 import { galleryFileKind, SHEET_MIME_TYPES, type DriveFile } from '@/services/google-drive-core';
 import type { IncomingFile, QueuedUpload } from '@/services/drive-upload-queue';
 
@@ -33,6 +34,10 @@ export default function GalleryScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  // An expired Google sign-in (401) is fixed only by connecting again: offer it here.
+  const [needsReconnect, setNeedsReconnect] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -49,7 +54,7 @@ export default function GalleryScreen() {
     if (!account) { setFiles([]); setNextPage(undefined); return; }
     const id = ++loadId.current;
     if (mode === 'refresh') setRefreshing(true); else setLoading(true);
-    setError('');
+    setError(''); setNeedsReconnect(false); setLoadFailed(false);
     try {
       const drained = await uploadQueue.drain();
       if (drained.uploaded.length) setNotice(`${drained.uploaded.length} file${drained.uploaded.length === 1 ? '' : 's'} saved to Google Drive.`);
@@ -57,13 +62,31 @@ export default function GalleryScreen() {
       if (id !== loadId.current) return;
       setFiles(page.files); setNextPage(page.nextPageToken); setHeaders(auth);
     } catch (cause) {
-      if (id === loadId.current) setError(cause instanceof Error ? cause.message : 'Could not load the gallery.');
+      if (id === loadId.current) {
+        setError(cause instanceof Error ? cause.message : 'Could not load the gallery.');
+        setNeedsReconnect(cause instanceof DriveRequestError && cause.status === 401);
+        setLoadFailed(true);
+      }
     } finally {
       if (id === loadId.current) { setLoading(false); setRefreshing(false); }
     }
   }, [account]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  const reconnect = async () => {
+    if (reconnecting) return;
+    setReconnecting(true);
+    try {
+      await disconnectDrive();
+      setError(''); setNeedsReconnect(false);
+      await connectDrive();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not connect Google Drive.');
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   const loadMore = async () => {
     if (!nextPage || loadingMore) return;
@@ -189,11 +212,19 @@ export default function GalleryScreen() {
             <DriveAccountCard account={account} checking={checking} compact />
             {cameraRefused && camera.access.state !== 'granted' ? <CameraAccessPrompt {...camera} /> : null}
             {notice ? <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text> : null}
-            {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+            {/* With the Reconnect button right here, the error need not say where else to go. */}
+            {error ? <Text accessibilityRole="alert" style={styles.error}>{needsReconnect && account ? 'Google Drive needs you to sign in again.' : error}</Text> : null}
+            {needsReconnect && account ? <ActionButton title={reconnecting ? 'Reconnecting…' : 'Reconnect Google Drive'} variant="secondary" onPress={() => void reconnect()} disabled={reconnecting} fullWidth /> : null}
             {!account && queued.length ? <Text style={styles.meta}>{queued.length} file{queued.length === 1 ? ' is' : 's are'} waiting on this phone and will upload once Google Drive is connected.</Text> : null}
           </View>
         }
-        ListEmptyComponent={account ? (loading ? <ActivityIndicator style={styles.empty} color={appColors.primary} /> : (
+        ListEmptyComponent={account ? (loading ? <ActivityIndicator style={styles.empty} color={appColors.primary} /> : loadFailed ? (
+          // The files could not be read: "No files yet" would be wrong.
+          <View style={styles.empty}>
+            <Ionicons name="cloud-offline-outline" size={40} color={appColors.muted} />
+            <Text style={styles.meta}>Your files could not be loaded. {needsReconnect ? 'Reconnect above,' : 'Pull down to try again,'} and they will show here.</Text>
+          </View>
+        ) : (
           <View style={styles.empty}>
             <Ionicons name="images-outline" size={40} color={appColors.muted} />
             <Text style={styles.label}>No files yet</Text>

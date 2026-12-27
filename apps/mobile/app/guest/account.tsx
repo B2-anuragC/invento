@@ -29,6 +29,9 @@ export default function GuestAccountScreen() {
   const [stage, setStage] = useState<Stage>('account');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Kept apart from `error`, which typing clears: without the summary the shop cannot move, so this stays until a retry works.
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [progress, setProgress] = useState({ done: 0, total: 0, label: '' });
   const [differences, setDifferences] = useState<string[]>([]);
 
@@ -43,10 +46,19 @@ export default function GuestAccountScreen() {
 
   useEffect(() => {
     if (!guestSession) return;
-    guestShopSummary(guestSession).then(setSummary).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not read the guest shop.'));
-    // Read once, for the guest shop this screen opened with.
+    let active = true;
+    guestShopSummary(guestSession)
+      .then((result) => { if (active) setSummary(result); })
+      .catch((failure: unknown) => { if (active) setLoadError(failure instanceof Error ? failure.message : 'Could not read the guest shop.'); });
+    return () => { active = false; };
+    // Read for the guest shop this screen opened with, again on each retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadAttempt]);
+
+  const retrySummary = () => {
+    setLoadError('');
+    setLoadAttempt((attempt) => attempt + 1);
+  };
 
   if (!guestSession && stage !== 'done') {
     return <AppScreen><ScrollView contentContainerStyle={[styles.content, screenStyles.content]}>
@@ -98,7 +110,11 @@ export default function GuestAccountScreen() {
 
     {stage !== 'done' ? <View style={styles.card}>
       <Text style={styles.cardTitle}>What moves</Text>
-      <Text style={styles.copy}>{summary ? summaryText(summary) : 'Reading the shop on this phone…'}</Text>
+      <Text style={styles.copy}>{summary ? summaryText(summary) : loadError ? 'Could not read the shop on this phone.' : 'Reading the shop on this phone…'}</Text>
+      {!summary && loadError ? <>
+        <Text accessibilityRole="alert" style={styles.error}>{loadError}</Text>
+        <ActionButton fullWidth variant="secondary" title="Try again" onPress={retrySummary} />
+      </> : null}
       <Text style={styles.meta}>Everything is uploaded as a new shop on your account, with the same bill and note numbers, and its stock and payment history. It is never merged into a shop the account already has. Once it is uploaded, you can add staff and use the shop on other devices.</Text>
     </View> : null}
 

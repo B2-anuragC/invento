@@ -183,6 +183,9 @@ export default function ProductsScreen() {
   const renderProduct = (product: ProductRecord) => {
           const quantity = Number(inventory[product.id]?.quantity ?? 0);
           const low = quantity < Number(product.minimumStock);
+          // Never stocked (no opening stock yet) reads differently from sold out: the fix is on the product's page.
+          const notSetUp = !loading && !inventory[product.id];
+          const out = quantity <= 0;
           const isAdded = product.id === added?.id;
           const open = () => router.push(`/product/${product.id}`);
           const favoriteButton = (
@@ -236,8 +239,8 @@ export default function ProductsScreen() {
               <Pressable onPress={open}>
                 <View style={styles.productFacts}>
                   <View style={styles.stockFact}>
-                    <Text style={[styles.stockValue, low && styles.stockLow]}>{formatQuantity(quantity, product.unit)}</Text>
-                    <Text style={styles.factLabel}>{quantity <= 0 ? 'Out of stock' : low ? 'Below minimum' : 'Available'}</Text>
+                    <Text style={[styles.stockValue, (out || notSetUp) ? styles.stockOut : low && styles.stockLow]}>{formatQuantity(quantity, product.unit)}</Text>
+                    <Text style={[styles.factLabel, (out || notSetUp) ? styles.factOut : low && styles.factLow]}>{notSetUp ? 'No opening stock' : out ? 'Out of stock' : low ? 'Below minimum' : 'Available'}</Text>
                   </View>
                   <View style={styles.priceFact}>
                     <Text style={styles.factLabel}>SELL / {formatUnitLabel(product.unit)}</Text>
@@ -417,7 +420,10 @@ const styles = StyleSheet.create({
   stockFact: { flex: 1.1, minWidth: 0 },
   priceFact: { flex: 1, minWidth: 0 },
   stockValue: { color: '#176B50', fontSize: 13, fontWeight: '800' },
-  stockLow: { color: '#A74737' },
+  stockLow: { color: '#A15C07' },
+  stockOut: { color: '#B42318' },
+  factLow: { color: '#A15C07' },
+  factOut: { color: '#B42318' },
   factLabel: { color: '#849088', fontSize: 9, fontWeight: '700', marginBottom: 5 },
   sellValue: { color: '#176B50', fontSize: 13, fontWeight: '800' },
 });

@@ -45,6 +45,9 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
   const [products, setProducts] = useState<Record<string, EditProduct>>({});
   const [catalog, setCatalog] = useState<ProductRecord[]>([]);
   const [supplier, setSupplier] = useState<SupplierRecord | undefined>();
+  // Purchases only: the supplier list failed to load, or the supplier is gone. Products are then shown unfiltered.
+  const [supplierProblem, setSupplierProblem] = useState<'failed' | 'missing' | null>(null);
+  const [supplierRetry, setSupplierRetry] = useState(0);
   const [shop, setShop] = useState<BusinessDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -64,7 +67,7 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
       const [list, shopData, suppliers] = await Promise.all([
         fetchProducts(session).catch(() => [] as ProductRecord[]),
         fetchReceiptShop(session).catch(() => null),
-        sale ? Promise.resolve([] as SupplierRecord[]) : fetchSuppliers(session).catch(() => [] as SupplierRecord[]),
+        sale ? Promise.resolve([] as SupplierRecord[]) : fetchSuppliers(session).catch(() => null),
       ]);
       const byId: Record<string, EditProduct> = Object.fromEntries(list.map((product) => [product.id, product]));
       for (const productId of new Set(record.items.map((item) => item.productId))) {
@@ -75,11 +78,29 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
       setProducts(byId);
       setCatalog(list.filter((product) => product.status === 'ACTIVE'));
       setShop(shopData);
-      if (!sale) setSupplier(suppliers.find((entry) => entry.id === (record as PurchaseRecord).supplier.id));
+      if (!sale) {
+        const found = suppliers?.find((entry) => entry.id === (record as PurchaseRecord).supplier.id);
+        setSupplier(found);
+        setSupplierProblem(!suppliers ? 'failed' : found ? null : 'missing');
+      }
       setLoading(false);
     })();
     return () => { active = false; };
   }, [kind, record, sale]);
+
+  const retrySupplier = () => {
+    const session = appSession.current;
+    if (!session) return;
+    setSupplierRetry((n) => n + 1);
+    fetchSuppliers(session)
+      .then((suppliers) => {
+        const found = suppliers.find((entry) => entry.id === (record as PurchaseRecord).supplier.id);
+        setSupplier(found);
+        setSupplierProblem(found ? null : 'missing');
+      })
+      .catch(() => setSupplierProblem('failed'))
+      .finally(() => setSupplierRetry((n) => n - 1));
+  };
 
   // A shop without a GSTIN cannot charge GST on a sale, whatever the switch was left at.
   const gstLocked = chargeGstSwitch(kind, form.chargeGst, shop).disabled;
@@ -91,7 +112,8 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
   const matches = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return [];
-    return catalog.filter((product) => (sale || supplierOffersProduct(supplier, product)) && (product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query) || (product.barcode ?? '').toLowerCase().includes(query))).slice(0, 6);
+    // With the supplier unknown, every product is offered rather than none.
+    return catalog.filter((product) => (sale || !supplier || supplierOffersProduct(supplier, product)) && (product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query) || (product.barcode ?? '').toLowerCase().includes(query))).slice(0, 6);
   }, [catalog, sale, search, supplier]);
 
   const change = (next: Partial<EditForm>) => { setForm((current) => ({ ...current, ...next })); setError(''); };
@@ -146,6 +168,10 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
           </View>;
         })}
         <Text style={styles.label}>Add an item</Text>
+        {!sale && supplierProblem ? <View style={[styles.row, { flexWrap: 'wrap' }]}>
+          <Text style={[styles.meta, { flex: 1 }]}>Couldn&apos;t load this supplier&apos;s product list; showing all products.</Text>
+          {supplierProblem === 'failed' ? <Pressable accessibilityRole="button" disabled={busy || supplierRetry > 0} onPress={retrySupplier} style={styles.keep}><Text style={styles.keepText}>{supplierRetry > 0 ? 'Retrying…' : 'Retry'}</Text></Pressable> : null}
+        </View> : null}
         <TextInput accessibilityLabel="Search products to add" value={search} editable={!busy} onChangeText={setSearch} placeholder="Search by name, SKU or barcode" placeholderTextColor="#9CA3AF" style={styles.input} />
         {search.trim() && !matches.length ? <Text style={styles.meta}>{sale ? 'No active product matches.' : 'No matching product for this supplier.'}</Text> : null}
         {matches.map((product) => <View key={product.id} style={styles.match}>

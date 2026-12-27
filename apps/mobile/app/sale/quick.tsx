@@ -15,9 +15,11 @@ import { BarcodeScanner } from "@/components/barcode-scanner";
 import { SaleReferencePhoto } from "@/components/sale-reference-photo";
 import { receiveScannedBill, type ScannedBill } from "@/services/scan-handoff";
 import { productForCode } from "@/services/camera-access";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useNavigation, usePreventRemove } from "expo-router/react-navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePermissions } from "@/services/permissions";
+import { stockShortfallFix } from "@/services/form-blockers";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -91,6 +93,7 @@ export default function QuickBillScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const { can } = usePermissions();
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [stock, setStock] = useState<Record<string, number>>({});
@@ -139,10 +142,13 @@ export default function QuickBillScreen() {
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   // The bill photo, set when this sale came from a scanned handwritten bill.
   const [referenceImage, setReferenceImage] = useState<string | undefined>();
+  // An unfinished sale opened again: say so, so its lines are not mistaken for a fresh bill.
+  const [resumedDraft, setResumedDraft] = useState(false);
   // Names confirmed on the scanned bill, remembered for the next scan once this sale is saved.
   const [learnedAliases, setLearnedAliases] = useState<LearnedAlias[]>([]);
   const [pendingScan, setPendingScan] = useState<ScannedBill | null>(null);
   const [outcome, setOutcome] = useState<"rejected" | "unknown" | null>(null);
+  const [confirmEdit, setConfirmEdit] = useState(false);
   const [leaveAction, setLeaveAction] = useState<
     Parameters<typeof navigation.dispatch>[0] | null
   >(null);
@@ -151,7 +157,10 @@ export default function QuickBillScreen() {
   const submitting = useRef(false);
   const locked = saving || outcome === "unknown";
   const dirty = !receipt && (lines.length > 0 || Boolean(customerId) || Boolean(referenceImage));
-  usePreventRemove(dirty || saving, ({ data }) => {
+  // Leave only after the guard has turned off: dispatching while it is on would be caught again.
+  const [confirmedLeave, setConfirmedLeave] = useState<Parameters<typeof navigation.dispatch>[0] | null>(null);
+  useEffect(() => { if (confirmedLeave) navigation.dispatch(confirmedLeave); }, [confirmedLeave, navigation]);
+  usePreventRemove((dirty || saving) && !confirmedLeave, ({ data }) => {
     if (!submitting.current) setLeaveAction(data.action);
   });
 
@@ -170,6 +179,24 @@ export default function QuickBillScreen() {
     setError(scanned.length < bill.lines.length ? "Some scanned products are no longer available and were left out." : "");
     pendingInput.current = null;
     requestId.current = requestKey();
+  };
+  const startOver = () => {
+    const session = appSession.current;
+    setLines([]);
+    setCustomerId("");
+    setReferenceImage(undefined);
+    setLearnedAliases([]);
+    setDiscountValue("");
+    setMode("full");
+    setPaid("");
+    setRemovedLine(null);
+    setReviewing(false);
+    setOutcome(null);
+    setError("");
+    setResumedDraft(false);
+    pendingInput.current = null;
+    requestId.current = requestKey();
+    if (session) void clearDraft(session, "sale", "quick").catch(() => undefined);
   };
   // Read when a reload finishes, to ask before a scanned bill replaces the lines on screen.
   const hasContent = useRef(false);
@@ -214,6 +241,7 @@ export default function QuickBillScreen() {
             );
             const restoredCustomer = c.some((entry) => entry.id === draft.contactId) ? draft.contactId : "";
             restored = restoredLines.length > 0 || Boolean(restoredCustomer);
+            setResumedDraft(restoredLines.length > 0);
             setLines(restoredLines);
             setCustomerId(restoredCustomer);
             if (draft.discountMode) {
@@ -266,6 +294,23 @@ export default function QuickBillScreen() {
     // Draft restoration only runs when this screen loads or explicitly retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retry]);
+
+  // Back from adding stock or creating a product: pick up the new stock and products.
+  const focusedOnce = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!focusedOnce.current) { focusedOnce.current = true; return; }
+    const session = appSession.current;
+    if (!session) return;
+    let active = true;
+    Promise.all([fetchProducts(session), fetchInventory(session)])
+      .then(([p, i]) => {
+        if (!active) return;
+        setProducts(p);
+        setStock(Object.fromEntries(i.map((item) => [item.productId, Number(item.quantity)])));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []));
 
   useEffect(() => {
     if (Platform.OS !== "web" || !dirty) return;
@@ -350,10 +395,13 @@ export default function QuickBillScreen() {
         (conversion.unit === "PIECE" ? (item.product.piecesPerUnit ?? 1) : 1);
     return "";
   });
+  const shortLines = new Set<number>();
   items.forEach((item, index) => {
-    if ((used[item.productId] ?? 0) > (stock[item.productId] ?? 0) + 1e-9)
+    if ((used[item.productId] ?? 0) > (stock[item.productId] ?? 0) + 1e-9) {
       lineErrors[index] =
         `Only ${formatQuantity(stock[item.productId] ?? 0, item.product.unit)} available across all bill lines.`;
+      shortLines.add(index);
+    }
   });
   const paymentValid =
     !discountProblem &&
@@ -772,9 +820,16 @@ export default function QuickBillScreen() {
                         </View>
                       ))
                     ) : (
-                      <Text style={styles.meta}>
-                        No matching products. Try a different name or barcode.
-                      </Text>
+                      <>
+                        <Text style={styles.meta}>
+                          No matching products. Try a different name or barcode.
+                        </Text>
+                        {can("products.create") ? (
+                          <Pressable accessibilityRole="link" onPress={() => router.push("/product/new")} style={styles.breakdownToggle}>
+                            <Text style={styles.green}>Create a product ›</Text>
+                          </Pressable>
+                        ) : null}
+                      </>
                     )}
                     {shownMatches.hidden ? (
                       <Text style={[styles.meta, { paddingTop: 10 }]}>{moreResultsHint(shownMatches.hidden)}</Text>
@@ -783,6 +838,14 @@ export default function QuickBillScreen() {
                 </View>
               ) : null}
               <Text style={styles.section}>Sale items</Text>
+              {resumedDraft && items.length > 0 && !locked ? (
+                <View style={styles.resumed}>
+                  <Text style={[styles.meta, styles.fill]}>Continuing your unfinished sale.</Text>
+                  <Pressable accessibilityRole="button" onPress={startOver} hitSlop={8}>
+                    <Text style={styles.resumedAction}>Start over</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               {!items.length ? (
                 <View style={styles.card}>
                   <Ionicons name="receipt-outline" size={28} color="#176B50" />
@@ -791,6 +854,11 @@ export default function QuickBillScreen() {
                     Search or scan a product to add it. Adjust quantity and
                     price here.
                   </Text>
+                  {!products.length && can("products.create") ? (
+                    <Pressable accessibilityRole="link" onPress={() => router.push("/product/new")} style={styles.breakdownToggle}>
+                      <Text style={styles.green}>No products yet. Create a product ›</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
               {items.map((item, index) => { const lineIndex = item.lineIndex; return (
@@ -881,6 +949,25 @@ export default function QuickBillScreen() {
                       {lineErrors[index]}
                     </Text>
                   ) : null}
+                  {shortLines.has(index) ? (() => {
+                    const fix = stockShortfallFix(stock[item.productId] !== undefined, can("inventory.adjust"));
+                    return fix.kind === "ask" ? (
+                      <Text style={styles.meta}>{fix.message}</Text>
+                    ) : (
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityLabel={`Add stock for ${item.product.name}`}
+                        onPress={() =>
+                          fix.kind === "adjust"
+                            ? router.push({ pathname: "/inventory/adjust", params: { productId: item.productId } })
+                            : router.push({ pathname: "/product/[id]", params: { id: item.productId } })
+                        }
+                        style={styles.breakdownToggle}
+                      >
+                        <Text style={styles.green}>Add stock ›</Text>
+                      </Pressable>
+                    );
+                  })() : null}
                 </View>
               ); })}
               {removedLine ? (
@@ -948,6 +1035,11 @@ export default function QuickBillScreen() {
             onEdit={() => setOutcome(null)}
             onActivity={() => router.push("/(tabs)/sales")}
           />
+          {outcome === "unknown" && !saving ? (
+            <Pressable accessibilityRole="button" onPress={() => setConfirmEdit(true)} style={styles.breakdownToggle}>
+              <Text style={styles.green}>Not saved? Edit this sale</Text>
+            </Pressable>
+          ) : null}
           {reviewing ? <View style={styles.summary}>
             <ChargeGstSwitch kind="sale" value={chargeGst} onChange={setChargeGstOn} shop={shop} disabled={locked} />
             <View style={styles.row}>
@@ -1015,6 +1107,9 @@ export default function QuickBillScreen() {
             </Pressable>
           ) : null}
           <FormError message={saving || outcome ? "" : error} />
+          {reviewing && !loading && !loadError && !billCustomerId ? (
+            <Text accessibilityRole="alert" style={styles.error}>Choose a customer to save this sale.</Text>
+          ) : null}
           <ActionButton fullWidth
             title={
               !reviewing
@@ -1197,6 +1292,22 @@ export default function QuickBillScreen() {
           }}
         />
         <ConfirmationDialog
+          visible={confirmEdit}
+          title="Edit this sale?"
+          message="It may already be saved. Check Activity first. If it was saved, saving again keeps the first version and does not add a second sale."
+          confirmLabel="Edit sale"
+          cancelLabel="Cancel"
+          onCancel={() => setConfirmEdit(false)}
+          onConfirm={() => {
+            setConfirmEdit(false);
+            // The same request ID is kept, so the server still treats the next
+            // save as this sale: it can't be recorded twice.
+            pendingInput.current = null;
+            setOutcome(null);
+            setError("");
+          }}
+        />
+        <ConfirmationDialog
           visible={!!leaveAction}
           title={
             outcome === "unknown"
@@ -1215,7 +1326,7 @@ export default function QuickBillScreen() {
             if (leaveAction) {
               const action = leaveAction;
               setLeaveAction(null);
-              navigation.dispatch(action);
+              setConfirmedLeave(action);
             }
           }}
         />
@@ -1269,6 +1380,8 @@ const styles = StyleSheet.create({
   bold: { color: "#24332A", fontSize: 14, fontWeight: "700", flexShrink: 1 },
   green: { color: "#176B50", fontSize: 12, fontWeight: "700" },
   section: { color: "#24332A", fontSize: 16, fontWeight: "700" },
+  resumed: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: "#FFF6E5" },
+  resumedAction: { color: "#176B50", fontSize: 14, fontWeight: "800" },
   search: {
     flexDirection: "row",
     alignItems: "center",
