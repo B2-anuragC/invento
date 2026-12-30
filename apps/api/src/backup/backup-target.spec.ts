@@ -9,9 +9,9 @@ vi.mock('./backup-export.service.js', () => ({
 
 const { BackupImportService } = await import('./backup-import.service.js');
 
-function prismaWith(counts: Partial<Record<'product' | 'supplier' | 'sale' | 'purchase' | 'inventoryTransaction' | 'customer', number>>) {
+function prismaWith(counts: Partial<Record<'product' | 'supplier' | 'sale' | 'purchase' | 'inventoryTransaction' | 'customer' | 'aluminiumFinish', number>>) {
   const model = (name: keyof typeof counts) => ({ count: vi.fn(async () => counts[name] ?? 0) });
-  return { product: model('product'), supplier: model('supplier'), sale: model('sale'), purchase: model('purchase'), inventoryTransaction: model('inventoryTransaction'), customer: model('customer') };
+  return { product: model('product'), supplier: model('supplier'), sale: model('sale'), purchase: model('purchase'), inventoryTransaction: model('inventoryTransaction'), customer: model('customer'), aluminiumFinish: model('aluminiumFinish') };
 }
 
 describe('backup target status', () => {
@@ -21,7 +21,7 @@ describe('backup target status', () => {
   });
 
   it('counts customers and suppliers, which the dashboard does not', async () => {
-    for (const counts of [{ customer: 1 }, { supplier: 2 }, { inventoryTransaction: 1 }]) {
+    for (const counts of [{ customer: 1 }, { supplier: 2 }, { inventoryTransaction: 1 }, { aluminiumFinish: 1 }]) {
       const service = new BackupImportService(prismaWith(counts) as never, {} as never, {} as never);
       await expect(service.targetStatus('owner', 'shop')).resolves.toEqual({ empty: false });
     }

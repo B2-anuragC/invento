@@ -37,6 +37,8 @@ export const ACTIVITY_ACTIONS: Record<string, { type: ActivityType; label: strin
   PRODUCTS_IMPORTED: { type: 'product', label: 'Imported products' },
   SALES_IMPORTED: { type: 'sale', label: 'Imported sales' },
   PURCHASES_IMPORTED: { type: 'purchase', label: 'Imported purchases' },
+  FINISH_CREATED: { type: 'product', label: 'Added aluminium finish' },
+  FINISH_UPDATED: { type: 'product', label: 'Changed aluminium finish' },
   STOCK_OPENING: { type: 'stock', label: 'Recorded opening stock' },
   STOCK_ADJUSTED: { type: 'stock', label: 'Adjusted stock' },
   SETTINGS_UPDATED: { type: 'settings', label: 'Changed shop settings' },

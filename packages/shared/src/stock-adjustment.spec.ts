@@ -96,3 +96,22 @@ describe('stock refusals', () => {
     expect(notEnoughStockMessage('Rice', '2.5')).toBe('Not enough stock of Rice: 2.5 left.');
   });
 });
+
+describe('aluminium sections', () => {
+  const section = { productId: 'p', unit: 'KG', currentStock: '91.7', currentPieces: 23, reason: 'COUNT_CORRECTION' as const };
+  it('counts kg and pieces that drifted apart in one adjustment', () => {
+    const plan = planStockAdjustment({ ...section, mode: 'count', quantity: '92', pieces: '21' });
+    expect(plan).toMatchObject({ ok: true, change: 0.3, pieces: { before: 23, after: 21, change: -2 }, request: { type: 'ADJUSTMENT_IN', quantity: '0.3', pieceDelta: -2, expectedQuantity: '91.7', expectedPieceCount: 23, note: 'Counted 92 kg, 21 pcs' } });
+  });
+  it('counts pieces alone, also for the first time', () => {
+    expect(planStockAdjustment({ ...section, mode: 'count', quantity: '', pieces: '22' })).toMatchObject({ ok: true, change: 0, request: { type: 'ADJUSTMENT_OUT', quantity: '0', pieceDelta: -1 } });
+    expect(planStockAdjustment({ ...section, currentPieces: null, mode: 'count', quantity: '', pieces: '0' })).toMatchObject({ ok: true, request: { quantity: '0', pieceDelta: 0, expectedPieceCount: 0 } });
+    expect(planStockAdjustment({ ...section, mode: 'count', quantity: '91.7', pieces: '23' }).ok).toBe(false);
+  });
+  it('never removes more than there is, and leaves pieces alone when blank', () => {
+    expect(planStockAdjustment({ ...section, mode: 'remove', quantity: '1', pieces: '24' })).toMatchObject({ ok: false });
+    expect(planStockAdjustment({ ...section, mode: 'remove', quantity: '92', pieces: '1' })).toMatchObject({ ok: false });
+    const plan = planStockAdjustment({ ...section, mode: 'remove', quantity: '1', pieces: '' });
+    expect(plan.ok && plan.request.pieceDelta).toBeUndefined();
+  });
+});

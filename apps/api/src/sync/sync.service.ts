@@ -3,6 +3,7 @@ import {
   requireBusinessPermission,
 } from '../auth/business-access.js';
 import { FilesService } from '../files/files.service.js';
+import { toFinishRecord } from '../aluminium/aluminium.service.js';
 import { toAliasRecord } from '../product-aliases/product-aliases.service.js';
 import { createHash } from 'node:crypto';
 import {
@@ -102,7 +103,7 @@ export class SyncService {
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
-                returnItems: { select: { quantity: true } },
+                returnItems: { select: { quantity: true, pieceCount: true } },
               },
             },
             ...billReturnsInclude,
@@ -117,7 +118,7 @@ export class SyncService {
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
-                returnItems: { select: { quantity: true } },
+                returnItems: { select: { quantity: true, pieceCount: true } },
               },
             },
             ...billReturnsInclude,
@@ -156,6 +157,10 @@ export class SyncService {
             ? visibleProducts
             : [],
           // The shop's other names for its products, so the phone matches scans offline.
+          // The aluminium finishes and their rates: few, so always sent whole.
+          aluminiumFinishes: membership.permissions.includes('products.view')
+            ? (await tx.aluminiumFinish.findMany({ where: { businessId }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] })).map(toFinishRecord)
+            : [],
           productAliases: membership.permissions.includes('products.view')
             ? (await tx.productAlias.findMany({ where: { businessId } })).map(toAliasRecord)
             : [],

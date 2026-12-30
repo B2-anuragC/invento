@@ -150,7 +150,8 @@ function parseLines(data: Buffer, what: string): Row[] {
 
 /** Older backup versions are brought up to the current layout here, one step per version. */
 const UPGRADES: Record<number, (backup: ParsedBackup) => void> = {
-  // 1 → 2: add the step here when BACKUP_VERSION becomes 2.
+  // 1 → 2: aluminium finishes and piece counts were added. A missing table reads as empty and missing columns as null, so nothing needs rewriting.
+  1: () => undefined,
 };
 
 function checkManifest(value: unknown): BackupManifest {

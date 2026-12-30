@@ -30,7 +30,8 @@ const columns = (fields: Record<string, string>) => Object.values(fields).filter
  */
 export const TABLE_SPECS: TableSpec[] = [
   { table: 'documentCounters', model: 'documentCounter', columns: columns(Prisma.DocumentCounterScalarFieldEnum), hasId: false, where: owned, refs: [] },
-  { table: 'products', model: 'product', columns: columns(Prisma.ProductScalarFieldEnum), hasId: true, where: owned, refs: [] },
+  { table: 'aluminiumFinishes', model: 'aluminiumFinish', columns: columns(Prisma.AluminiumFinishScalarFieldEnum), hasId: true, where: owned, refs: [] },
+  { table: 'products', model: 'product', columns: columns(Prisma.ProductScalarFieldEnum), hasId: true, where: owned, refs: [{ field: 'finishId', table: 'aluminiumFinishes', optional: true }] },
   { table: 'inventories', model: 'inventory', columns: columns(Prisma.InventoryScalarFieldEnum), hasId: true, where: owned, refs: [{ field: 'productId', table: 'products' }] },
   {
     table: 'inventoryTransactions',

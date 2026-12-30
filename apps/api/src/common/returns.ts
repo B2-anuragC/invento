@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client';
-import { NOTHING_RETURNED, returnLineAmounts, returnQuantityError, returnSettlement, sumAmounts, sumQuantities, type ReturnedSoFar } from '@invento/shared';
+import { isAluminiumSection, NOTHING_RETURNED, NOT_A_SECTION_MESSAGE, returnPieces, returnPiecesError, returnLineAmounts, returnQuantityError, returnSettlement, sumAmounts, sumQuantities, type ReturnedSoFar } from '@invento/shared';
 import type { InventoryService } from '../inventory/inventory.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { allocateDocumentNumber, assertNotFutureDated } from './document-numbers.js';
@@ -27,10 +27,14 @@ export type ReturnableBillLine = {
   gstRate: string;
   /** Stock the line moved; null when it is not known (an older line sold with a selling option). */
   stockQuantity: string | null;
+  /** Aluminium sections: pieces on the line (null when not recorded) and those already returned. */
+  isSection?: boolean;
+  pieceCount?: number | null;
+  returnedPieces?: number;
   returned: ReturnedSoFar;
 };
 
-export type PlannedReturnLine = { line: ReturnableBillLine; quantity: string; stockQuantity: string; lineTotal: string; discountAmount: string; taxAmount: string };
+export type PlannedReturnLine = { line: ReturnableBillLine; quantity: string; stockQuantity: string; pieceCount?: number; lineTotal: string; discountAmount: string; taxAmount: string };
 
 const thousandths = (value: string) => {
   const [whole, fraction = ''] = value.split('.');
@@ -44,11 +48,11 @@ const fromThousandths = (value: bigint) => `${value / 1000n}.${String(value % 10
  * the stock to put back is the same share of the stock the line moved. That
  * share must be exact: whole pieces for products counted in pieces.
  */
-export function planReturn(lines: ReturnableBillLine[], requested: { itemId: string; quantity: string }[]) {
+export function planReturn(lines: ReturnableBillLine[], requested: { itemId: string; quantity: string; pieceCount?: number }[]) {
   if (requested.length === 0) throw new BadRequestException('Choose at least one item to return.');
   const byId = new Map(lines.map((line) => [line.id, line]));
   const seen = new Set<string>();
-  const planned: PlannedReturnLine[] = requested.map(({ itemId, quantity }) => {
+  const planned: PlannedReturnLine[] = requested.map(({ itemId, quantity, pieceCount }) => {
     const line = byId.get(itemId);
     if (!line) throw new BadRequestException('A returned item is not on this bill.');
     if (seen.has(itemId)) throw new BadRequestException('Each item can appear only once in a return.');
@@ -70,7 +74,11 @@ export function planReturn(lines: ReturnableBillLine[], requested: { itemId: str
     }
     const stockQuantity = running(after) - running(before);
     if (stockQuantity <= 0n) throw new BadRequestException(`${line.productName}: this quantity is too small to return.`);
-    return { line, quantity, stockQuantity: fromThousandths(stockQuantity), ...returnLineAmounts(line, line.returned, quantity) };
+    if (pieceCount !== undefined && !line.isSection) throw new BadRequestException(NOT_A_SECTION_MESSAGE);
+    const pieces = line.isSection ? returnPieces({ pieceCount: line.pieceCount, returnedPieces: line.returnedPieces ?? 0 }, pieceCount, after === sold) : null;
+    const piecesProblem = pieces === null ? '' : returnPiecesError(line.pieceCount, line.returnedPieces ?? 0, pieces);
+    if (piecesProblem) throw new BadRequestException(`${line.productName}: ${piecesProblem}`);
+    return { line, quantity, stockQuantity: fromThousandths(stockQuantity), ...(pieces === null ? {} : { pieceCount: pieces }), ...returnLineAmounts(line, line.returned, quantity) };
   });
   const subtotal = sumAmounts(planned.map((entry) => entry.lineTotal));
   const discountTotal = sumAmounts(planned.map((entry) => entry.discountAmount));
@@ -90,17 +98,19 @@ export function returnedSoFar(items: { quantity: Prisma.Decimal; lineTotal: Pris
   };
 }
 
+const returnedPieces = (items: { pieceCount?: number | null }[]) => items.reduce((sum, item) => sum + (item.pieceCount ?? 0), 0);
+
 /**
  * Adds the net amount and each line's returned quantity to a bill read with
  * its lines' return items. The bill itself never changes when goods are returned.
  */
-export function withReturns<T extends { total: Prisma.Decimal; returnedTotal: Prisma.Decimal; items: Array<object & { returnItems?: { quantity: Prisma.Decimal }[] }> }>(
+export function withReturns<T extends { total: Prisma.Decimal; returnedTotal: Prisma.Decimal; items: Array<object & { returnItems?: { quantity: Prisma.Decimal; pieceCount?: number | null }[] }> }>(
   bill: T,
-): Omit<T, 'items'> & { netTotal: Prisma.Decimal; items: Array<Omit<T['items'][number], 'returnItems'> & { returnedQuantity: Prisma.Decimal }> } {
+): Omit<T, 'items'> & { netTotal: Prisma.Decimal; items: Array<Omit<T['items'][number], 'returnItems'> & { returnedQuantity: Prisma.Decimal; returnedPieceCount?: number }> } {
   return {
     ...bill,
     netTotal: bill.total.minus(bill.returnedTotal),
-    items: bill.items.map(({ returnItems = [], ...item }) => ({ ...item, returnedQuantity: returnItems.reduce((sum, entry) => sum.plus(entry.quantity), new Prisma.Decimal(0)) })) as Array<Omit<T['items'][number], 'returnItems'> & { returnedQuantity: Prisma.Decimal }>,
+    items: bill.items.map(({ returnItems = [], ...item }) => ({ ...item, returnedQuantity: returnItems.reduce((sum, entry) => sum.plus(entry.quantity), new Prisma.Decimal(0)), ...((item as { pieceCount?: number | null }).pieceCount == null ? {} : { returnedPieceCount: returnedPieces(returnItems) }) })) as Array<Omit<T['items'][number], 'returnItems'> & { returnedQuantity: Prisma.Decimal; returnedPieceCount?: number }>,
   };
 }
 
@@ -139,18 +149,18 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
       if (bill.status !== 'COMPLETED') throw new ConflictException('Only a completed bill can be returned.');
       if (input.returnDate !== undefined && indiaDay(returnDate) < indiaDay(bill.billDate)) throw new BadRequestException('The return date cannot be before the bill date.');
 
-      const product = { select: { name: true, unit: true, piecesPerUnit: true } };
+      const product = { select: { name: true, unit: true, piecesPerUnit: true, finishId: true } };
       const lines: ReturnableBillLine[] = kind === 'sale'
         ? (await tx.saleItem.findMany({ where: { saleId: billId }, include: { product, returnItems: true } })).map((item) => ({
             id: item.id, productId: item.productId, productName: item.product.name, productUnit: item.product.unit, piecesPerUnit: item.product.piecesPerUnit,
             quantity: item.quantity.toFixed(), lineTotal: item.lineTotal.toFixed(), discountAmount: item.discountAmount.toFixed(), taxAmount: item.taxAmount.toFixed(), gstRate: item.gstRate.toFixed(),
-            stockQuantity: item.stockQuantity?.toFixed() ?? null, returned: returnedSoFar(item.returnItems),
+            stockQuantity: item.stockQuantity?.toFixed() ?? null, isSection: isAluminiumSection(item.product), pieceCount: item.pieceCount, returnedPieces: returnedPieces(item.returnItems), returned: returnedSoFar(item.returnItems),
           }))
         : (await tx.purchaseItem.findMany({ where: { purchaseId: billId }, include: { product, returnItems: true } })).map((item) => ({
             id: item.id, productId: item.productId, productName: item.product.name, productUnit: item.product.unit, piecesPerUnit: item.product.piecesPerUnit,
             quantity: item.quantity.toFixed(), lineTotal: item.lineTotal.toFixed(), taxAmount: item.taxAmount.toFixed(), gstRate: item.gstRate.toFixed(),
             // A purchase line is bought in the product's unit; the ledger keeps grouped products in pieces.
-            stockQuantity: item.quantity.times(item.product.piecesPerUnit ?? 1).toFixed(), returned: returnedSoFar(item.returnItems),
+            stockQuantity: item.quantity.times(item.product.piecesPerUnit ?? 1).toFixed(), isSection: isAluminiumSection(item.product), pieceCount: item.pieceCount, returnedPieces: returnedPieces(item.returnItems), returned: returnedSoFar(item.returnItems),
           }));
       const plan = planReturn(lines, input.items);
 
@@ -166,8 +176,8 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
       const number = await allocateDocumentNumber(tx, businessId, kind === 'sale' ? 'CREDIT_NOTE' : 'DEBIT_NOTE', returnDate);
       const header = { businessId, ...number, returnDate, subtotal: plan.subtotal, taxTotal: plan.taxTotal, total: plan.total, refundAmount: refund, refundMethod, reason, requestId: input.requestId, createdByUserId: userId };
       const created = kind === 'sale'
-        ? await tx.saleReturn.create({ data: { ...header, saleId: billId, discountTotal: plan.discountTotal, items: { create: plan.lines.map((entry) => ({ saleItemId: entry.line.id, productId: entry.line.productId, quantity: entry.quantity, stockQuantity: entry.stockQuantity, lineTotal: entry.lineTotal, discountAmount: entry.discountAmount, gstRate: entry.line.gstRate, taxAmount: entry.taxAmount })) } } })
-        : await tx.purchaseReturn.create({ data: { ...header, purchaseId: billId, items: { create: plan.lines.map((entry) => ({ purchaseItemId: entry.line.id, productId: entry.line.productId, quantity: entry.quantity, lineTotal: entry.lineTotal, gstRate: entry.line.gstRate, taxAmount: entry.taxAmount })) } } });
+        ? await tx.saleReturn.create({ data: { ...header, saleId: billId, discountTotal: plan.discountTotal, items: { create: plan.lines.map((entry) => ({ saleItemId: entry.line.id, productId: entry.line.productId, quantity: entry.quantity, pieceCount: entry.pieceCount ?? null, stockQuantity: entry.stockQuantity, lineTotal: entry.lineTotal, discountAmount: entry.discountAmount, gstRate: entry.line.gstRate, taxAmount: entry.taxAmount })) } } })
+        : await tx.purchaseReturn.create({ data: { ...header, purchaseId: billId, items: { create: plan.lines.map((entry) => ({ purchaseItemId: entry.line.id, productId: entry.line.productId, quantity: entry.quantity, pieceCount: entry.pieceCount ?? null, lineTotal: entry.lineTotal, gstRate: entry.line.gstRate, taxAmount: entry.taxAmount })) } } });
 
       // Stable product order, as sales and purchases lock stock rows.
       for (const entry of [...plan.lines].sort((a, b) => a.line.productId.localeCompare(b.line.productId))) {
@@ -178,6 +188,7 @@ export async function recordReturn(prisma: PrismaService, inventory: InventorySe
               productId: entry.line.productId,
               type: kind === 'sale' ? InventoryTransactionType.RETURN_IN : InventoryTransactionType.RETURN_OUT,
               quantity: entry.stockQuantity,
+              pieceDelta: entry.pieceCount === undefined ? undefined : kind === 'sale' ? entry.pieceCount : -entry.pieceCount,
               unit: entry.line.piecesPerUnit ? 'PIECE' : undefined,
               note: `${kind === 'sale' ? 'Credit note' : 'Debit note'} ${number.documentNumber}`,
               userId,

@@ -1,6 +1,7 @@
-import { Type } from 'class-transformer';
+import { SECTION_NAME_MAX } from '@invento/shared';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, ArrayMaxSize, ValidateNested, IsInt, Min, Max, IsDecimal, IsIn, ValidateIf, IsString, MaxLength, MinLength, Matches } from 'class-validator';
+import { IsBoolean, IsArray, ArrayMaxSize, ValidateNested, IsInt, Min, Max, IsDecimal, IsIn, ValidateIf, IsString, MaxLength, MinLength, Matches } from 'class-validator';
 import { IsHsnCode } from '../../common/validators/is-hsn-code.js';
 
 export const productUnits = ['PIECE', 'KG', 'GRAM', 'LITRE', 'MILLILITRE', 'METRE', 'SQUARE_FOOT', 'FOOT', 'PACK', 'BOX', 'DOZEN', 'OTHER'] as const;
@@ -24,6 +25,9 @@ export class ProductImageDto {
 }
 
 export class CreateProductDto {
+  @ApiPropertyOptional({ nullable: true, description: 'Aluminium sections: the finish. The product must be in KG without selling options. Null turns a section back into a plain product.' }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(64) finishId?: string | null;
+  @ApiPropertyOptional({ nullable: true, description: 'Aluminium sections: the profile, e.g. 3 Track Top.' }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(SECTION_NAME_MAX) section?: string | null;
+  @ApiPropertyOptional({ description: 'Aluminium sections: the selling price follows the finish rate.' }) @Transform(({ obj, key }) => obj[key]) @ValidateIf((_o, v) => v !== undefined) @IsBoolean() usesFinishRate?: boolean;
   @ApiPropertyOptional({ type: [ProductImageDto], maxItems: 6 }) @ValidateIf((_o, v) => v !== undefined) @IsArray() @ArrayMaxSize(6) @ValidateNested({ each: true }) @Type(() => ProductImageDto) images?: ProductImageDto[];
   @ApiPropertyOptional({ nullable: true }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(140000) @Matches(/^(?:data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}|\/files\/[a-f0-9]{64}\/thumbnail)$/) imageThumbnail?: string | null;
   @ApiPropertyOptional({ nullable: true }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(2800000) @Matches(/^(?:data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}|\/files\/[a-f0-9]{64}\/original)$/) imageOriginal?: string | null;
@@ -45,6 +49,9 @@ export class CreateProductDto {
 }
 
 export class UpdateProductDto {
+  @ApiPropertyOptional({ nullable: true, description: 'Aluminium sections: the finish. The product must be in KG without selling options. Null turns a section back into a plain product.' }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(64) finishId?: string | null;
+  @ApiPropertyOptional({ nullable: true, description: 'Aluminium sections: the profile, e.g. 3 Track Top.' }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(SECTION_NAME_MAX) section?: string | null;
+  @ApiPropertyOptional({ description: 'Aluminium sections: the selling price follows the finish rate.' }) @Transform(({ obj, key }) => obj[key]) @ValidateIf((_o, v) => v !== undefined) @IsBoolean() usesFinishRate?: boolean;
   @ApiPropertyOptional({ type: [ProductImageDto], maxItems: 6 }) @ValidateIf((_o, v) => v !== undefined) @IsArray() @ArrayMaxSize(6) @ValidateNested({ each: true }) @Type(() => ProductImageDto) images?: ProductImageDto[];
   @ApiPropertyOptional({ nullable: true }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(140000) @Matches(/^(?:data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}|\/files\/[a-f0-9]{64}\/thumbnail)$/) imageThumbnail?: string | null;
   @ApiPropertyOptional({ nullable: true }) @ValidateIf((_o, v) => v !== undefined && v !== null) @IsString() @MaxLength(2800000) @Matches(/^(?:data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}|\/files\/[a-f0-9]{64}\/original)$/) imageOriginal?: string | null;

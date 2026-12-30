@@ -170,6 +170,7 @@ export class BackupImportService implements OnModuleInit, OnModuleDestroy {
     const where = { businessId };
     const counts = await Promise.all([
       client.product.count({ where }),
+      client.aluminiumFinish.count({ where }),
       client.supplier.count({ where }),
       client.sale.count({ where }),
       client.purchase.count({ where }),

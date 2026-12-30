@@ -93,11 +93,12 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Full shop backup (Postgr
   async function seedShop() {
     const png = (await sharp({ create: { width: 400, height: 300, channels: 3, background: '#176b50' } }).png().toBuffer()).toString('base64');
     const image = (await api('post', '/files').send({ name: 'rice.png', mimeType: 'image/png', base64: png, kind: 'product' }).expect(201)).body.data;
+    const silver = (await api('post', '/aluminium/finishes').send({ name: 'Silver', sellingRate: '50' }).expect(201)).body.data.id as string;
     const products: string[] = [];
     for (const [index, sku] of ['RICE', 'DAL'].entries()) {
-      const product = (await api('post', '/products').send({ name: `Product ${sku}`, sku, unit: 'KG', purchasePrice: '40', sellingPrice: '50', minimumStock: '1', ...(index === 0 ? { imageOriginal: image.url, imageThumbnail: image.thumbnailUrl } : {}) }).expect(201)).body.data;
+      const product = (await api('post', '/products').send({ name: `Product ${sku}`, sku, unit: 'KG', purchasePrice: '40', sellingPrice: '50', minimumStock: '1', ...(index === 0 ? { imageOriginal: image.url, imageThumbnail: image.thumbnailUrl } : { finishId: silver, section: 'Dal rail', usesFinishRate: true }) }).expect(201)).body.data;
       products.push(product.id);
-      await api('post', '/inventory/opening-stock').send({ productId: product.id, quantity: '100' }).expect(201);
+      await api('post', '/inventory/opening-stock').send({ productId: product.id, quantity: '100', ...(index === 1 ? { pieceCount: 20 } : {}) }).expect(201);
     }
     const supplier = (await api('post', '/suppliers').send({ name: 'Sharma Wholesale', phone: '9876543210' }).expect(201)).body.data;
     const face = (await sharp({ create: { width: 200, height: 200, channels: 3, background: '#aa3300' } }).png().toBuffer()).toString('base64');
@@ -106,7 +107,7 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Full shop backup (Postgr
     await api('patch', `/customers/${customer.id}`).send({ imageOriginal: photo.url, imageThumbnail: photo.thumbnailUrl }).expect(200);
     const purchase = (await api('post', '/purchases').send({ requestId: randomUUID(), supplierId: supplier.id, purchaseDate: '2026-09-20', amountPaid: '0', items: [{ productId: products[0], quantity: '10', purchasePrice: '40' }] }).expect(201)).body.data;
     await api('post', `/purchases/${purchase.id}/payments`).send({ amount: '100', method: 'UPI', requestId: randomUUID() }).expect(201);
-    const sale = (await api('post', '/sales').send({ requestId: randomUUID(), customerId: customer.id, paymentMethod: 'CASH', saleDate: '2026-09-21', amountPaid: '50', items: [{ productId: products[0], quantity: '4', sellingPrice: '50' }, { productId: products[1], quantity: '2', sellingPrice: '60' }] }).expect(201)).body.data;
+    const sale = (await api('post', '/sales').send({ requestId: randomUUID(), customerId: customer.id, paymentMethod: 'CASH', saleDate: '2026-09-21', amountPaid: '50', items: [{ productId: products[0], quantity: '4', sellingPrice: '50' }, { productId: products[1], quantity: '2', pieceCount: 1, sellingPrice: '60' }] }).expect(201)).body.data;
     await api('post', `/sales/${sale.id}/payments`).send({ amount: '20', method: 'CASH', requestId: randomUUID() }).expect(201);
     const full = (await api('get', `/sales/${sale.id}`).expect(200)).body.data;
     await api('post', `/sales/${sale.id}/returns`).send({ requestId: randomUUID(), items: [{ itemId: full.items[0].id, quantity: '1' }] }).expect(201);
@@ -140,7 +141,9 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Full shop backup (Postgr
       sales: sales.map((s) => [s.documentNumber, s.customer.name, s.customer.isWalkIn, s.status, s.total.toString(), s.returnedTotal.toString(), s.amountPaid?.toString(), s.cancelReason, s.items.map((i) => [i.product.sku, i.quantity.toString(), i.lineTotal.toString()]), s.returns.map((r) => [r.documentNumber, r.total.toString()]), s.payments.map((p) => [p.amount.toString(), p.method, p.kind])]),
       purchases: purchases.map((p) => [p.documentNumber, p.supplier.name, p.total.toString(), p.items.length, p.payments.map((x) => x.amount.toString())]),
       stock: stock.map((t) => [t.product.sku, t.type, t.quantity.toString(), t.balanceAfter.toString()]),
-      inventory: inventory.map((i) => [i.product.sku, i.quantity.toString()]),
+      inventory: inventory.map((i) => [i.product.sku, i.quantity.toString(), i.pieceCount, i.product.section, i.product.usesFinishRate]),
+      pieces: [stock.map((t) => [t.pieceCount, t.pieceBalanceAfter]), sales.flatMap((s) => s.items.map((i) => i.pieceCount))],
+      finishes: (await prisma.aluminiumFinish.findMany({ where: { businessId: id }, include: { products: { select: { sku: true } } } })).map((f) => [f.name, f.sellingRate.toString(), f.products]),
       counters: counters.map((c) => [c.series, c.financialYear, c.lastNumber]),
     };
   }
@@ -154,7 +157,7 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Full shop backup (Postgr
 
     const preview = (await upload(res.body).expect(200)).body.data;
     expect(preview.shop).toMatchObject({ name: 'Asha Stores', invoicePrefix: 'ASH' });
-    expect(preview.counts).toMatchObject({ products: 2, sales: 2, purchases: 1, saleReturns: 1, productAliases: 1, files: 2 });
+    expect(preview.counts).toMatchObject({ aluminiumFinishes: 1, products: 2, sales: 2, purchases: 1, saleReturns: 1, productAliases: 1, files: 2 });
     expect(preview.warnings).toEqual([]);
 
     const slug = `copy-${randomUUID()}`;

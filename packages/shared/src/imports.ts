@@ -1,3 +1,4 @@
+import { pieceCountError } from './aluminium.js';
 import { isValidPhone } from './utils/phone.js';
 
 /** Bulk import from a spreadsheet: column layouts and row mapping shared by the web panel and the API. */
@@ -21,6 +22,7 @@ const billColumns = (party: 'Customer' | 'Supplier', priceLabel: string, partyRe
   col('partyPhone', `${party} phone`, '9876543210', [party === 'Customer' ? 'customer mobile' : 'supplier mobile', 'phone', 'mobile']),
   col('sku', 'SKU', 'RICE-001', ['item code', 'product code', 'code'], { required: true, hint: 'Must match a product that already has stock set up.' }),
   col('quantity', 'Quantity', '2', ['qty'], { required: true }),
+  col('pieces', 'Pieces', '', ['pcs'], { hint: 'Aluminium sections: number of lengths. Ignored for other products.' }),
   col('price', priceLabel, party === 'Customer' ? '55.00' : '45.00', ['price', 'rate', 'unit price'], { hint: "Before GST. Blank: the product's price." }),
   col('paymentMethod', 'Payment method', 'Cash', ['payment', 'payment mode', 'mode'], { hint: 'Cash, UPI, Card, Bank transfer or Other.' }),
   col('amountPaid', 'Amount paid', '', ['paid', 'paid amount'], { hint: 'Blank: paid in full. 0: fully on credit.' }),
@@ -42,6 +44,9 @@ export const IMPORT_COLUMNS: Record<ImportType, ImportColumn[]> = {
     col('gstRate', 'GST rate', '5', ['gst', 'gst %', 'tax rate', 'tax']),
     col('hsnCode', 'HSN code', '1006', ['hsn', 'hsn/sac']),
     col('piecesPerUnit', 'Pieces per unit', '', ['pieces per box', 'pack size'], { hint: 'For Box or Pack: pieces in one.' }),
+    col('finish', 'Finish', '', ['aluminium finish'], { hint: 'Aluminium sections: Silver, Color, Wooden or another finish you set up.' }),
+    col('section', 'Section', '', ['section name', 'profile'], { hint: 'Aluminium sections: the profile name, e.g. 3 Track Top.' }),
+    col('openingPieces', 'Opening pieces', '', ['opening pcs'], { hint: 'Aluminium sections: lengths in stock.' }),
     col('openingStock', 'Opening stock', '20', ['stock', 'quantity', 'qty', 'current stock'], { hint: 'Blank: set stock up later.' }),
   ],
   sales: billColumns('Customer', 'Selling price', false),
@@ -64,9 +69,13 @@ export type ProductImportRecord = {
   hsnCode?: string;
   piecesPerUnit?: number;
   openingStock?: string;
+  /** Aluminium sections: the finish by name, the section, and lengths in opening stock. */
+  finish?: string;
+  section?: string;
+  openingPieces?: number;
 };
 
-export type BillImportLine = { row: number; sku: string; quantity: string; price?: string };
+export type BillImportLine = { row: number; sku: string; quantity: string; price?: string; pieces?: number };
 export type ImportPaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'OTHER';
 export type BillImportRecord = {
   rows: number[];
@@ -323,6 +332,19 @@ function mapProducts(rows: Cells[], firstRow: number) {
       piecesPerUnit = Number(r.get('piecesPerUnit'));
       if (!Number.isInteger(piecesPerUnit) || piecesPerUnit < 1 || piecesPerUnit > 100000) r.error('piecesPerUnit', 'Pieces per unit must be a whole number from 1 to 100000.');
     }
+    const finish = r.get('finish');
+    const section = r.get('section');
+    if (finish && !section) r.error('section', 'Section is required when a finish is given.');
+    if (section && !finish) r.error('finish', 'Finish is required when a section is given.');
+    if (section.length > 80) r.error('section', 'Section can be at most 80 characters.');
+    if (finish && unit && unit !== 'KG') r.error('unit', 'An aluminium section is stocked in kg.');
+    let openingPieces: number | undefined;
+    if (r.get('openingPieces')) {
+      openingPieces = Number(r.get('openingPieces'));
+      if (pieceCountError(r.get('openingPieces'))) r.error('openingPieces', 'Opening pieces must be a whole number.');
+      else if (!finish) r.error('openingPieces', 'Opening pieces are only for aluminium sections: fill Finish and Section.');
+      else if (openingStock === undefined) r.error('openingStock', 'Enter the opening stock in kg as well as the pieces.');
+    }
     if (sku) {
       const key = sku.toUpperCase();
       const first = seenSku.get(key);
@@ -349,6 +371,8 @@ function mapProducts(rows: Cells[], firstRow: number) {
       ...(hsnCode ? { hsnCode } : {}),
       ...(piecesPerUnit !== undefined ? { piecesPerUnit } : {}),
       ...(openingStock !== undefined ? { openingStock } : {}),
+      ...(finish ? { finish, section } : {}),
+      ...(openingPieces !== undefined ? { openingPieces } : {}),
     });
   }
   return { records, errors, rowCount: read.length };
@@ -442,12 +466,21 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
       else price = parsed;
     }
 
+    let pieces: number | undefined;
+    if (r.get('pieces')) {
+      if (pieceCountError(r.get('pieces'))) r.error('pieces', 'Pieces must be a whole number.');
+      else pieces = Number(r.get('pieces'));
+    }
+
     if (sku && quantity && draft && errors.length === before) {
       const skuKey = sku.toUpperCase();
       const same = draft.record.lines.find((line) => line.sku === skuKey);
       if (same && same.price !== price) r.error('sku', `SKU ${skuKey} is already on row ${same.row} of bill ${billRef} at another price.`);
-      else if (same) same.quantity = trimDecimal((Number(same.quantity) + Number(quantity)).toFixed(3));
-      else draft.record.lines.push({ row: r.row, sku: skuKey, quantity, ...(price !== undefined ? { price } : {}) });
+      else if (same) {
+        same.quantity = trimDecimal((Number(same.quantity) + Number(quantity)).toFixed(3));
+        if (pieces !== undefined) same.pieces = (same.pieces ?? 0) + pieces;
+      }
+      else draft.record.lines.push({ row: r.row, sku: skuKey, quantity, ...(price !== undefined ? { price } : {}), ...(pieces !== undefined ? { pieces } : {}) });
     }
     if (draft) {
       draft.record.rows.push(r.row);

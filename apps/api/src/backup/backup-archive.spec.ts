@@ -72,6 +72,20 @@ describe('readBackup', () => {
     expect(backup.warnings).toEqual([]);
   });
 
+  it('restores a version 1 backup, made before aluminium finishes (BAK-01b)', async () => {
+    const entries = backupEntries();
+    const manifest = JSON.parse(String(entries[ENTRY.manifest]));
+    const name = ENTRY.table('aluminiumFinishes');
+    delete entries[name];
+    delete manifest.sha256[name];
+    delete manifest.counts.aluminiumFinishes;
+    entries[ENTRY.manifest] = JSON.stringify({ ...manifest, version: 1 });
+    const backup = await readBackup(await zipFile(entries), BIG);
+    expect(backup.tables.aluminiumFinishes).toEqual([]);
+    expect(backup.tables.products).toHaveLength(1);
+    expect(backup.warnings).toEqual([]);
+  });
+
   it('refuses a file that is not a zip, or a zip that is not a backup (BAK-02)', async () => {
     const notZip = join(dir, 'x.zip');
     await writeFile(notZip, 'hello');

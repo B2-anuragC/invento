@@ -37,6 +37,10 @@ export type StockAdjustmentRequest = {
   note?: string;
   /** For a count: the stock the difference was worked out from (in pieces when `unit` is "PIECE"). The server refuses the change if stock moved since. */
   expectedQuantity?: string;
+  /** Aluminium sections: pieces (lengths) added, or taken out when negative. The quantity may then be 0. */
+  pieceDelta?: number;
+  /** For a count: the pieces the difference was worked out from. */
+  expectedPieceCount?: number;
 };
 
 export type StockAdjustmentInput = {
@@ -51,10 +55,14 @@ export type StockAdjustmentInput = {
   unit: string;
   /** Pieces in one stock unit; the server then keeps the stock in pieces. */
   piecesPerUnit?: number | null;
+  /** Aluminium sections only: pieces in stock now (null when never counted) … */
+  currentPieces?: number | null;
+  /** … and the pieces counted, added or removed, as typed. Blank leaves them as they are. */
+  pieces?: string;
 };
 
 export type StockAdjustmentPlan =
-  | { ok: true; request: StockAdjustmentRequest; before: number; after: number; change: number }
+  | { ok: true; request: StockAdjustmentRequest; before: number; after: number; change: number; pieces?: { before: number; after: number; change: number } }
   | { ok: false; error: string };
 
 export const STOCK_ADJUSTMENT_NOTE_MAX = 400;
@@ -74,6 +82,52 @@ const fromThousandths = (value: number) => {
  * A count records the difference from the current stock; stock never goes below zero.
  */
 export function planStockAdjustment(input: StockAdjustmentInput): StockAdjustmentPlan {
+  return input.currentPieces === undefined ? planQuantityAdjustment(input) : planSectionAdjustment(input, input.currentPieces);
+}
+
+/** An aluminium section: kg and pieces change together or on their own; a count of one leaves the other blank. */
+function planSectionAdjustment(input: StockAdjustmentInput, currentPieces: number | null): StockAdjustmentPlan {
+  const counting = input.mode === "count";
+  const typedKg = input.quantity.trim();
+  const typedPieces = (input.pieces ?? "").trim();
+  if (!typedPieces) return planQuantityAdjustment(input);
+  if (!/^\d{1,8}$/.test(typedPieces) || Number(typedPieces) > 10_000_000) return { ok: false, error: "Enter pieces as a whole number." };
+  if (typedKg && !/^\d{1,9}(?:\.\d{1,3})?$/.test(typedKg)) return { ok: false, error: "Enter the kg with up to three decimal places." };
+  const piecesBefore = currentPieces ?? 0;
+  const pieceChange = counting ? Number(typedPieces) - piecesBefore : input.mode === "add" ? Number(typedPieces) : -Number(typedPieces);
+  const before = thousandths(input.currentStock);
+  const change = !typedKg ? 0 : counting ? thousandths(typedKg) - before : input.mode === "add" ? thousandths(typedKg) : -thousandths(typedKg);
+  // Counting for the first time records the count even when it is 0.
+  const firstCount = counting && currentPieces === null;
+  if (change === 0 && pieceChange === 0 && !firstCount) return { ok: false, error: counting ? "The count matches the current stock, so there is nothing to change." : "Enter kg or pieces greater than zero." };
+  if (before + change < 0) return { ok: false, error: `Only ${fromThousandths(before)} kg in stock, so you cannot remove ${fromThousandths(-change)} kg.` };
+  if (piecesBefore + pieceChange < 0) return { ok: false, error: `Only ${piecesBefore} ${piecesBefore === 1 ? "piece" : "pieces"} in stock, so you cannot remove ${-pieceChange}.` };
+  const loss = input.reason === "DAMAGE" || input.reason === "EXPIRED";
+  if (loss && (change > 0 || pieceChange > 0 || input.mode === "add")) return { ok: false, error: "Damage and expiry can only remove stock; choose Count correction or Other." };
+  const note = (input.note ?? "").trim();
+  if (input.reason === "OTHER" && !note) return { ok: false, error: "Add a note saying why the stock changed." };
+  if (note.length > STOCK_ADJUSTMENT_NOTE_MAX) return { ok: false, error: `Keep the note under ${STOCK_ADJUSTMENT_NOTE_MAX} characters.` };
+  const type: StockAdjustmentType = loss ? (input.reason as "DAMAGE" | "EXPIRED") : (change || pieceChange) >= 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT";
+  const counted = [typedKg ? `${fromThousandths(thousandths(typedKg))} kg` : "", `${Number(typedPieces)} pcs`].filter(Boolean).join(", ");
+  const fullNote = [counting ? `Counted ${counted}` : input.reason === "COUNT_CORRECTION" ? "Count correction" : "", note].filter(Boolean).join(" · ");
+  return {
+    ok: true,
+    before: before / 1000,
+    after: (before + change) / 1000,
+    change: change / 1000,
+    pieces: { before: piecesBefore, after: piecesBefore + pieceChange, change: pieceChange },
+    request: {
+      productId: input.productId,
+      type,
+      quantity: fromThousandths(Math.abs(change)),
+      pieceDelta: pieceChange,
+      ...(fullNote ? { note: fullNote } : {}),
+      ...(counting ? { ...(typedKg ? { expectedQuantity: fromThousandths(before) } : {}), expectedPieceCount: piecesBefore } : {}),
+    },
+  };
+}
+
+function planQuantityAdjustment(input: StockAdjustmentInput): StockAdjustmentPlan {
   const typed = input.quantity.trim();
   const counting = input.mode === "count";
   if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(typed)) {

@@ -1,4 +1,4 @@
-import { IMPORT_MAX_BILL_LINES, IMPORT_MAX_BILLS, IMPORT_MAX_PRODUCTS } from '@invento/shared';
+import { IMPORT_MAX_BILL_LINES, IMPORT_MAX_BILLS, IMPORT_MAX_PRODUCTS, PIECE_COUNT_MAX, SECTION_NAME_MAX } from '@invento/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
@@ -27,6 +27,9 @@ export class ProductImportRecordDto {
   @ApiPropertyOptional() @optional @IsString() @IsHsnCode() hsnCode?: string;
   @ApiPropertyOptional() @optional @IsInt() @Min(1) @Max(100000) piecesPerUnit?: number;
   @ApiPropertyOptional({ description: 'Recorded as opening stock with the product.' }) @optional @Matches(QUANTITY) openingStock?: string;
+  @ApiPropertyOptional({ description: 'Aluminium sections: the finish, by name.' }) @optional @IsString() @MaxLength(100) finish?: string;
+  @ApiPropertyOptional() @optional @IsString() @Matches(/\S/) @MaxLength(SECTION_NAME_MAX) section?: string;
+  @ApiPropertyOptional() @optional @IsInt() @Min(0) @Max(PIECE_COUNT_MAX) openingPieces?: number;
 }
 
 export class ImportProductsDto {
@@ -39,6 +42,7 @@ export class BillImportLineDto {
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(64) sku!: string;
   @ApiProperty() @Matches(QUANTITY) quantity!: string;
   @ApiPropertyOptional({ description: "Before GST; blank uses the product's price." }) @optional @Matches(PRICE) price?: string;
+  @ApiPropertyOptional({ description: 'Aluminium sections: pieces (lengths).' }) @optional @IsInt() @Min(0) @Max(PIECE_COUNT_MAX) pieces?: number;
 }
 
 export class BillImportRecordDto {

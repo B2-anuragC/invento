@@ -1,5 +1,5 @@
 import { FilesService } from '../files/files.service.js';
-import { sellingUnitConversion } from '@invento/shared';
+import { aluminiumNameKey, cleanAluminiumName, sectionProductError, sellingUnitConversion } from '@invento/shared';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { Prisma, ProductStatus } from '@prisma/client';
@@ -27,19 +27,24 @@ type ProductInput = {
   sellingPrice?: string;
   minimumStock?: string;
   status?: (typeof productStatuses)[number];
+  finishId?: string | null;
+  section?: string | null;
+  usesFinishRate?: boolean;
 };
 
 @Injectable()
 export class ProductsService {
   constructor(private readonly prisma: PrismaService, private readonly inventory: InventoryService, private readonly files?: FilesService) {}
 
-  async create(userId: string, businessId: string, input: Required<Pick<ProductInput, 'name' | 'sku' | 'unit' | 'purchasePrice' | 'sellingPrice' | 'minimumStock'>> & Pick<ProductInput, 'barcode' | 'category' | 'piecesPerUnit' | 'sellingOptions' | 'gstRate' | 'hsnCode' | 'imageThumbnail' | 'imageOriginal' | 'images'>, clientId?: string) {
+  async create(userId: string, businessId: string, input: Required<Pick<ProductInput, 'name' | 'sku' | 'unit' | 'purchasePrice' | 'sellingPrice' | 'minimumStock'>> & Pick<ProductInput, 'barcode' | 'category' | 'piecesPerUnit' | 'sellingOptions' | 'gstRate' | 'hsnCode' | 'imageThumbnail' | 'imageOriginal' | 'images' | 'finishId' | 'section' | 'usesFinishRate'>, clientId?: string) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'products.create');
+    if (input.section?.trim() && !input.finishId) throw new BadRequestException('Choose the finish of this aluminium section.');
     const images = await this.normalizeImages(businessId, input);
     const piecesPerUnit = this.groupSize(input.unit, input.piecesPerUnit);
     const sellingOptions = this.validateOptions(input.sellingOptions ?? [], input.unit, piecesPerUnit);
     try {
       return await inTransaction(this.prisma, async (tx) => {
+        const aluminium = input.finishId ? await this.sectionFields(tx, businessId, null, { finishId: input.finishId, section: input.section, usesFinishRate: input.usesFinishRate, unit: input.unit, sellingOptions }) : {};
         const created = await tx.product.create({
           data: {
             id: clientId,
@@ -57,6 +62,7 @@ export class ProductsService {
             purchasePrice: input.purchasePrice,
             sellingPrice: input.sellingPrice,
             minimumStock: input.minimumStock,
+            ...aluminium,
           },
         });
         await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'PRODUCT_CREATED', entityType: 'product', entityId: created.id, summary: productName(created) }));
@@ -114,6 +120,7 @@ export class ProductsService {
     if (input.status === 'INACTIVE') await requireBusinessPermission(this.prisma, userId, businessId, 'products.delete');
     const images = await this.normalizeImages(businessId, input);
     const product = await this.requireProduct(businessId, productId);
+    if (input.section?.trim() && !(input.finishId === undefined ? product.finishId : input.finishId)) throw new BadRequestException('Choose the finish of this aluminium section.');
     const unit = input.unit ?? product.unit;
     const piecesPerUnit = this.groupSize(unit, input.piecesPerUnit ?? (unit === product.unit ? product.piecesPerUnit ?? undefined : undefined));
     if (unit !== product.unit || piecesPerUnit !== product.piecesPerUnit) {
@@ -124,6 +131,12 @@ export class ProductsService {
     const sellingOptions = input.sellingOptions === undefined ? undefined : this.validateOptions(input.sellingOptions, unit, piecesPerUnit);
     try {
       const updated = await inTransaction(this.prisma, async (tx) => {
+        const finishId = input.finishId === undefined ? product.finishId : input.finishId || null;
+        const aluminium = finishId
+          ? await this.sectionFields(tx, businessId, productId, { finishId, section: input.section === undefined ? product.section : input.section, usesFinishRate: input.usesFinishRate ?? product.usesFinishRate, unit, sellingOptions: sellingOptions ?? (product.sellingOptions as unknown[] | null) })
+          : product.finishId || input.finishId !== undefined || input.section !== undefined || input.usesFinishRate !== undefined
+            ? { finishId: null, section: null, usesFinishRate: false }
+            : {};
         const after = await tx.product.update({
           where: { id: productId },
           data: {
@@ -141,6 +154,7 @@ export class ProductsService {
             sellingPrice: input.sellingPrice,
             minimumStock: input.minimumStock,
             status: input.status ? this.toStatus(input.status) : undefined,
+            ...aluminium,
           },
         });
         await recordActivity(tx, () => {
@@ -226,6 +240,25 @@ export class ProductsService {
     return size ?? null;
   }
 
+  /**
+   * The aluminium columns of a product: checked, and with the finish's rate as
+   * its price when it follows it. The finish row is locked for sharing, so a
+   * rate change running at the same time also reaches this product.
+   */
+  private async sectionFields(tx: Prisma.TransactionClient, businessId: string, productId: string | null, input: { finishId: string; section?: string | null; usesFinishRate?: boolean; unit: string; sellingOptions?: readonly unknown[] | null }) {
+    const problem = sectionProductError(input);
+    if (problem) throw new BadRequestException(problem);
+    const [finish] = await tx.$queryRaw<{ name: string; sellingRate: Prisma.Decimal }[]>(
+      Prisma.sql`SELECT name, "sellingRate" FROM "aluminium_finishes" WHERE id = ${input.finishId} AND "businessId" = ${businessId} FOR SHARE`,
+    );
+    if (!finish) throw new NotFoundException('Finish not found. Reload the finishes and choose one.');
+    const section = cleanAluminiumName(input.section!);
+    const others = await tx.product.findMany({ where: { businessId, finishId: input.finishId, ...(productId ? { id: { not: productId } } : {}) }, select: { section: true, status: true } });
+    const same = others.find((other) => aluminiumNameKey(other.section ?? '') === aluminiumNameKey(section));
+    if (same) throw new ConflictException(`${section} in ${finish.name} already exists${same.status === ProductStatus.INACTIVE ? ', but it is inactive. Reactivate it instead' : ''}.`);
+    return { finishId: input.finishId, section, usesFinishRate: !!input.usesFinishRate, ...(input.usesFinishRate ? { sellingPrice: finish.sellingRate } : {}) };
+  }
+
   private async requireProduct(businessId: string, productId: string) {
     const product = await this.prisma.product.findFirst({ where: { id: productId, businessId } });
     if (!product) throw new NotFoundException('Product not found.');
@@ -249,6 +282,7 @@ export class ProductsService {
 
   private throwIfUniqueViolation(error: unknown): void {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      if (String((error.meta as { target?: unknown } | undefined)?.target ?? '').includes('finishId')) throw new ConflictException('This section already exists in this finish.');
       throw new ConflictException('A product with this SKU or barcode already exists in this business.');
     }
   }

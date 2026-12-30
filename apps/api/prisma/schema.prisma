@@ -40,6 +40,7 @@ model Business {
   purchaseReturns       PurchaseReturn[]
   activityLogs          ActivityLog[]
   productAliases        ProductAlias[]
+  aluminiumFinishes     AluminiumFinish[]
 
   @@map("businesses")
 }
@@ -56,6 +57,25 @@ model DocumentCounter {
 
   @@id([businessId, series, financialYear])
   @@map("document_counters")
+}
+
+/// A finish aluminium sections are sold in (Silver, Color, Wooden). Its rate is
+/// the selling price per kg of every section that follows it (usesFinishRate).
+model AluminiumFinish {
+  id          String        @id @default(cuid())
+  businessId  String
+  name        String
+  sellingRate Decimal       @db.Decimal(12, 2)
+  sortOrder   Int           @default(0)
+  status      ProductStatus @default(ACTIVE)
+  revision    Int           @default(1)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  business    Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  products    Product[]
+
+  @@unique([businessId, name])
+  @@map("aluminium_finishes")
 }
 
 enum ProductStatus {
@@ -165,10 +185,16 @@ model Product {
   purchasePrice         Decimal                @db.Decimal(12, 2)
   sellingPrice          Decimal                @db.Decimal(12, 2)
   minimumStock          Decimal                @db.Decimal(12, 3)
+  /// Aluminium sections only: the finish and the profile; stock then also counts pieces.
+  finishId              String?
+  section               String?
+  /// The selling price follows the finish's rate.
+  usesFinishRate        Boolean                @default(false)
   status                ProductStatus          @default(ACTIVE)
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
   business              Business               @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  finish                AluminiumFinish?       @relation(fields: [finishId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   inventory             Inventory?
   inventoryTransactions InventoryTransaction[]
   purchaseItems         PurchaseItem[]
@@ -178,6 +204,8 @@ model Product {
   aliases               ProductAlias[]
 
   @@unique([businessId, sku])
+  @@unique([businessId, finishId, section])
+  @@index([finishId])
   @@unique([businessId, barcode])
   /// Change-only sync downloads (GET /sync/snapshot?since=).
   @@index([businessId, updatedAt])
@@ -204,6 +232,8 @@ model Inventory {
   businessId String
   productId  String   @unique
   quantity   Decimal  @db.Decimal(18, 3)
+  /// Aluminium sections: pieces (lengths) in stock; null until they are counted.
+  pieceCount Int?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -220,6 +250,9 @@ model InventoryTransaction {
   type            InventoryTransactionType
   quantity        Decimal                  @db.Decimal(18, 3)
   balanceAfter    Decimal                  @db.Decimal(18, 3)
+  /// Aluminium sections: signed pieces moved and the pieces left; null when not recorded.
+  pieceCount      Int?
+  pieceBalanceAfter Int?
   note            String?
   /// Set by a stock adjustment sent from a phone, so a repeat of the same request is not applied twice.
   requestId       String?
@@ -327,6 +360,8 @@ model PurchaseItem {
   purchaseId    String
   productId     String
   quantity      Decimal  @db.Decimal(12, 3)
+  /// Aluminium sections: pieces (lengths); null when not recorded.
+  pieceCount Int?
   purchasePrice Decimal  @db.Decimal(12, 2)
   gstRate      Decimal @default(0) @db.Decimal(5, 2)
   taxAmount    Decimal @default(0) @db.Decimal(14, 2)
@@ -457,6 +492,8 @@ model SaleItem {
   saleId       String
   productId    String
   quantity     Decimal  @db.Decimal(12, 3)
+  /// Aluminium sections: pieces (lengths); null when not recorded.
+  pieceCount Int?
   unit         String?
   sellingOptionId String?
   optionName   String?
@@ -517,6 +554,8 @@ model SaleReturnItem {
   saleItemId     String
   productId      String
   quantity       Decimal    @db.Decimal(12, 3)
+  /// Aluminium sections: pieces (lengths); null when not recorded.
+  pieceCount Int?
   stockQuantity  Decimal    @db.Decimal(18, 3)
   lineTotal      Decimal    @db.Decimal(14, 2)
   discountAmount Decimal    @default(0) @db.Decimal(14, 2)
@@ -566,6 +605,8 @@ model PurchaseReturnItem {
   purchaseItemId String
   productId      String
   quantity       Decimal        @db.Decimal(12, 3)
+  /// Aluminium sections: pieces (lengths); null when not recorded.
+  pieceCount Int?
   lineTotal      Decimal        @db.Decimal(14, 2)
   gstRate        Decimal        @default(0) @db.Decimal(5, 2)
   taxAmount      Decimal        @default(0) @db.Decimal(14, 2)

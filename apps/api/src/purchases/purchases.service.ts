@@ -25,8 +25,8 @@ import {
   ProductStatus,
   SupplierStatus,
 } from '@prisma/client';
-import { billEditBlockReason, chargesGst, lineGstRate } from '@invento/shared';
-import { applyBillEdit } from '../common/bill-edits.js';
+import { isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargesGst, lineGstRate } from '@invento/shared';
+import { applyBillEdit, editedPieces } from '../common/bill-edits.js';
 import type { EditPurchaseItemsDto } from './dto/purchase.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
@@ -35,6 +35,8 @@ import { pageAfter } from '../common/list-page.js';
 type PurchaseItemInput = {
   productId: string;
   quantity: string;
+  /** Aluminium sections: pieces (lengths) bought. */
+  pieceCount?: number;
   purchasePrice: string;
 };
 
@@ -117,7 +119,7 @@ function withoutPurchaseCost<
 }
 
 // A purchase as returned after it is written: lines with what was returned of them, and its debit notes.
-const purchaseInclude = { items: { include: { returnItems: { select: { quantity: true } } } }, payments: true, supplier: true, ...billReturnsInclude } satisfies Prisma.PurchaseInclude;
+const purchaseInclude = { items: { include: { returnItems: { select: { quantity: true, pieceCount: true } } } }, payments: true, supplier: true, ...billReturnsInclude } satisfies Prisma.PurchaseInclude;
 
 @Injectable()
 export class PurchasesService {
@@ -214,6 +216,7 @@ export class PurchasesService {
             purchaseId: purchase.id,
             productId: line.productId,
             quantity: line.quantity,
+            pieceCount: line.pieceCount,
             purchasePrice: line.purchasePrice,
             lineTotal: line.lineTotal,
             gstRate: line.gstRate,
@@ -230,6 +233,7 @@ export class PurchasesService {
               productId: line.productId,
               type: InventoryTransactionType.PURCHASE,
               quantity: line.quantity,
+              pieceDelta: line.pieceCount ?? undefined,
               note: `Purchase ${purchase.id}`,
               userId,
             },
@@ -327,6 +331,7 @@ export class PurchasesService {
 
       return {
         productId: item.productId,
+        pieceCount: item.pieceCount ?? null,
         quantity,
         purchasePrice,
         gstRate: new Prisma.Decimal(0),
@@ -363,6 +368,8 @@ export class PurchasesService {
       // An edit may keep a product the shop has stopped buying since; it cannot add one.
       if (product.status !== ProductStatus.ACTIVE && !keepProductIds?.has(product.id))
         throw new ConflictException(`Product ${product.name} is not active.`);
+      if (line.pieceCount !== null && !isAluminiumSection(product))
+        throw new BadRequestException(`${product.name}: ${NOT_A_SECTION_MESSAGE}`);
       if (product.unit === 'PIECE' && !line.quantity.isInteger())
         throw new BadRequestException(
           `${product.name} must be purchased in whole pieces.`,
@@ -423,7 +430,7 @@ export class PurchasesService {
   async editItems(userId: string, businessId: string, id: string, input: EditPurchaseItemsDto) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'purchases.edit');
     await requireBusinessPermission(this.prisma, userId, businessId, 'pricing.view');
-    const purchase = await this.prisma.purchase.findFirst({ where: { id, businessId }, include: { supplier: true, items: { select: { productId: true } }, _count: { select: { returns: true } } } });
+    const purchase = await this.prisma.purchase.findFirst({ where: { id, businessId }, include: { supplier: true, items: { select: { productId: true, pieceCount: true } }, _count: { select: { returns: true } } } });
     if (!purchase) throw new NotFoundException('Purchase not found.');
     // A retry of an edit that was saved.
     if (purchase.editRequestId === input.requestId) return this.get(userId, businessId, id);
@@ -441,10 +448,11 @@ export class PurchasesService {
       revision: purchase.revision,
       total,
       stock,
+      pieces: editedPieces(lines, purchase.items),
       productNames: new Map([...productsById.values()].map((product) => [product.id, product.name])),
       write: async (tx, fields) => {
         await tx.purchaseItem.deleteMany({ where: { purchaseId: id } });
-        await tx.purchaseItem.createMany({ data: lines.map((line) => ({ purchaseId: id, productId: line.productId, quantity: line.quantity, purchasePrice: line.purchasePrice, lineTotal: line.lineTotal, gstRate: line.gstRate, taxAmount: line.taxAmount })) });
+        await tx.purchaseItem.createMany({ data: lines.map((line) => ({ purchaseId: id, productId: line.productId, quantity: line.quantity, pieceCount: line.pieceCount, purchasePrice: line.purchasePrice, lineTotal: line.lineTotal, gstRate: line.gstRate, taxAmount: line.taxAmount })) });
         await tx.purchase.update({ where: { id }, data: { subtotal, taxTotal, total, chargeGst, ...fields } });
       },
     });
@@ -545,7 +553,7 @@ export class PurchasesService {
         createdAt: true,
         updatedAt: true,
         supplier: { select: { id: true, name: true } },
-        items: { include: { returnItems: { select: { quantity: true } } } },
+        items: { include: { returnItems: { select: { quantity: true, pieceCount: true } } } },
         // Credit and debit note numbers show in the lists.
         ...billReturnsInclude,
       },
@@ -627,7 +635,7 @@ export class PurchasesService {
         items: {
           include: {
             product: { select: { name: true, sku: true, unit: true } },
-            returnItems: { select: { quantity: true } },
+            returnItems: { select: { quantity: true, pieceCount: true } },
           },
         },
         supplier: true,

@@ -27,7 +27,16 @@ export function billStockEffect(kind: BillKind, rows: { productId: string; quant
   return effect;
 }
 
-export type StockEditMovement = { productId: string; direction: 'more' | 'less'; quantity: Prisma.Decimal };
+/** The pieces (lengths) a bill holds per aluminium section, from the same ledger rows. */
+export function billPieceEffect(kind: BillKind, rows: { productId: string; pieceCount?: number | null }[]): Map<string, number> {
+  const effect = new Map<string, number>();
+  for (const row of rows) if (row.pieceCount) effect.set(row.productId, (effect.get(row.productId) ?? 0) + (kind === 'sale' ? -row.pieceCount : row.pieceCount));
+  for (const [productId, pieces] of effect) if (!pieces) effect.delete(productId);
+  return effect;
+}
+
+/** `pieces` is how many more (or, negative, fewer) pieces the bill holds; it can go the other way than the kg. */
+export type StockEditMovement = { productId: string; direction: 'more' | 'less'; quantity: Prisma.Decimal; pieces?: number };
 
 /**
  * The stock movements that take a bill from the stock it holds now to the
@@ -35,19 +44,40 @@ export type StockEditMovement = { productId: string; direction: 'more' | 'less';
  * (the order stock rows are locked in). Only the difference moves, so lowering
  * a purchase whose stock was partly sold is refused only when it is really short.
  */
-export function stockEditMovements(current: Map<string, Prisma.Decimal>, next: Map<string, Prisma.Decimal>): StockEditMovement[] {
-  const products = [...new Set([...current.keys(), ...next.keys()])].sort((a, b) => a.localeCompare(b));
+export function stockEditMovements(current: Map<string, Prisma.Decimal>, next: Map<string, Prisma.Decimal>, pieces: { current: Map<string, number>; next: Map<string, number> } = { current: new Map(), next: new Map() }): StockEditMovement[] {
+  const products = [...new Set([...current.keys(), ...next.keys(), ...pieces.current.keys(), ...pieces.next.keys()])].sort((a, b) => a.localeCompare(b));
   return products.flatMap((productId) => {
     const delta = (next.get(productId) ?? zero).minus(current.get(productId) ?? zero);
-    if (delta.isZero()) return [];
-    return [{ productId, direction: delta.gt(0) ? ('more' as const) : ('less' as const), quantity: delta.abs() }];
+    const pieceDelta = (pieces.next.get(productId) ?? 0) - (pieces.current.get(productId) ?? 0);
+    if (delta.isZero() && !pieceDelta) return [];
+    const more = delta.isZero() ? pieceDelta > 0 : delta.gt(0);
+    return [{ productId, direction: more ? ('more' as const) : ('less' as const), quantity: delta.abs(), ...(pieceDelta ? { pieces: pieceDelta } : {}) }];
   });
 }
 
-/** Reads the stock a bill holds per product from the ledger, inside the caller's transaction. */
+/**
+ * Pieces each edited line leaves on the bill, summed per product. A line sent
+ * without pieces (an older app) keeps the pieces the bill recorded for that
+ * product, so editing a price there does not lose them. Fills the lines in place.
+ */
+export function editedPieces(lines: { productId: string; pieceCount: number | null }[], before: { productId: string; pieceCount: number | null }[]): Map<string, number> {
+  const recorded = new Map<string, number>();
+  for (const item of before) if (item.pieceCount !== null && item.pieceCount !== undefined) recorded.set(item.productId, (recorded.get(item.productId) ?? 0) + item.pieceCount);
+  const pieces = new Map<string, number>();
+  for (const line of lines) {
+    if (line.pieceCount === null && recorded.has(line.productId)) {
+      line.pieceCount = recorded.get(line.productId)!;
+      recorded.delete(line.productId);
+    }
+    if (line.pieceCount !== null) pieces.set(line.productId, (pieces.get(line.productId) ?? 0) + line.pieceCount);
+  }
+  return pieces;
+}
+
+/** Reads the stock and pieces a bill holds per product from the ledger, inside the caller's transaction. */
 export async function readBillStockEffect(tx: Prisma.TransactionClient, kind: BillKind, businessId: string, id: string) {
-  const rows = await tx.inventoryTransaction.findMany({ where: { businessId, note: { in: billStockNotes(kind, id) } }, select: { productId: true, quantity: true } });
-  return billStockEffect(kind, rows);
+  const rows = await tx.inventoryTransaction.findMany({ where: { businessId, note: { in: billStockNotes(kind, id) } }, select: { productId: true, quantity: true, pieceCount: true } });
+  return { stock: billStockEffect(kind, rows), pieces: billPieceEffect(kind, rows) };
 }
 
 export type BillEditInput = { requestId: string; reason: string; refundMethod?: PaymentMethod; expectedRefund?: string; editedAt?: string };
@@ -58,6 +88,8 @@ export type BillEditPlan = {
   total: Prisma.Decimal;
   /** Stock each product needs after the edit (taken by a sale, added by a purchase), in ledger units. */
   stock: Map<string, Prisma.Decimal>;
+  /** Pieces each aluminium section needs after the edit. */
+  pieces?: Map<string, number>;
   productNames: Map<string, string>;
   /** Replaces the bill's lines and updates its totals together with the edit fields given. */
   write: (tx: Prisma.TransactionClient, fields: { revision: number; editedAt: Date; editedByUserId: string; editReason: string; editRequestId: string; amountPaid?: Prisma.Decimal }) => Promise<void>;
@@ -97,7 +129,7 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
     if (input.expectedRefund !== undefined && !refund.equals(input.expectedRefund)) throw new ConflictException('A payment was recorded on this bill while you were editing it. Reload it, check the refund and save again.');
 
     const current = await readBillStockEffect(tx, kind, businessId, id);
-    for (const movement of stockEditMovements(current, plan.stock)) {
+    for (const movement of stockEditMovements(current.stock, plan.stock, { current: current.pieces, next: plan.pieces ?? new Map() })) {
       const product = await tx.product.findUniqueOrThrow({ where: { id: movement.productId }, select: { name: true, piecesPerUnit: true } });
       const more = movement.direction === 'more';
       try {
@@ -108,6 +140,7 @@ export async function applyBillEdit(prisma: PrismaService, inventory: InventoryS
             type: kind === 'sale' ? (more ? InventoryTransactionType.SALE : InventoryTransactionType.RETURN_IN) : more ? InventoryTransactionType.PURCHASE : InventoryTransactionType.RETURN_OUT,
             // Ledger units: pieces for grouped products.
             quantity: movement.quantity.toFixed(),
+            pieceDelta: movement.pieces === undefined ? undefined : kind === 'sale' ? -movement.pieces : movement.pieces,
             unit: product.piecesPerUnit ? 'PIECE' : undefined,
             note: more ? `${kind === 'sale' ? 'Sale' : 'Purchase'} ${id}` : `Edited ${kind} ${id}`,
             userId,

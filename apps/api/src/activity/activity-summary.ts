@@ -1,6 +1,6 @@
 // Short, readable activity summaries. They name what was affected; they never
 // copy a whole record or the values of edited fields.
-import { inventoryMovementLabel } from '@invento/shared';
+import { inventoryMovementLabel, piecesText } from '@invento/shared';
 import { Prisma } from '@prisma/client';
 
 type Value = { toString(): string } | null | undefined;
@@ -48,18 +48,18 @@ export const billNumber = (bill: { documentNumber?: string | null; invoiceNumber
   bill.documentNumber || bill.invoiceNumber || bill.id || 'Bill';
 
 /** "Rice (R-1) · Damaged −2 kg · stock 10 → 8 kg", or "… · Opening stock 25 pieces". */
-export function stockSummary(product: { name: string; sku: string; unit: string }, type: string, change: Value, before: Value, after: Value): string {
+export function stockSummary(product: { name: string; sku: string; unit: string }, type: string, change: Value, before: Value, after: Value, pieces?: number | null): string {
   const label = inventoryMovementLabel(type);
-  if (before === null || before === undefined) return `${productName(product)} · ${label} ${amount(after, product.unit)}`;
+  if (before === null || before === undefined) return `${productName(product)} · ${label} ${amount(after, product.unit)}${pieces === null || pieces === undefined ? '' : `, ${piecesText(pieces)}`}`;
   const delta = Number(change?.toString() ?? 0);
   const signed = delta < 0 ? `−${amount(-delta, product.unit)}` : `+${amount(delta, product.unit)}`;
-  return `${productName(product)} · ${label} ${signed} · stock ${quantity(before)} → ${amount(after, product.unit)}`;
+  return `${productName(product)} · ${label} ${signed}${pieces ? `, ${pieces < 0 ? '−' : '+'}${piecesText(Math.abs(pieces))}` : ''} · stock ${quantity(before)} → ${amount(after, product.unit)}`;
 }
 
 export const PRODUCT_FIELDS: Record<string, string> = {
   name: 'name', sku: 'SKU', barcode: 'barcode', category: 'category', unit: 'unit', piecesPerUnit: 'pieces per unit',
   purchasePrice: 'purchase price', sellingPrice: 'selling price', minimumStock: 'minimum stock', gstRate: 'GST rate',
-  hsnCode: 'HSN code', sellingOptions: 'selling options', status: 'status', images: 'photos', imageOriginal: 'photo',
+  finishId: 'finish', section: 'section', usesFinishRate: 'finish rate', hsnCode: 'HSN code', sellingOptions: 'selling options', status: 'status', images: 'photos', imageOriginal: 'photo',
 };
 export const PARTY_FIELDS: Record<string, string> = {
   name: 'name', contactName: 'contact name', phone: 'phone', email: 'email', address: 'address', gstin: 'GSTIN',

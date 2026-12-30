@@ -1,5 +1,6 @@
 import { ListPageDto } from '../../common/dto/list-page.dto.js';
 import { FileAttachmentDto } from '../../common/dto/file-attachment.dto.js';
+import { PIECE_COUNT_MAX } from '@invento/shared';
 import { PaymentMethod } from '@prisma/client';
 import { TransactionFinanceDto } from '../../common/dto/transaction-finance.dto.js';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -10,6 +11,7 @@ const quantityOptions = { decimal_digits: '0,3', force_decimal: false };
 const decimalOptions = { decimal_digits: '0,2', force_decimal: false };
 
 export class PurchaseItemDto {
+  @ApiPropertyOptional({ description: 'Aluminium sections: pieces (lengths); 0 for a cut piece. Missing: not recorded.' }) @ValidateIf((_o, v) => v !== undefined) @IsInt() @Min(0) @Max(PIECE_COUNT_MAX) pieceCount?: number;
   @ApiProperty() @IsString() productId!: string;
   @ApiProperty({ example: '50.000' }) @IsDecimal(quantityOptions) @Matches(/^\d{1,9}(?:\.\d{1,3})?$/) quantity!: string;
   @ApiProperty({ example: '40.00' }) @IsDecimal(decimalOptions) @Matches(/^\d{1,10}(?:\.\d{1,2})?$/) purchasePrice!: string;

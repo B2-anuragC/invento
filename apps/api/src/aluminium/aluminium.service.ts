@@ -1,0 +1,113 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { InventoryTransactionType, Prisma, ProductStatus, type AluminiumFinish } from '@prisma/client';
+import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isManualStockMovement, type AluminiumAccount, type AluminiumFinishRecord } from '@invento/shared';
+import { inTransaction, recordActivity } from '../activity/activity-log.js';
+import { money } from '../activity/activity-summary.js';
+import { requireBusinessPermission } from '../auth/business-access.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+export function toFinishRecord(finish: AluminiumFinish): AluminiumFinishRecord {
+  return { id: finish.id, name: finish.name, sellingRate: finish.sellingRate.toFixed(2), sortOrder: finish.sortOrder, status: finish.status, revision: finish.revision };
+}
+
+const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00.000Z`).toISOString().startsWith(value);
+
+@Injectable()
+export class AluminiumService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async finishes(userId: string, businessId: string): Promise<AluminiumFinishRecord[]> {
+    await requireBusinessPermission(this.prisma, userId, businessId, 'products.view');
+    return (await this.prisma.aluminiumFinish.findMany({ where: { businessId }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] })).map(toFinishRecord);
+  }
+
+  async createFinish(userId: string, businessId: string, input: { id?: string; name: string; sellingRate: string; sortOrder?: number }): Promise<AluminiumFinishRecord> {
+    await requireBusinessPermission(this.prisma, userId, businessId, 'pricing.manage');
+    const invalid = finishNameError(input.name) || finishRateError(input.sellingRate);
+    if (invalid) throw new BadRequestException(invalid);
+    const name = cleanAluminiumName(input.name);
+    const created = await inTransaction(this.prisma, async (tx) => {
+      // One at a time per shop, so two requests cannot add the same finish.
+      await tx.$queryRaw(Prisma.sql`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`finishes:${businessId}`}, 0))`);
+      const existing = await tx.aluminiumFinish.findMany({ where: { businessId } });
+      // A retry of a request whose answer was lost.
+      const repeated = input.id ? existing.find((finish) => finish.id === input.id) : undefined;
+      if (repeated) return repeated;
+      this.assertNameFree(existing, name);
+      const finish = await tx.aluminiumFinish.create({ data: { id: input.id, businessId, name, sellingRate: input.sellingRate, sortOrder: input.sortOrder ?? existing.reduce((last, entry) => Math.max(last, entry.sortOrder + 1), 0) } });
+      await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'FINISH_CREATED', entityType: 'product', entityId: finish.id, summary: `${name} · ${money(finish.sellingRate)} per kg` }));
+      return finish;
+    });
+    return toFinishRecord(created);
+  }
+
+  /** Changes a finish. A new rate becomes the price of every section that follows it; bills already made keep theirs. */
+  async updateFinish(userId: string, businessId: string, id: string, input: { name?: string; sellingRate?: string; status?: 'ACTIVE' | 'INACTIVE' }): Promise<AluminiumFinishRecord & { sectionsRepriced: number }> {
+    await requireBusinessPermission(this.prisma, userId, businessId, 'pricing.manage');
+    const invalid = (input.name === undefined ? '' : finishNameError(input.name)) || (input.sellingRate === undefined ? '' : finishRateError(input.sellingRate));
+    if (invalid) throw new BadRequestException(invalid);
+    return inTransaction(this.prisma, async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`finishes:${businessId}`}, 0))`);
+      // Waits for products being saved with the old rate (they hold a share lock on the finish).
+      const locked = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT id FROM "aluminium_finishes" WHERE id = ${id} AND "businessId" = ${businessId} FOR UPDATE`);
+      if (!locked[0]) throw new NotFoundException('Finish not found.');
+      const existing = await tx.aluminiumFinish.findMany({ where: { businessId } });
+      const before = existing.find((finish) => finish.id === id)!;
+      const name = input.name === undefined ? before.name : cleanAluminiumName(input.name);
+      this.assertNameFree(existing.filter((finish) => finish.id !== id), name);
+      if (input.status === 'INACTIVE' && (await tx.product.count({ where: { businessId, finishId: id, status: ProductStatus.ACTIVE } })) > 0) {
+        throw new ConflictException(`${before.name} still has active sections. Deactivate them first.`);
+      }
+      const after = await tx.aluminiumFinish.update({ where: { id }, data: { name, sellingRate: input.sellingRate, status: input.status, revision: { increment: 1 } } });
+      const repriced = input.sellingRate === undefined
+        ? 0
+        : (await tx.product.updateMany({ where: { businessId, finishId: id, usesFinishRate: true, sellingPrice: { not: after.sellingRate } }, data: { sellingPrice: after.sellingRate, revision: { increment: 1 } } })).count;
+      const changes = [
+        before.name !== after.name ? `renamed to ${after.name}` : '',
+        before.sellingRate.equals(after.sellingRate) ? '' : `${money(before.sellingRate)} → ${money(after.sellingRate)} per kg`,
+        repriced ? `${repriced} ${repriced === 1 ? 'section' : 'sections'}` : '',
+        before.status !== after.status ? (after.status === 'ACTIVE' ? 'reactivated' : 'deactivated') : '',
+      ].filter(Boolean);
+      await recordActivity(tx, () => (changes.length ? { businessId, actorId: userId, action: 'FINISH_UPDATED', entityType: 'product', entityId: id, summary: [before.name, ...changes].join(' · ') } : null));
+      return { ...toFinishRecord(after), sectionsRepriced: repriced };
+    });
+  }
+
+  /** The kg account (see aluminiumAccount in @invento/shared), read at one moment so it agrees with stock. */
+  async account(userId: string, businessId: string, range: { from: string; to: string }): Promise<AluminiumAccount> {
+    const { permissions } = await requireBusinessPermission(this.prisma, userId, businessId, 'inventory.view');
+    if (!isDay(range.from) || !isDay(range.to)) throw new BadRequestException('Choose valid dates.');
+    if (range.from > range.to) throw new BadRequestException('The first date cannot be after the last date.');
+    const since = new Date(`${range.from}T00:00:00.000+05:30`);
+    return this.prisma.$transaction(async (tx) => {
+      const products = await tx.product.findMany({ where: { businessId, finishId: { not: null } }, include: { inventory: true } });
+      const productId = { in: products.map((product) => product.id) };
+      const itemsOf = { where: { productId } };
+      const recent = (date: 'saleDate' | 'purchaseDate') => ({ OR: [{ [date]: { gte: since } }, { returns: { some: { returnDate: { gte: since } } } }] });
+      const finishes = await tx.aluminiumFinish.findMany({ where: { businessId } });
+      const sales = products.length ? await tx.sale.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId } }, ...recent('saleDate') }, select: { status: true, saleDate: true, items: itemsOf, returns: { select: { returnDate: true, items: itemsOf } } } }) : [];
+      const purchases = products.length ? await tx.purchase.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId } }, ...recent('purchaseDate') }, select: { status: true, purchaseDate: true, items: itemsOf, returns: { select: { returnDate: true, items: itemsOf } } } }) : [];
+      const manual = await tx.inventoryTransaction.findMany({
+        where: { businessId, productId, createdAt: { gte: since }, type: { notIn: [InventoryTransactionType.SALE, InventoryTransactionType.PURCHASE] } },
+        select: { productId: true, type: true, note: true, quantity: true, pieceCount: true, createdAt: true },
+      });
+      return aluminiumAccount({
+        ...range,
+        finishes: finishes.map(toFinishRecord),
+        products: products.map((product) => ({ ...product, sellingPrice: product.sellingPrice.toFixed(2), purchasePrice: product.purchasePrice.toFixed(2) })),
+        stock: products.flatMap(({ inventory }) => (inventory ? [{ productId: inventory.productId, quantity: inventory.quantity.toFixed(3), pieceCount: inventory.pieceCount }] : [])),
+        movements: [
+          ...sales.flatMap(({ saleDate, ...bill }) => billAccountMovements('sale', { ...bill, date: saleDate })),
+          ...purchases.flatMap(({ purchaseDate, ...bill }) => billAccountMovements('purchase', { ...bill, date: purchaseDate })),
+          ...manual.filter((row) => isManualStockMovement(row.type, row.note)).map((row) => ({ productId: row.productId, day: indiaDayOf(row.createdAt), kind: 'adjusted' as const, kg: row.quantity.toFixed(3), pieces: row.pieceCount })),
+        ],
+        access: { cost: permissions.includes('pricing.view'), sales: permissions.includes('sales.view') },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  private assertNameFree(finishes: { name: string; status: string }[], name: string) {
+    const same = finishes.find((finish) => aluminiumNameKey(finish.name) === aluminiumNameKey(name));
+    if (same) throw new ConflictException(`You already have a finish called ${same.name}${same.status === 'INACTIVE' ? '. It is inactive; reactivate it instead' : ''}.`);
+  }
+}

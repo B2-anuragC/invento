@@ -1,12 +1,12 @@
 import { FilesService } from '../files/files.service.js';
-import { billEditBlockReason, chargeGstError, chargesGst, discountAmountFor, WALK_IN_EDIT_MESSAGE, discountError, invoiceTaxContext, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE } from '@invento/shared';
+import { isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargeGstError, chargesGst, discountAmountFor, WALK_IN_EDIT_MESSAGE, discountError, invoiceTaxContext, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE } from '@invento/shared';
 import { taxFor, paidAmount, dueDateFor, recordTransactionPayment } from '../common/transaction-accounting.js';
 import { allocateDocumentNumber, assertNotFutureDated, assertSameFinancialYear } from '../common/document-numbers.js';
 import type { CancelTransactionDto, CreateReturnDto, RecordPaymentDto } from '../common/dto/transaction-finance.dto.js';
 import type { EditSaleItemsDto } from './dto/sale.dto.js';
 import { cancelTransaction } from '../common/cancellation.js';
 import { billReturnsInclude, recordReturn, withReturns } from '../common/returns.js';
-import { applyBillEdit } from '../common/bill-edits.js';
+import { applyBillEdit, editedPieces } from '../common/bill-edits.js';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { billNumber, billSummary, BILL_FIELDS, changedFields, changedText } from '../activity/activity-summary.js';
 import { requireBusinessPermission } from '../auth/business-access.js';
@@ -21,6 +21,8 @@ type SaleItemInput = {
   unit?: string;
   sellingOptionId?: string;
   quantity: string;
+  /** Aluminium sections: pieces (lengths) sold. */
+  pieceCount?: number;
   sellingPrice: string;
 };
 
@@ -50,7 +52,7 @@ type UpdateSaleInput = {
 };
 
 // A sale as returned after it is written: lines with what was returned of them, and its credit notes.
-const saleInclude = { items: { include: { returnItems: { select: { quantity: true } } } }, payments: true, customer: true, ...billReturnsInclude } satisfies Prisma.SaleInclude;
+const saleInclude = { items: { include: { returnItems: { select: { quantity: true, pieceCount: true } } } }, payments: true, customer: true, ...billReturnsInclude } satisfies Prisma.SaleInclude;
 
 type PricedSaleLine = Awaited<ReturnType<SalesService['priceSale']>>['lines'][number];
 
@@ -62,7 +64,7 @@ function lineStockQuantity(line: PricedSaleLine, piecesPerUnit: number | null) {
 
 /** A sale line row; it keeps the stock it took, so a return puts back its share. */
 function saleItemData(saleId: string, line: PricedSaleLine, piecesPerUnit: number | null) {
-  return { saleId, productId: line.productId, quantity: line.quantity, unit: line.unit, sellingOptionId: line.sellingOptionId, optionName: line.optionName, unitsPerOption: line.unitsPerOption, sellingPrice: line.sellingPrice, lineTotal: line.lineTotal, discountAmount: line.discountAmount, gstRate: line.gstRate, taxAmount: line.taxAmount, hsnCode: line.hsnCode, stockQuantity: lineStockQuantity(line, piecesPerUnit) };
+  return { saleId, productId: line.productId, quantity: line.quantity, pieceCount: line.pieceCount, unit: line.unit, sellingOptionId: line.sellingOptionId, optionName: line.optionName, unitsPerOption: line.unitsPerOption, sellingPrice: line.sellingPrice, lineTotal: line.lineTotal, discountAmount: line.discountAmount, gstRate: line.gstRate, taxAmount: line.taxAmount, hsnCode: line.hsnCode, stockQuantity: lineStockQuantity(line, piecesPerUnit) };
 }
 
 @Injectable()
@@ -122,6 +124,7 @@ export class SalesService {
             type: InventoryTransactionType.SALE,
             quantity: line.movementQuantity ?? line.quantity.times(line.unitsPerOption),
             unit: line.movementUnit ?? line.unit,
+            pieceDelta: line.pieceCount === null ? undefined : -line.pieceCount,
             note: `Sale ${sale.id}`,
             userId,
           },
@@ -186,7 +189,7 @@ export class SalesService {
       if (sellingPrice.lessThanOrEqualTo(0)) throw new BadRequestException('Sale item price must be greater than zero.');
 
       const lineTotal = quantity.times(sellingPrice).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      return { productId: item.productId, unit: item.unit, sellingOptionId: item.sellingOptionId, optionName: undefined as string | undefined, hsnCode: null as string | null, discountAmount: new Prisma.Decimal(0), unitsPerOption: new Prisma.Decimal(1), movementUnit: undefined as string | undefined, movementQuantity: undefined as Prisma.Decimal | undefined, gstRate: new Prisma.Decimal(0), taxAmount: new Prisma.Decimal(0), quantity, sellingPrice, lineTotal };
+      return { productId: item.productId, pieceCount: item.pieceCount ?? null, unit: item.unit, sellingOptionId: item.sellingOptionId, optionName: undefined as string | undefined, hsnCode: null as string | null, discountAmount: new Prisma.Decimal(0), unitsPerOption: new Prisma.Decimal(1), movementUnit: undefined as string | undefined, movementQuantity: undefined as Prisma.Decimal | undefined, gstRate: new Prisma.Decimal(0), taxAmount: new Prisma.Decimal(0), quantity, sellingPrice, lineTotal };
     });
 
     const products = await this.prisma.product.findMany({ where: { businessId, id: { in: lines.map((line) => line.productId) } } });
@@ -196,6 +199,7 @@ export class SalesService {
       if (!product) throw new NotFoundException(`Product ${line.productId} not found in this business.`);
       // An edit may keep a product the shop has stopped selling since; it cannot add one.
       if (product.status !== ProductStatus.ACTIVE && !keepProductIds?.has(product.id)) throw new ConflictException(`Product ${product.name} is not active.`);
+      if (line.pieceCount !== null && !isAluminiumSection(product)) throw new BadRequestException(`${product.name}: ${NOT_A_SECTION_MESSAGE}`);
       line.hsnCode = product.hsnCode;
       if (line.sellingOptionId) {
         const options = (Array.isArray(product.sellingOptions) ? product.sellingOptions : []) as { id: string; name: string; unit: string; quantity: string; sellingPrice: string; piecesPerUnit?: number }[];
@@ -251,7 +255,7 @@ export class SalesService {
    */
   async editItems(userId: string, businessId: string, id: string, input: EditSaleItemsDto) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'sales.edit');
-    const sale = await this.prisma.sale.findFirst({ where: { id, businessId }, include: { customer: true, items: { select: { productId: true } }, _count: { select: { returns: true } } } });
+    const sale = await this.prisma.sale.findFirst({ where: { id, businessId }, include: { customer: true, items: { select: { productId: true, pieceCount: true } }, _count: { select: { returns: true } } } });
     if (!sale) throw new NotFoundException('Sale not found.');
     // A retry of an edit that was saved.
     if (sale.editRequestId === input.requestId) return this.requireSale(businessId, id);
@@ -264,12 +268,14 @@ export class SalesService {
     if (input.expectedTotal !== undefined && !total.equals(input.expectedTotal)) throw new ConflictException('Prices changed while you were editing. Review the new total and save again.');
     if (sale.customer.isWalkIn && (sale.amountPaid === null || total.gt(sale.amountPaid))) throw new BadRequestException(WALK_IN_EDIT_MESSAGE);
 
+    const pieces = editedPieces(lines, sale.items);
     const stock = new Map<string, Prisma.Decimal>();
     for (const line of lines) stock.set(line.productId, (stock.get(line.productId) ?? new Prisma.Decimal(0)).plus(lineStockQuantity(line, productsById.get(line.productId)!.piecesPerUnit)));
     await applyBillEdit(this.prisma, this.inventory, 'sale', businessId, userId, id, input, {
       revision: sale.revision,
       total,
       stock,
+      pieces,
       productNames: new Map([...productsById.values()].map((product) => [product.id, product.name])),
       write: async (tx, fields) => {
         await tx.saleItem.deleteMany({ where: { saleId: id } });
@@ -304,7 +310,7 @@ export class SalesService {
         ...(query.customerId ? { customerId: query.customerId } : {}),
         ...(query.search ? { OR: [{ documentNumber: { contains: query.search, mode: 'insensitive' } }, { invoiceNumber: { contains: query.search, mode: 'insensitive' } }] } : {}),
       },
-      select: { id: true, businessId: true, customerId: true, invoiceNumber: true, documentNumber: true, financialYear: true, documentSeq: true, sellerGstin: true, sellerStateCode: true, buyerGstin: true, placeOfSupply: true, taxType: true, chargeGst: true, saleDate: true, paymentMethod: true, subtotal: true, discountTotal: true, discountPercent: true, taxTotal: true, amountPaid: true, dueDate: true, requestId: true, total: true, returnedTotal: true, status: true, cancelledAt: true, cancelReason: true, revision: true, editedAt: true, editedByUserId: true, editReason: true, note: true, createdByUserId: true, createdAt: true, updatedAt: true, customer: { select: { id: true, name: true } }, items: { include: { returnItems: { select: { quantity: true } } } }, payments: { select: { method: true, kind: true }, orderBy: { paidAt: 'asc' } }, ...billReturnsInclude },
+      select: { id: true, businessId: true, customerId: true, invoiceNumber: true, documentNumber: true, financialYear: true, documentSeq: true, sellerGstin: true, sellerStateCode: true, buyerGstin: true, placeOfSupply: true, taxType: true, chargeGst: true, saleDate: true, paymentMethod: true, subtotal: true, discountTotal: true, discountPercent: true, taxTotal: true, amountPaid: true, dueDate: true, requestId: true, total: true, returnedTotal: true, status: true, cancelledAt: true, cancelReason: true, revision: true, editedAt: true, editedByUserId: true, editReason: true, note: true, createdByUserId: true, createdAt: true, updatedAt: true, customer: { select: { id: true, name: true } }, items: { include: { returnItems: { select: { quantity: true, pieceCount: true } } } }, payments: { select: { method: true, kind: true }, orderBy: { paidAt: 'asc' } }, ...billReturnsInclude },
       orderBy: [{ saleDate: 'desc' }, { id: 'desc' }],
       ...(query.take ? { take: Math.min(query.take, 200) } : {}),
     });
@@ -351,7 +357,7 @@ export class SalesService {
   private async requireSale(businessId: string, saleId: string) {
     const sale = await this.prisma.sale.findFirst({
       where: { id: saleId, businessId },
-      include: { payments: true, items: { include: { product: { select: { name: true, sku: true, unit: true } }, returnItems: { select: { quantity: true } } } }, customer: true, ...billReturnsInclude },
+      include: { payments: true, items: { include: { product: { select: { name: true, sku: true, unit: true } }, returnItems: { select: { quantity: true, pieceCount: true } } } }, customer: true, ...billReturnsInclude },
     });
     if (!sale) throw new NotFoundException('Sale not found.');
     return withReturns(sale);
