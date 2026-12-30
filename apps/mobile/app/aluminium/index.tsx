@@ -1,4 +1,4 @@
-import { aluminiumAccount, cleanAluminiumName, DEFAULT_ALUMINIUM_FINISHES, FINISH_NAME_MAX, finishNameError, finishRateError, isAluminiumSection, SECTION_NAME_MAX, type AccountAmount, type AccountFinish, type AluminiumAccount, type AluminiumFinishRecord } from '@invento/shared';
+import { addSection, aluminiumAccount, cleanAluminiumName, DEFAULT_ALUMINIUM_FINISHES, FINISH_NAME_MAX, finishNameError, finishRateError, finishSetup, isAluminiumSection, newSectionError, SECTION_NAME_MAX, type AccountAmount, type AccountFinish, type AluminiumAccount, type AluminiumFinishRecord, type FinishDraft, type NewSection } from '@invento/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -12,7 +12,6 @@ import { PiecesField } from '@/components/pieces-field';
 import { ChipRow, HeaderIconButton, ListHeader, StatStrip } from '@/components/screen-heading';
 import { Ionicons } from '@/components/ui/icon';
 import { activityRangeBounds, activityRangeLabel, activityRangeOptions, type ActivityRangeKind } from '@/services/activity-range';
-import { addSection, finishSetup, newSectionError, type FinishDraft, type NewSection } from '@/services/aluminium-section';
 import { appSession, createFinish, createProduct, fetchAluminiumAccount, fetchFinishes, fetchInventory, fetchProducts, recordOpeningStock, updateFinish, type InventoryRecord, type ProductRecord } from '@/services/api';
 import { indiaDate } from '@/services/dashboard-summary';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
@@ -139,7 +138,7 @@ function FinishCard({ finish, range, open, onToggle, onRate, onSection }: { fini
     ['Sold', finish.sold, null],
     ['Returned by customers', finish.returnedIn, null],
     ['Returned to suppliers', finish.returnedOut, null],
-    ['Stock corrections', finish.adjusted, null],
+    ['Stock added or corrected', finish.adjusted, null],
     ['Closing', finish.closing, null],
   ];
   const always = new Set(['Opening', 'Bought', 'Sold', 'Closing']);

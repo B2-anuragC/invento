@@ -1,5 +1,7 @@
 import {
   NOTHING_RETURNED,
+  pieceCountError,
+  returnPiecesError,
   returnLineAmounts,
   returnQuantityError,
   returnSettlement,
@@ -19,7 +21,7 @@ type Value = string | number | null | undefined;
 export type ReturnKind = "sale" | "purchase";
 export type NoteLine = { saleItemId?: string; purchaseItemId?: string; quantity: Value; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value };
 export type Note = { id: string; documentNumber: string; returnDate: string; total?: Value; refundAmount?: Value; refundMethod?: string | null; reason?: string | null; items?: NoteLine[] };
-export type BillLine = { id: string; quantity: Value; unit?: string | null; optionName?: string | null; product?: { name?: string; unit?: string } | null; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value; returnedQuantity?: Value };
+export type BillLine = { id: string; quantity: Value; unit?: string | null; optionName?: string | null; product?: { name?: string; unit?: string } | null; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value; returnedQuantity?: Value; /** Aluminium sections whose bill recorded pieces. */ pieceCount?: number | null; returnedPieceCount?: number };
 export type Bill = {
   id: string;
   documentNumber?: string | null;
@@ -100,7 +102,7 @@ export function returnableLines(kind: ReturnKind, bill: Bill) {
   return (bill.items ?? []).map((line) => {
     const sold = quantityText(line.quantity);
     const back = returned.get(line.id)?.quantity ?? "0";
-    return { id: line.id, name: lineName(line), unit: line.optionName ? "" : unitText(line.unit ?? line.product?.unit, sold), sold, returned: back, left: returnableQuantity(sold, back) };
+    return { id: line.id, name: lineName(line), unit: line.optionName ? "" : unitText(line.unit ?? line.product?.unit, sold), sold, returned: back, left: returnableQuantity(sold, back), ...(line.pieceCount == null ? {} : { pieces: line.pieceCount, piecesReturned: line.returnedPieceCount ?? 0, piecesLeft: Math.max(0, line.pieceCount - (line.returnedPieceCount ?? 0)) }) };
   });
 }
 
@@ -114,9 +116,9 @@ export function canReturnBill(kind: ReturnKind, bill: Bill, mayReturn: boolean):
 export const hasReturns = (bill: Bill) => (bill.returns?.length ?? 0) > 0 || Number(bill.returnedTotal ?? 0) > 0;
 
 export type ReturnPreview = {
-  lines: { id: string; quantity: string; error: string; total: string | null }[];
+  lines: { id: string; quantity: string; error: string; piecesError?: string; total: string | null }[];
   /** What the API is sent; empty until every typed quantity is valid. */
-  items: { itemId: string; quantity: string }[];
+  items: { itemId: string; quantity: string; pieceCount?: number }[];
   /** Value of the note; null when prices are hidden. */
   total: string | null;
   balanceReduction: string | null;
@@ -129,7 +131,7 @@ export type ReturnPreview = {
  * each line's value, the note's total, and how it is settled (first off what
  * is still owed, the rest refunded), exactly as the API will record it.
  */
-export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string, string>): ReturnPreview {
+export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string, string>, typedPieces: Record<string, string> = {}): ReturnPreview {
   const returned = returnedByLine(kind, bill);
   const items = bill.items ?? [];
   const priced = bill.total != null && items.every((line) => line.lineTotal != null);
@@ -143,13 +145,15 @@ export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string
       error || !priced
         ? null
         : returnLineAmounts({ quantity: quantityText(line.quantity), lineTotal: amountText(line.lineTotal), discountAmount: amountText(line.discountAmount), taxAmount: amountText(line.taxAmount) }, before, text).total;
-    lines.push({ id: line.id, quantity: text, error, total });
+    const pieces = (typedPieces[line.id] ?? "").trim();
+    const wrong = line.pieceCount == null ? "" : pieceCountError(pieces) || returnPiecesError(line.pieceCount, line.returnedPieceCount ?? 0, Number(pieces));
+    lines.push({ id: line.id, quantity: text, error, ...(wrong ? { piecesError: wrong.replace(/^./, (first) => first.toUpperCase()) } : {}), total });
   }
-  const invalid = lines.find((line) => line.error);
+  const invalid = lines.find((line) => line.error || line.piecesError);
   const error = !lines.length
     ? "Enter a quantity for at least one item."
     : invalid
-      ? `${lineName(items.find((line) => line.id === invalid.id) ?? { id: "", quantity: 0 })}: ${invalid.error}`
+      ? `${lineName(items.find((line) => line.id === invalid.id) ?? { id: "", quantity: 0 })}: ${invalid.error || invalid.piecesError}`
       : "";
   if (error) return { lines, items: [], total: null, balanceReduction: null, refund: null, error };
   const total = priced ? sumAmounts(lines.map((line) => line.total)) : null;
@@ -157,7 +161,7 @@ export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string
     total == null
       ? null
       : returnSettlement({ netTotal: amountText(netAmount(bill)), amountPaid: bill.amountPaid == null ? null : amountText(bill.amountPaid), returnTotal: total });
-  return { lines, items: lines.map((line) => ({ itemId: line.id, quantity: line.quantity })), total, balanceReduction: settlement?.balanceReduction ?? null, refund: settlement?.refund ?? null, error: "" };
+  return { lines, items: lines.map((line) => ({ itemId: line.id, quantity: line.quantity, ...(items.find((entry) => entry.id === line.id)?.pieceCount == null ? {} : { pieceCount: Number(typedPieces[line.id]) }) })), total, balanceReduction: settlement?.balanceReduction ?? null, refund: settlement?.refund ?? null, error: "" };
 }
 
 /** How a note's value was settled: "Refunded ₹100.00 by UPI and ₹260.00 off the amount due". */

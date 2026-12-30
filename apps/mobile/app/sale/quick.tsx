@@ -934,6 +934,8 @@ export default function QuickBillScreen() {
                           keyboardType="decimal-pad"
                           editable={!locked}
                           value={lines[lineIndex].quantity}
+                          placeholder={item.product.finishId ? "kg" : undefined}
+                          placeholderTextColor="#9CA3AF"
                           onChangeText={(value) => {
                             if (/^\d{0,9}(?:\.\d{0,3})?$/.test(value))
                               edit(lineIndex, { quantity: value });

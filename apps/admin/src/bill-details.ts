@@ -1,6 +1,8 @@
 // Customer/supplier and balance columns, and the "View" panels for bills and people.
 // Self-contained: the tests load this module on its own.
 
+import { piecesSuffix } from "@invento/shared";
+
 type Value = string | number | null | undefined;
 export type BillKind = "sale" | "purchase";
 export type DetailBill = {
@@ -40,6 +42,8 @@ export type DetailBill = {
     taxAmount?: Value;
     lineTotal?: Value;
     returnedQuantity?: Value;
+    pieceCount?: number | null;
+    returnedPieceCount?: number;
     product?: { name?: string; sku?: string; unit?: string } | null;
   }[];
 };
@@ -186,11 +190,11 @@ export function billItems(kind: BillKind, bill: DetailBill): ItemRow[] {
     return {
       id: String(item.id ?? index),
       name: item.product?.name ?? "Product unavailable",
-      quantity: `${quantityText(item.quantity)} ${unit}`,
+      quantity: `${quantityText(item.quantity)} ${unit}${piecesSuffix(item.pieceCount)}`,
       price: price == null ? "—" : money(paise(price)),
       gst: item.gstRate == null ? "—" : `${quantityText(item.gstRate)}%${item.taxAmount != null && paise(item.taxAmount) > 0 ? ` · ${money(paise(item.taxAmount))}` : ""}`,
       amount: item.lineTotal == null ? "—" : money(paise(item.lineTotal)),
-      returned: Number(item.returnedQuantity ?? 0) > 0 ? quantityText(item.returnedQuantity) : "—",
+      returned: Number(item.returnedQuantity ?? 0) > 0 ? `${quantityText(item.returnedQuantity)}${item.pieceCount == null ? "" : piecesSuffix(item.returnedPieceCount)}` : "—",
     };
   });
 }

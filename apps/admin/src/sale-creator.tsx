@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { chargeGstError, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
+import { chargeGstError, piecesSuffix, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
+import { linePieces, linePiecesError } from "./aluminium-model";
 import { api } from "./api";
 import { type Row } from "./components";
 import { NO_STOCK_MARK, noStockNote, noStockSetUp } from "./workspace-model";
@@ -67,6 +68,8 @@ export function SaleCreator({
       chargeGst,
       sellerGstin: shop.gstin ? String(shop.gstin) : null,
     });
+    const missing = lines.find((line) => linePiecesError(line.product, line.pieces));
+    if (missing) validation = `${missing.product.name}: ${linePiecesError(missing.product, missing.pieces)}`;
   } catch (e) {
     validation = (e as Error).message;
   }
@@ -146,6 +149,7 @@ export function SaleCreator({
           items: lines.map((line) => ({
             productId: line.product.id,
             quantity: line.quantity,
+            ...linePieces(line.product, line.pieces),
             sellingPrice: line.price,
             ...(line.optionId
               ? { sellingOptionId: line.optionId }
@@ -283,7 +287,8 @@ export function SaleCreator({
                               ...lines,
                               {
                                 product: p,
-                                quantity: "1",
+                                // A section is weighed: its kg is typed, not assumed.
+                                quantity: p.finishId ? "" : "1",
                                 price: String(p.sellingPrice),
                               },
                             ]);
@@ -372,6 +377,23 @@ export function SaleCreator({
                         }
                       />
                     </label>
+                    {line.product.finishId && (
+                      <label>
+                        Pieces
+                        <input
+                          aria-label={`Pieces for ${line.product.name}`}
+                          type="number"
+                          inputMode="numeric"
+                          min="0"
+                          step="1"
+                          placeholder="0 = cut piece"
+                          value={line.pieces ?? ""}
+                          onChange={(e) =>
+                            updateLine(index, { pieces: e.target.value })
+                          }
+                        />
+                      </label>
+                    )}
                     <label>
                       Unit price (₹)
                       <input
@@ -414,7 +436,8 @@ export function SaleCreator({
                   <div className="transaction-line" key={line.product.id}>
                     <strong>{line.product.name}</strong>
                     <span>
-                      {line.quantity} × {money(Number(line.price))}
+                      {line.quantity}
+                      {line.product.finishId ? ` kg${piecesSuffix(Number(line.pieces))}` : ""} × {money(Number(line.price))}
                     </span>
                   </div>
                 ))}

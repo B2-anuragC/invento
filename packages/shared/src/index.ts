@@ -21,3 +21,4 @@ export * from './sale-scan-reading.js';
 export * from './product-aliases.js';
 export * from './shop-backup.js';
 export * from './aluminium.js';
+export * from './aluminium-section.js';

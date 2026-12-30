@@ -17,6 +17,8 @@ export type SaleProduct = {
   unit?: string;
   sellingPrice: string;
   gstRate?: string | number;
+  /** Aluminium sections, whose lines also take pieces. */
+  finishId?: string | null;
   sellingOptions?: {
     id: string;
     name: string;
@@ -29,6 +31,8 @@ export type SaleLine = {
   quantity: string;
   price: string;
   optionId?: string;
+  /** Pieces typed for an aluminium section. */
+  pieces?: string;
 };
 const paise = (value: string) => BigInt(value.replace(".", ""));
 const decimal = (value: bigint) =>

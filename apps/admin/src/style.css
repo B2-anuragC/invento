@@ -1283,6 +1283,12 @@ a.button-link:hover {
   padding: 18px 0;
   border-bottom: 1px solid var(--line);
 }
+/* A fourth field: the pieces of an aluminium section. */
+@media (min-width: 701px) {
+  .sale-line:has(> label ~ label ~ label) {
+    grid-template-columns: minmax(140px, 1fr) 110px 110px 130px auto;
+  }
+}
 .sale-line > div > small {
   display: block;
 }
@@ -1509,4 +1515,14 @@ a.button-link:hover {
 .backup-fields .form-hint {
   grid-column: 1 / -1;
   margin-top: 0;
+}
+.aluminium-account .section-heading {
+  margin: 0;
+  padding: 18px 20px;
+}
+.aluminium-account td {
+  white-space: nowrap;
+}
+.shop-form .shop-fields + h3 {
+  margin-top: 22px;
 }

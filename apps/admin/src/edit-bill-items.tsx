@@ -186,6 +186,23 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
                   onChange={(e) => /^\d{0,9}(?:\.\d{0,3})?$/.test(e.target.value) && editLine(index, { quantity: e.target.value })}
                 />
               </label>
+              {product?.finishId && (
+                <label>
+                  Pieces
+                  <input
+                    aria-label={`Pieces for ${name}`}
+                    inputMode="numeric"
+                    placeholder="0 = cut piece"
+                    value={line.pieces ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      /^\d{0,8}$/.test(e.target.value) &&
+                      // Cleared on a bill that never recorded pieces: back to not recorded.
+                      editLine(index, { pieces: e.target.value === "" && fresh?.items.some((item) => item.productId === line.productId && item.pieceCount == null) ? undefined : e.target.value })
+                    }
+                  />
+                </label>
+              )}
               <label>
                 {sale ? "Price" : "Cost price"} per {option ? "option" : unitText(line.unit ?? product?.unit)} (₹)
                 {option ? (

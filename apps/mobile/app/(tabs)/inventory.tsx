@@ -1,4 +1,5 @@
 import { ChipRow, HeaderIconButton, ListHeader, SearchField, StatStrip, StickyBar } from '@/components/screen-heading';
+import { Ionicons } from '@/components/ui/icon';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -128,10 +129,7 @@ export default function InventoryScreen() {
     <AppScreen>
       <StickyBarList
         header={<View>
-          <ListHeader title="Inventory" back actions={<>
-            <HeaderIconButton icon="layers-outline" text="Aluminium" label="Aluminium sections and kg account" onPress={() => router.push('/aluminium')} />
-            <HeaderIconButton permission="inventory.adjust" icon="swap-vertical-outline" text="Adjust" label="Adjust stock" onPress={() => router.push('/inventory/adjust')} />
-          </>} />
+          <ListHeader title="Inventory" back actions={<HeaderIconButton permission="inventory.adjust" icon="swap-vertical-outline" text="Adjust" label="Adjust stock" onPress={() => router.push('/inventory/adjust')} />} />
           {notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
           <StatStrip
             items={[
@@ -142,6 +140,11 @@ export default function InventoryScreen() {
             ]}
             note={loading || error ? null : 'Stock values are before GST.'}
           />
+          <Pressable accessibilityRole="button" accessibilityLabel="Aluminium sections and kg account" onPress={() => router.push('/aluminium')} style={styles.aluminium}>
+            <Ionicons name="layers-outline" size={20} color="#176B50" />
+            <Text style={styles.aluminiumText}>Aluminium sections and kg account</Text>
+            <Ionicons name="chevron-forward" size={18} color="#176B50" />
+          </Pressable>
           {error ? (
             <View style={styles.errorState}>
               <Text style={styles.errorText}>{error}</Text>
@@ -185,6 +188,8 @@ export default function InventoryScreen() {
 
 const styles = StyleSheet.create({
   listCard: { backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 4, borderWidth: 1, borderColor: '#E5E7EB' },
+  aluminium: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: '#DFE5E1', backgroundColor: '#FFFFFF' },
+  aluminiumText: { flex: 1, color: '#24332A', fontSize: 13, fontWeight: '700' },
   lastRow: { borderBottomWidth: 0 },
   notice: { backgroundColor: '#E9F9F1', color: '#0F766E', borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 19, marginBottom: 8 },
   errorState: {

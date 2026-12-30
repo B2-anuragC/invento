@@ -7,11 +7,13 @@ import { hasReturns, noteName, noteRows, returnSummary, type Bill } from "./bill
 import { StockAdjustment } from "./stock-adjustment";
 import { SaleCreator } from "./sale-creator";
 import { billGstLabel, chargeGstSwitch, saleTotals, type SaleProduct } from "./sale-model";
-import { GST_STATES, inventoryMovementLabel, inventoryMovementNote, type EffectiveAccess, type Permission } from "@invento/shared";
+import { GST_STATES, inventoryMovementLabel, inventoryMovementNote, piecesSuffix, sectionProductError, type AluminiumFinishRecord, type EffectiveAccess, type Permission } from "@invento/shared";
 import { firstFieldError } from "./form-validation";
 import { codeName, formatCell, quantity, unitName } from "./format";
 import { billRow, partyBalances, partyBalanceText, type DetailBill } from "./bill-details";
 import { BillView, PartyView } from "./record-details";
+import { AluminiumPanel, SectionFields, type SectionChoice } from "./aluminium";
+import { linePieces, linePiecesError } from "./aluminium-model";
 import { AccessManagement } from "./access-management";
 import { shopPageTitle } from "./page-title";
 import React, { useId, useState } from "react";
@@ -90,6 +92,7 @@ const sections = [
   "sales",
   "purchases",
   "inventory",
+  "aluminium",
   "activity",
   "team",
   "settings",
@@ -506,6 +509,7 @@ function Shop({
     sales: "sales.view",
     purchases: "purchases.view",
     inventory: "inventory.view",
+    aluminium: "inventory.view",
     activity: "audit.view",
     team: "members.view",
     settings: "business.update",
@@ -606,6 +610,8 @@ function Shop({
           </div>
           {active === "activity" ? (
             <ShopActivity id={id} />
+          ) : active === "aluminium" ? (
+            <AluminiumPanel key={`${id}/${access.data.permissions.join(",")}`} shopId={id} permissions={access.data.permissions} />
           ) : active === "data" ? (
             <ShopDataSection shop={{ id, slug: business.data ? String(business.data.slug) : undefined }} refresh={() => setRevision((v) => v + 1)} />
           ) : active === "team" ? (
@@ -647,11 +653,15 @@ function ShopSection({
   const [editing, setEditingRow] = useState<Row | null>(null);
   // The supplier being edited: the categories and products it sells (purchases are limited to these).
   const [offer, setOffer] = useState<SupplierOfferValue>({ categories: [], productIds: [] });
+  // The aluminium section being edited; a blank finish is an ordinary product.
+  const [aluminium, setAluminium] = useState<SectionChoice>({ finishId: "", section: "", usesFinishRate: false });
+  const finishes = useShopLoad<AluminiumFinishRecord[]>(id, section === "products" ? "/aluminium/finishes" : "");
   // The record opened with "View"; viewing and editing replace each other.
   const [viewing, setViewingRow] = useState<Row | null>(null);
   const setEditing = (row: Row | null) => {
     setViewingRow(null);
     setEditingRow(row);
+    setAluminium({ finishId: String(row?.finishId ?? ""), section: String(row?.section ?? ""), usesFinishRate: row?.id ? !!row.usesFinishRate : true });
     setOffer({
       categories: Array.isArray(row?.categories) ? (row.categories as string[]) : [],
       productIds: Array.isArray(row?.productIds) ? (row.productIds as string[]) : [],
@@ -688,7 +698,9 @@ function ShopSection({
     section === "products"
       ? productFields.filter(
           (f) =>
-            !editing?.id || f.key !== "purchasePrice" || can("pricing.view"),
+            (!editing?.id || f.key !== "purchasePrice" || can("pricing.view")) &&
+            // A section is always in kg, and one that follows its finish has no price of its own.
+            !(aluminium.finishId && (f.key === "unit" || (f.key === "sellingPrice" && aluminium.usesFinishRate))),
         )
       : personFields;
   const catalog = ["products", "customers", "suppliers"].includes(section);
@@ -781,6 +793,12 @@ function ShopSection({
               initial={editing}
               cancel={() => setEditing(null)}
               save={async (data) => {
+                if (section === "products" && aluminium.finishId) {
+                  const problem = sectionProductError({ unit: "KG", section: aluminium.section, sellingOptions: editing.sellingOptions as unknown[] | undefined });
+                  if (problem) throw new Error(problem);
+                  const finish = finishes.data?.find((entry) => entry.id === aluminium.finishId);
+                  Object.assign(data, aluminium, { unit: "KG" }, aluminium.usesFinishRate && finish ? { sellingPrice: finish.sellingRate } : {});
+                } else if (section === "products" && editing.finishId) Object.assign(data, { finishId: null });
                 await shopApi(
                   id,
                   `/${section}${editing.id ? `/${encodeURIComponent(String(editing.id))}` : ""}`,
@@ -797,6 +815,7 @@ function ShopSection({
                 );
               }}
             >
+              {section === "products" && !!finishes.data?.length && <SectionFields finishes={finishes.data} value={aluminium} onChange={setAluminium} />}
               {section === "suppliers" && (
                 <SupplierOffer
                   products={offerProducts.data}
@@ -818,12 +837,13 @@ function ShopSection({
             />
           )}
           <Records
-            rows={people ? rows.map((r) => ({ ...r, balance: partyBalanceCell(balances, r, showBalance) })) : rows}
+            rows={people ? rows.map((r) => ({ ...r, balance: partyBalanceCell(balances, r, showBalance) })) : rows.map((r) => ({ ...r, finish: finishes.data?.find((entry) => entry.id === r.finishId)?.name ?? null }))}
             keys={
               section === "products"
                 ? [
                     "name",
                     "sku",
+                    ...(rows.some((r) => r.finishId) ? ["finish", "section"] : []),
                     "unit",
                     "purchasePrice",
                     "sellingPrice",
@@ -1001,7 +1021,7 @@ function ShopSection({
         <>
           {can("inventory.adjust") && <StockForm key={revision} id={id} stock={rows} saved={refresh} />}
           <Records
-            rows={rows.map((r) => ({ ...r, name: (r.product as Row)?.name, quantity: withUnit(r.quantity, r.product) }))}
+            rows={rows.map((r) => ({ ...r, name: (r.product as Row)?.name, quantity: withUnit(r.quantity, r.product, r.pieceCount) }))}
             keys={["name", "quantity", "updatedAt"]}
             titles={{ name: "Product", quantity: "In stock", updatedAt: "Last changed" }}
           />
@@ -1045,9 +1065,9 @@ function ShopSection({
   );
 }
 
-/** "12.5 square foot": a stock quantity with its product's unit. */
-const withUnit = (value: unknown, product: unknown) =>
-  value == null ? null : `${quantity(value)} ${unitName((product as Row | undefined)?.unit ?? "PIECE")}`;
+/** "12.5 square foot": a stock quantity with its product's unit, and an aluminium section's pieces. */
+const withUnit = (value: unknown, product: unknown, pieces?: unknown) =>
+  value == null ? null : `${quantity(value)} ${unitName((product as Row | undefined)?.unit ?? "PIECE")}${piecesSuffix(pieces as number | null | undefined)}`;
 /** The people table's Balance cell; blank while the bills are still loading. */
 function partyBalanceCell(balances: ReturnType<typeof partyBalances>, row: Row, loaded: boolean) {
   return loaded ? partyBalanceText(balances.get(String(row.id))) : null;
@@ -1129,8 +1149,8 @@ function Activity({ id, revision }: { id: string; revision: number }) {
           ...r,
           name: (r.product as Row)?.name,
           type: inventoryMovementLabel(String(r.type)),
-          quantity: withUnit(r.quantity, r.product),
-          balanceAfter: withUnit(r.balanceAfter, r.product),
+          quantity: withUnit(r.quantity, r.product, r.pieceCount),
+          balanceAfter: withUnit(r.balanceAfter, r.product, r.pieceBalanceAfter),
           note: inventoryMovementNote(r.note as string | null) || null,
         }))}
         keys={["createdAt", "name", "type", "quantity", "balanceAfter", "note"]}
@@ -1163,12 +1183,12 @@ function StockForm({ id, stock, saved }: { id: string; stock: Row[]; saved: (mes
       {products.data && mode === "opening-stock" && !products.data.every((p) => stock.some((s) => s.productId === p.id)) && (
         <RecordProductForm
           products={products.data.filter((p) => !stock.some((s) => s.productId === p.id))}
-          fields={[field("quantity", true), field("note")]}
+          fields={(product) => [...quantityFields(product), field("note")]}
           title="Record opening stock"
           save={async (data) => {
             await shopApi(id, "/inventory/opening-stock", {
               method: "POST",
-              body: JSON.stringify(data),
+              body: JSON.stringify(withPieces(data, products.data?.find((p) => p.id === data.productId))),
             });
             saved("Opening stock recorded.");
           }}
@@ -1176,6 +1196,18 @@ function StockForm({ id, stock, saved }: { id: string; stock: Row[]; saved: (mes
       )}
     </>
   );
+}
+/** Quantity, and pieces for an aluminium section. */
+const quantityFields = (product: Row | undefined): Field[] =>
+  product?.finishId
+    ? [{ key: "quantity", title: "Kg", required: true }, { key: "pieceCount", title: "Pieces (0 for a cut piece)", required: true }]
+    : [field("quantity", true)];
+/** The form's values with the pieces checked and as a number, as the API takes them. */
+function withPieces({ pieceCount, ...data }: Row, product: Row | undefined): Row {
+  const pieces = pieceCount == null ? undefined : String(pieceCount);
+  const problem = linePiecesError(product as { finishId?: string }, pieces);
+  if (problem) throw new Error(problem);
+  return { ...data, ...linePieces(product as { finishId?: string }, pieces) };
 }
 function RecordProductForm({
   products,
@@ -1185,7 +1217,8 @@ function RecordProductForm({
   markStock = false,
 }: {
   products: Row[];
-  fields: Field[];
+  /** An aluminium section also asks for its pieces. */
+  fields: (product: Row | undefined) => Field[];
   title: string;
   save: (data: Row) => Promise<void>;
   /** Mark products whose stock was never set up (a sale or purchase of them is refused). */
@@ -1216,7 +1249,7 @@ function RecordProductForm({
       })()}
       <Editor
         title={title}
-        fields={fields}
+        fields={fields(products.find((p) => String(p.id) === productId))}
         submitLabel={title === "Add line item" ? "Add item" : "Save stock"}
         save={(data) => save({ ...data, productId })}
       />
@@ -1300,8 +1333,8 @@ function TransactionForm({
             products={choices}
             markStock
             title="Add line item"
-            fields={[
-              field("quantity", true),
+            fields={(product) => [
+              ...quantityFields(product),
               field(sale ? "sellingPrice" : "purchasePrice", true),
             ]}
             save={async (data) => {
@@ -1320,7 +1353,7 @@ function TransactionForm({
                 throw new Error(
                   "This product is already included. Remove it before adding it again.",
                 );
-              setLines([...lines, data]);
+              setLines([...lines, withPieces(data, products.data?.find((p) => p.id === data.productId))]);
               setVersion((v) => v + 1);
             }}
           />
@@ -1332,7 +1365,8 @@ function TransactionForm({
           return (
             <div className="transaction-line" key={String(line.productId)}>
               {String(product?.name)}{" "}
-              · {String(line.quantity)} ×{" "}
+              · {String(line.quantity)}
+              {line.pieceCount == null ? "" : ` kg${piecesSuffix(line.pieceCount as number)}`} ×{" "}
               {String(line[sale ? "sellingPrice" : "purchasePrice"])}{" "}
               <button
                 onClick={() => setLines(lines.filter((_, i) => i !== index))}

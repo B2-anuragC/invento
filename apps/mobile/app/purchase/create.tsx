@@ -485,7 +485,7 @@ export default function CreatePurchaseScreen() {
                     </View>
                     <View style={styles.productFacts}>
                       <View style={styles.stockFact}>
-                        <Text style={styles.stockValue}>{formatQuantity(stock[product.id] ?? 0, product.unit)}</Text>
+                        <Text style={styles.stockValue}>{formatQuantity(stock[product.id] ?? 0, product.unit, piecesInStock[product.id])}</Text>
                         <Text style={styles.factLabel}>Current stock</Text>
                       </View>
                       <View style={styles.priceFact}>
@@ -493,7 +493,7 @@ export default function CreatePurchaseScreen() {
                         <Text style={styles.priceValue}>{product.purchasePrice == null ? 'Hidden' : formatMoney(Number(product.purchasePrice))}</Text>
                       </View>
                     </View>
-                    {selected ? <Text style={styles.addedText}>Added · {formatQuantity(quantity, product.unit)}</Text> : null}
+                    {selected ? <Text style={styles.addedText}>{product.finishId && !quantity ? 'Added · enter kg and pieces next' : `Added · ${formatQuantity(quantity, product.unit)}`}</Text> : null}
                   </Pressable>
                 );
               })}
