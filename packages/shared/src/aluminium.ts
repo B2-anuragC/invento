@@ -21,6 +21,9 @@ export type AluminiumFinishRecord = {
   revision: number;
 };
 
+/** A finish after a change, with the sections whose price followed its new rate and their new revisions. */
+export type AluminiumFinishChange = AluminiumFinishRecord & { repriced: { id: string; revision: number }[] };
+
 type SectionLike = { finishId?: string | null };
 /** Whether a product is an aluminium section, so its stock and bill lines also count pieces. */
 export const isAluminiumSection = (product: SectionLike | null | undefined): boolean => !!product?.finishId;
@@ -90,6 +93,25 @@ export function returnPiecesError(sold: number | null | undefined, returned: num
 export function returnPieces(line: { pieceCount?: number | null; returnedPieces: number }, given: number | null | undefined, wholeLine: boolean): number | null {
   if (given !== null && given !== undefined) return given;
   return wholeLine && line.pieceCount !== null && line.pieceCount !== undefined ? Math.max(0, line.pieceCount - line.returnedPieces) : null;
+}
+
+/**
+ * Pieces each edited line leaves on the bill, summed per product. A line sent
+ * without pieces (an older app) keeps the pieces the bill recorded for that
+ * product, so editing a price there does not lose them. Fills the lines in place.
+ */
+export function editedPieces(lines: { productId: string; pieceCount: number | null }[], before: { productId: string; pieceCount: number | null }[]): Map<string, number> {
+  const recorded = new Map<string, number>();
+  for (const item of before) if (item.pieceCount !== null && item.pieceCount !== undefined) recorded.set(item.productId, (recorded.get(item.productId) ?? 0) + item.pieceCount);
+  const pieces = new Map<string, number>();
+  for (const line of lines) {
+    if (line.pieceCount === null && recorded.has(line.productId)) {
+      line.pieceCount = recorded.get(line.productId)!;
+      recorded.delete(line.productId);
+    }
+    if (line.pieceCount !== null) pieces.set(line.productId, (pieces.get(line.productId) ?? 0) + line.pieceCount);
+  }
+  return pieces;
 }
 
 // ------------------------------------------------------------------ kg account

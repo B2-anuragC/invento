@@ -1,12 +1,12 @@
 import { FilesService } from '../files/files.service.js';
-import { isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargeGstError, chargesGst, discountAmountFor, WALK_IN_EDIT_MESSAGE, discountError, invoiceTaxContext, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE } from '@invento/shared';
+import { editedPieces, isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargeGstError, chargesGst, discountAmountFor, WALK_IN_EDIT_MESSAGE, discountError, invoiceTaxContext, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE } from '@invento/shared';
 import { taxFor, paidAmount, dueDateFor, recordTransactionPayment } from '../common/transaction-accounting.js';
 import { allocateDocumentNumber, assertNotFutureDated, assertSameFinancialYear } from '../common/document-numbers.js';
 import type { CancelTransactionDto, CreateReturnDto, RecordPaymentDto } from '../common/dto/transaction-finance.dto.js';
 import type { EditSaleItemsDto } from './dto/sale.dto.js';
 import { cancelTransaction } from '../common/cancellation.js';
 import { billReturnsInclude, recordReturn, withReturns } from '../common/returns.js';
-import { applyBillEdit, editedPieces } from '../common/bill-edits.js';
+import { applyBillEdit } from '../common/bill-edits.js';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { billNumber, billSummary, BILL_FIELDS, changedFields, changedText } from '../activity/activity-summary.js';
 import { requireBusinessPermission } from '../auth/business-access.js';

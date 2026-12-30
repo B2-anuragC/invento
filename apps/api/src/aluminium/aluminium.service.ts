@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, Prisma, ProductStatus, type AluminiumFinish } from '@prisma/client';
-import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isManualStockMovement, type AluminiumAccount, type AluminiumFinishRecord } from '@invento/shared';
+import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isManualStockMovement, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord } from '@invento/shared';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { money } from '../activity/activity-summary.js';
 import { requireBusinessPermission } from '../auth/business-access.js';
@@ -42,7 +42,7 @@ export class AluminiumService {
   }
 
   /** Changes a finish. A new rate becomes the price of every section that follows it; bills already made keep theirs. */
-  async updateFinish(userId: string, businessId: string, id: string, input: { name?: string; sellingRate?: string; status?: 'ACTIVE' | 'INACTIVE' }): Promise<AluminiumFinishRecord & { sectionsRepriced: number }> {
+  async updateFinish(userId: string, businessId: string, id: string, input: { name?: string; sellingRate?: string; status?: 'ACTIVE' | 'INACTIVE' }): Promise<AluminiumFinishChange> {
     await requireBusinessPermission(this.prisma, userId, businessId, 'pricing.manage');
     const invalid = (input.name === undefined ? '' : finishNameError(input.name)) || (input.sellingRate === undefined ? '' : finishRateError(input.sellingRate));
     if (invalid) throw new BadRequestException(invalid);
@@ -59,17 +59,20 @@ export class AluminiumService {
         throw new ConflictException(`${before.name} still has active sections. Deactivate them first.`);
       }
       const after = await tx.aluminiumFinish.update({ where: { id }, data: { name, sellingRate: input.sellingRate, status: input.status, revision: { increment: 1 } } });
-      const repriced = input.sellingRate === undefined
-        ? 0
-        : (await tx.product.updateMany({ where: { businessId, finishId: id, usesFinishRate: true, sellingPrice: { not: after.sellingRate } }, data: { sellingPrice: after.sellingRate, revision: { increment: 1 } } })).count;
+      const following = input.sellingRate === undefined
+        ? []
+        : (await tx.product.findMany({ where: { businessId, finishId: id, usesFinishRate: true, sellingPrice: { not: after.sellingRate } }, select: { id: true } })).map((product) => product.id);
+      if (following.length) await tx.product.updateMany({ where: { businessId, id: { in: following } }, data: { sellingPrice: after.sellingRate, revision: { increment: 1 } } });
+      // A phone moving its shop to an account needs the new revisions for its later product changes.
+      const repriced = following.length ? await tx.product.findMany({ where: { id: { in: following } }, select: { id: true, revision: true } }) : [];
       const changes = [
         before.name !== after.name ? `renamed to ${after.name}` : '',
         before.sellingRate.equals(after.sellingRate) ? '' : `${money(before.sellingRate)} → ${money(after.sellingRate)} per kg`,
-        repriced ? `${repriced} ${repriced === 1 ? 'section' : 'sections'}` : '',
+        repriced.length ? `${repriced.length} ${repriced.length === 1 ? 'section' : 'sections'}` : '',
         before.status !== after.status ? (after.status === 'ACTIVE' ? 'reactivated' : 'deactivated') : '',
       ].filter(Boolean);
       await recordActivity(tx, () => (changes.length ? { businessId, actorId: userId, action: 'FINISH_UPDATED', entityType: 'product', entityId: id, summary: [before.name, ...changes].join(' · ') } : null));
-      return { ...toFinishRecord(after), sectionsRepriced: repriced };
+      return { ...toFinishRecord(after), repriced };
     });
   }
 

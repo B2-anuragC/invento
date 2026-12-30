@@ -1,5 +1,6 @@
-import { billEditBlockReason, billEditSettlement, NOTHING_RETURNED, returnLineAmounts, returnQuantityError, returnSettlement, sumAmounts, sumQuantities, type DocumentSeries, type ReturnedSoFar } from '@invento/shared';
+import { editedPieces, isAluminiumSection, NOT_A_SECTION_MESSAGE, returnPieces, returnPiecesError, billEditBlockReason, billEditSettlement, NOTHING_RETURNED, returnLineAmounts, returnQuantityError, returnSettlement, sumAmounts, sumQuantities, type DocumentSeries, type ReturnedSoFar } from '@invento/shared';
 
+import { billPieces } from './aluminium';
 import type { CreatePurchaseInput, CreateSaleInput } from './api';
 import { applyLocalMovement, INSUFFICIENT_STOCK, isInsufficientStock } from './local-stock';
 import type { OfflineSnapshot } from './offline-model';
@@ -17,8 +18,8 @@ export type LocalBillContext = { now: string; newId: () => string; allocate: (se
 
 const fail = (message: string, status: number) => Object.assign(new Error(message), { status });
 
-type Line = { id: string; productId: string; quantity: string | number; lineTotal?: string | number; discountAmount?: string | number; taxAmount?: string | number; gstRate?: string | number; unit?: string | null; sellingOptionId?: string | null; stockQuantity?: string | null; returnedQuantity?: string | number; product?: { name?: string; unit?: string } };
-type NoteLine = { id: string; saleItemId?: string; purchaseItemId?: string; productId: string; quantity: string; stockQuantity?: string; lineTotal: string; discountAmount?: string; gstRate: string; taxAmount: string };
+type Line = { id: string; productId: string; quantity: string | number; pieceCount?: number | null; returnedPieceCount?: number; lineTotal?: string | number; discountAmount?: string | number; taxAmount?: string | number; gstRate?: string | number; unit?: string | null; sellingOptionId?: string | null; stockQuantity?: string | null; returnedQuantity?: string | number; product?: { name?: string; unit?: string } };
+type NoteLine = { id: string; saleItemId?: string; purchaseItemId?: string; productId: string; quantity: string; pieceCount?: number; stockQuantity?: string; lineTotal: string; discountAmount?: string; gstRate: string; taxAmount: string };
 type Note = { id: string; requestId: string; documentNumber: string; financialYear: string; documentSeq: number; returnDate: string; subtotal: string; discountTotal?: string; taxTotal: string; total: string; refundAmount: string; refundMethod: string | null; reason: string | null; items: NoteLine[] };
 type Payment = { id: string; amount: string | number; method: string; kind: string; paidAt: string };
 export type LocalBill = { id: string; status?: string; revision?: number; editRequestId?: string | null; editedAt?: string | null; editReason?: string | null; cancelledAt?: string | null; cancelReason?: string | null; chargeGst?: boolean; customer?: { id: string; isWalkIn?: boolean }; supplier?: { id: string }; saleDate?: string; purchaseDate?: string;
@@ -45,8 +46,8 @@ function findBill(snapshot: OfflineSnapshot, kind: BillKind, id: string) {
 }
 
 function product(snapshot: OfflineSnapshot, line: Line) {
-  const record = snapshot.products.find((entry) => entry.id === line.productId) as { name?: string; unit?: string; piecesPerUnit?: number | null } | undefined;
-  return { name: record?.name ?? line.product?.name ?? 'This item', unit: record?.unit ?? line.product?.unit ?? 'PIECE', piecesPerUnit: record?.piecesPerUnit ?? null };
+  const record = snapshot.products.find((entry) => entry.id === line.productId) as { name?: string; unit?: string; piecesPerUnit?: number | null; finishId?: string | null } | undefined;
+  return { isSection: isAluminiumSection(record), name: record?.name ?? line.product?.name ?? 'This item', unit: record?.unit ?? line.product?.unit ?? 'PIECE', piecesPerUnit: record?.piecesPerUnit ?? null };
 }
 
 /**
@@ -89,7 +90,7 @@ function returnedSoFar(bill: LocalBill, kind: BillKind): Map<string, ReturnedSoF
  * DN/…, stock moved back, and the value first reducing what is owed with the
  * rest refunded. A retried request (same requestId) changes nothing.
  */
-export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, billId: string, input: { requestId: string; items: { itemId: string; quantity: string }[]; reason?: string; refundMethod?: string }, context: LocalBillContext): LocalBill {
+export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, billId: string, input: { requestId: string; items: { itemId: string; quantity: string; pieceCount?: number }[]; reason?: string; refundMethod?: string }, context: LocalBillContext): LocalBill {
   const bill = findBill(snapshot, kind, billId);
   for (const record of localBills(snapshot, kind)) {
     if (record.returns?.some((note) => note.requestId === input.requestId)) {
@@ -104,7 +105,7 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
   const returned = returnedSoFar(bill, kind);
   const byId = new Map(bill.items.map((line) => [line.id, line]));
   const seen = new Set<string>();
-  const planned = input.items.map(({ itemId, quantity }) => {
+  const planned = input.items.map(({ itemId, quantity, pieceCount }) => {
     const line = byId.get(itemId);
     if (!line) throw fail('A returned item is not on this bill.', 400);
     if (seen.has(itemId)) throw fail('Each item can appear only once in a return.', 400);
@@ -130,8 +131,13 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
     }
     const stockQuantity = running(after) - running(earlier);
     if (stockQuantity <= 0n) throw fail(`${item.name}: this quantity is too small to return.`, 400);
+    if (pieceCount !== undefined && !item.isSection) throw fail(NOT_A_SECTION_MESSAGE, 400);
+    const returnedPieces = line.returnedPieceCount ?? 0;
+    const pieces = item.isSection ? returnPieces({ pieceCount: line.pieceCount, returnedPieces }, pieceCount, after === soldQ) : null;
+    const piecesProblem = pieces === null ? '' : returnPiecesError(line.pieceCount, returnedPieces, pieces);
+    if (piecesProblem) throw fail(`${item.name}: ${piecesProblem}`, 400);
     const amounts = returnLineAmounts({ quantity: sold, lineTotal: text(line.lineTotal), discountAmount: text(line.discountAmount), taxAmount: text(line.taxAmount) }, before, quantity);
-    return { line, item, quantity, stockQuantity: fromThousandths(stockQuantity), ...amounts };
+    return { line, item, quantity, pieces, stockQuantity: fromThousandths(stockQuantity), ...amounts };
   });
   const subtotal = sumAmounts(planned.map((entry) => entry.lineTotal));
   const discountTotal = sumAmounts(planned.map((entry) => entry.discountAmount));
@@ -150,7 +156,7 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
   // Stock first: a purchase return whose goods are gone changes nothing.
   for (const entry of [...planned].sort((a, b) => a.line.productId.localeCompare(b.line.productId))) {
     try {
-      applyLocalMovement(snapshot, { id: `${noteId}_${entry.line.productId}`, productId: entry.line.productId, type: kind === 'sale' ? 'RETURN_IN' : 'RETURN_OUT', quantity: entry.stockQuantity, unit: entry.item.piecesPerUnit ? 'PIECE' : undefined, note: `${kind === 'sale' ? 'Credit note' : 'Debit note'} ${number.documentNumber}` }, context.now);
+      applyLocalMovement(snapshot, { id: `${noteId}_${entry.line.productId}`, productId: entry.line.productId, type: kind === 'sale' ? 'RETURN_IN' : 'RETURN_OUT', quantity: entry.stockQuantity, ...(entry.pieces === null ? {} : { pieceDelta: kind === 'sale' ? entry.pieces : 0 - entry.pieces }), unit: entry.item.piecesPerUnit ? 'PIECE' : undefined, note: `${kind === 'sale' ? 'Credit note' : 'Debit note'} ${number.documentNumber}` }, context.now);
     } catch (error) {
       if (kind === 'purchase' && isInsufficientStock(error)) throw fail(`Not enough ${entry.item.name} in stock to return: it has already been sold or used.`, 409);
       throw error;
@@ -174,6 +180,7 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
       ...(kind === 'sale' ? { saleItemId: entry.line.id, stockQuantity: entry.stockQuantity, discountAmount: entry.discountAmount } : { purchaseItemId: entry.line.id }),
       productId: entry.line.productId,
       quantity: entry.quantity,
+      ...(entry.pieces === null ? {} : { pieceCount: entry.pieces }),
       lineTotal: entry.lineTotal,
       gstRate: text(entry.line.gstRate),
       taxAmount: entry.taxAmount,
@@ -182,7 +189,10 @@ export function recordLocalReturn(snapshot: OfflineSnapshot, kind: BillKind, bil
   bill.returns = [...(bill.returns ?? []), note];
   bill.returnedTotal = sumAmounts([returnedTotal, total]);
   bill.netTotal = sumAmounts([text(bill.total), `-${bill.returnedTotal}`]);
-  for (const entry of planned) entry.line.returnedQuantity = sumQuantities([quantityText(entry.line.returnedQuantity ?? '0'), entry.quantity]);
+  for (const entry of planned) {
+    entry.line.returnedQuantity = sumQuantities([quantityText(entry.line.returnedQuantity ?? '0'), entry.quantity]);
+    if (entry.line.pieceCount != null) entry.line.returnedPieceCount = (entry.line.returnedPieceCount ?? 0) + (entry.pieces ?? 0);
+  }
   if (refunded) {
     bill.payments = [...(bill.payments ?? []), { id: `return_${noteId}`, amount: settlement.refund, method: refundMethod!, kind: 'REFUND', paidAt: context.now }];
     if (amountPaid !== null) bill.amountPaid = sumAmounts([amountPaid, `-${settlement.refund}`]);
@@ -210,16 +220,25 @@ function heldStock(snapshot: OfflineSnapshot, kind: BillKind, bill: LocalBill): 
   return held;
 }
 
+/** What a new bill's movements hold per product, kept on the bill so an edit or cancellation never depends on the trimmed stock history. */
+export function stockEffectOf(snapshot: OfflineSnapshot, movements: readonly { productId: string; quantity: number }[]): Record<string, string> {
+  const effect = new Map<string, bigint>();
+  for (const { productId, quantity } of movements) effect.set(productId, (effect.get(productId) ?? 0n) + ledgerThousandths(snapshot, productId, quantity));
+  return Object.fromEntries([...effect].map(([productId, value]) => [productId, fromThousandths(value)]));
+}
+
 /** Moves the difference between the stock a bill holds and what it needs now, in product order. */
-function moveStockDifference(snapshot: OfflineSnapshot, kind: BillKind, bill: LocalBill, next: Map<string, bigint>, context: LocalBillContext, note: (more: boolean) => string, short: (name: string) => string) {
+function moveStockDifference(snapshot: OfflineSnapshot, kind: BillKind, bill: LocalBill, next: Map<string, bigint>, nextPieces: Map<string, number>, context: LocalBillContext, note: (more: boolean) => string, short: (name: string) => string) {
   const current = heldStock(snapshot, kind, bill);
-  for (const productId of [...new Set([...current.keys(), ...next.keys()])].sort((a, b) => a.localeCompare(b))) {
+  const currentPieces = billPieces(bill.items);
+  for (const productId of [...new Set([...current.keys(), ...next.keys(), ...currentPieces.keys(), ...nextPieces.keys()])].sort((a, b) => a.localeCompare(b))) {
     const difference = (next.get(productId) ?? 0n) - (current.get(productId) ?? 0n);
-    if (difference === 0n) continue;
-    const more = difference > 0n;
+    const pieces = (nextPieces.get(productId) ?? 0) - (currentPieces.get(productId) ?? 0);
+    if (difference === 0n && !pieces) continue;
+    const more = difference === 0n ? pieces > 0 : difference > 0n;
     const grouped = ledgerSize(snapshot, productId) > 1n || !!(snapshot.products.find((entry) => entry.id === productId) as { piecesPerUnit?: number | null } | undefined)?.piecesPerUnit;
     try {
-      applyLocalMovement(snapshot, { id: `${bill.id}_${context.newId()}`, productId, type: kind === 'sale' ? (more ? 'SALE' : 'RETURN_IN') : more ? 'PURCHASE' : 'RETURN_OUT', quantity: fromThousandths(more ? difference : -difference), unit: grouped ? 'PIECE' : undefined, note: note(more) }, context.now);
+      applyLocalMovement(snapshot, { id: `${bill.id}_${context.newId()}`, productId, type: kind === 'sale' ? (more ? 'SALE' : 'RETURN_IN') : more ? 'PURCHASE' : 'RETURN_OUT', quantity: fromThousandths(difference < 0n ? -difference : difference), ...(pieces ? { pieceDelta: kind === 'sale' ? -pieces : pieces } : {}), unit: grouped ? 'PIECE' : undefined, note: note(more) }, context.now);
     } catch (error) {
       if (isInsufficientStock(error)) throw fail(short((snapshot.products.find((entry) => entry.id === productId) as { name?: string } | undefined)?.name ?? 'this item'), 409);
       throw error;
@@ -257,6 +276,10 @@ export function editLocalBill(snapshot: OfflineSnapshot, kind: BillKind, billId:
     const back = Number(value) / 1000 / Number(ledgerSize(snapshot, productId));
     if (stock && kind === 'sale') stock.quantity = Number(stock.quantity) + back;
   }
+  if (kind === 'sale') for (const [productId, pieces] of billPieces(bill.items)) {
+    const stock = view.inventory.find((entry) => entry.productId === productId);
+    if (stock) stock.pieceCount = (stock.pieceCount ?? 0) + pieces;
+  }
   const own = new Set(bill.items.map((line) => line.productId));
   for (const product of view.products) if (own.has(product.id)) product.status = 'ACTIVE';
   const contactId = kind === 'sale' ? bill.customer?.id : bill.supplier?.id;
@@ -284,13 +307,16 @@ export function editLocalBill(snapshot: OfflineSnapshot, kind: BillKind, billId:
 
   const next = new Map<string, bigint>();
   for (const movement of built.movements) next.set(movement.productId, (next.get(movement.productId) ?? 0n) + ledgerThousandths(snapshot, movement.productId, movement.quantity));
-  moveStockDifference(snapshot, kind, bill, next, context, (more) => (more ? `${kind === 'sale' ? 'Sale' : 'Purchase'} ${bill.id}` : `Edited ${kind} ${bill.id}`), (name) => (kind === 'sale' ? `Not enough ${name} in stock for this change.` : `Not enough ${name} in stock to take off this purchase: it has already been sold or used.`));
+  // Lines sent without pieces keep the pieces the bill recorded, as the server does.
+  const lines = built.record.items.map((line) => ({ productId: line.productId, pieceCount: line.pieceCount ?? null }));
+  const pieces = editedPieces(lines, bill.items.map((line) => ({ productId: line.productId, pieceCount: line.pieceCount ?? null })));
+  moveStockDifference(snapshot, kind, bill, next, pieces, context, (more) => (more ? `${kind === 'sale' ? 'Sale' : 'Purchase'} ${bill.id}` : `Edited ${kind} ${bill.id}`), (name) => (kind === 'sale' ? `Not enough ${name} in stock for this change.` : `Not enough ${name} in stock to take off this purchase: it has already been sold or used.`));
 
   const nextRevision = revision + 1;
   const record = built.record as unknown as Record<string, unknown> & { items: Line[] };
   const fields = ['subtotal', 'taxTotal', 'total', 'chargeGst', ...(kind === 'sale' ? ['discountTotal', 'discountPercent', 'taxType', 'sellerGstin', 'sellerStateCode', 'buyerGstin', 'placeOfSupply'] : [])];
   for (const field of fields) (bill as Record<string, unknown>)[field] = record[field];
-  bill.items = record.items.map((line, index) => ({ ...line, id: `${bill.id}_r${nextRevision}_${index}` }));
+  bill.items = record.items.map((line, index) => ({ ...line, ...(lines[index].pieceCount === null ? {} : { pieceCount: lines[index].pieceCount }), id: `${bill.id}_r${nextRevision}_${index}` }));
   Object.assign(bill, { revision: nextRevision, editedAt: context.now, editReason: reason, editRequestId: input.requestId, netTotal: total });
   if (Number(settlement.refund) > 0) {
     bill.payments = [...(bill.payments ?? []), { id: `edit_${bill.id}_${nextRevision}`, amount: settlement.refund, method: input.refundMethod ?? lastPaymentMethod(bill), kind: 'REFUND', paidAt: context.now }];
@@ -311,7 +337,7 @@ export function cancelLocalBill(snapshot: OfflineSnapshot, kind: BillKind, billI
   if (bill.returns?.length) throw fail('This bill has returns, so it cannot be cancelled. Return the remaining items instead.', 409);
   const reason = input.reason?.trim();
   if (!reason) throw fail('Enter why this bill is cancelled.', 400);
-  moveStockDifference(snapshot, kind, bill, new Map(), context, () => `Cancelled ${kind} ${bill.id}`, () => 'Stock from this purchase has already been sold or used, so the purchase cannot be cancelled.');
+  moveStockDifference(snapshot, kind, bill, new Map(), new Map(), context, () => `Cancelled ${kind} ${bill.id}`, () => 'Stock from this purchase has already been sold or used, so the purchase cannot be cancelled.');
   const paid = bill.amountPaid === null || bill.amountPaid === undefined ? '0.00' : text(bill.amountPaid);
   if (Number(paid) > 0) {
     bill.payments = [...(bill.payments ?? []), { id: `refund_${bill.id}`, amount: sumAmounts([paid]), method: input.refundMethod ?? lastPaymentMethod(bill), kind: 'REFUND', paidAt: context.now }];

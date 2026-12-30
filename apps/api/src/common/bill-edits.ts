@@ -55,25 +55,6 @@ export function stockEditMovements(current: Map<string, Prisma.Decimal>, next: M
   });
 }
 
-/**
- * Pieces each edited line leaves on the bill, summed per product. A line sent
- * without pieces (an older app) keeps the pieces the bill recorded for that
- * product, so editing a price there does not lose them. Fills the lines in place.
- */
-export function editedPieces(lines: { productId: string; pieceCount: number | null }[], before: { productId: string; pieceCount: number | null }[]): Map<string, number> {
-  const recorded = new Map<string, number>();
-  for (const item of before) if (item.pieceCount !== null && item.pieceCount !== undefined) recorded.set(item.productId, (recorded.get(item.productId) ?? 0) + item.pieceCount);
-  const pieces = new Map<string, number>();
-  for (const line of lines) {
-    if (line.pieceCount === null && recorded.has(line.productId)) {
-      line.pieceCount = recorded.get(line.productId)!;
-      recorded.delete(line.productId);
-    }
-    if (line.pieceCount !== null) pieces.set(line.productId, (pieces.get(line.productId) ?? 0) + line.pieceCount);
-  }
-  return pieces;
-}
-
 /** Reads the stock and pieces a bill holds per product from the ledger, inside the caller's transaction. */
 export async function readBillStockEffect(tx: Prisma.TransactionClient, kind: BillKind, businessId: string, id: string) {
   const rows = await tx.inventoryTransaction.findMany({ where: { businessId, note: { in: billStockNotes(kind, id) } }, select: { productId: true, quantity: true, pieceCount: true } });

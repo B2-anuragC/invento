@@ -1,4 +1,4 @@
-import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE, notEnoughStockMessage } from "@invento/shared";
+import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE, notEnoughStockMessage, isAluminiumSection, NOT_A_SECTION_MESSAGE, noPieceCountMessage, PIECE_COUNT_MAX } from "@invento/shared";
 import type {
   CreateSaleInput,
   CreatePurchaseInput,
@@ -25,7 +25,8 @@ import { validDueDate } from "./transaction-accounting";
 
 export type TransactionKind = "sale" | "purchase";
 export type TransactionRecord = SaleRecord | PurchaseRecord;
-export type StockMovement = { productId: string; quantity: number };
+/** `pieces` moves an aluminium section's piece count, signed like the quantity; left out when not recorded. */
+export type StockMovement = { productId: string; quantity: number; pieces?: number };
 export type ProductExpectation = { productId: string; signature: string };
 const scaled = (value: string, digits: number) => {
   const [whole, fraction = ""] = value.split(".");
@@ -104,6 +105,7 @@ export function buildOfflineTransaction(
   // loose pieces), matching the API; purchases keep one line per product.
   const seen = new Set<string>();
   const reserved = new Map<string, number>();
+  const reservedPieces = new Map<string, number>();
   const movements: StockMovement[] = [];
   const expectations: ProductExpectation[] = [];
   let subtotal = 0n,
@@ -166,6 +168,11 @@ export function buildOfflineTransaction(
       !Number.isInteger(Number(line.quantity))
     )
       throw new Error("Enter a whole number of pieces or selling options.");
+    const pieces = line.pieceCount ?? undefined;
+    if (pieces !== undefined) {
+      if (!isAluminiumSection(product)) throw new Error(NOT_A_SECTION_MESSAGE);
+      if (!Number.isInteger(pieces) || pieces < 0 || pieces > PIECE_COUNT_MAX) throw new Error("Enter pieces as a whole number.");
+    }
     let stockQuantity = Number(line.quantity);
     if (sale) {
       if (
@@ -187,12 +194,12 @@ export function buildOfflineTransaction(
           (conversion.perOption ? 1 : Number(option?.quantity ?? 1)) *
           conversion.numerator) /
         conversion.denominator;
-      const pieces =
+      const wholePieces =
         movement *
         (conversion.unit === "PIECE" ? 1 : (product.piecesPerUnit ?? 1));
       if (
         (product.piecesPerUnit || product.unit === "PIECE") &&
-        Math.abs(pieces - Math.round(pieces)) > 1e-8
+        Math.abs(wholePieces - Math.round(wholePieces)) > 1e-8
       )
         throw new Error("Quantity must represent whole pieces.");
       if (Math.abs(movement * 1000 - Math.round(movement * 1000)) > 1e-7)
@@ -214,6 +221,17 @@ export function buildOfflineTransaction(
           { code: INSUFFICIENT_STOCK, productName: product.name },
         );
       reserved.set(product.id, alreadyReserved + stockQuantity);
+      if (pieces) {
+        const inStock = view.inventory.find((entry) => entry.productId === product.id)?.pieceCount ?? null;
+        if (inStock === null) throw new Error(noPieceCountMessage(product.name));
+        const left = Math.max(0, inStock - (reservedPieces.get(product.id) ?? 0));
+        if (pieces > left)
+          throw Object.assign(
+            new Error(notEnoughStockMessage(product.name, `${left} ${left === 1 ? "piece" : "pieces"}`)),
+            { code: INSUFFICIENT_STOCK, productName: product.name },
+          );
+        reservedPieces.set(product.id, (reservedPieces.get(product.id) ?? 0) + pieces);
+      }
     } else if (
       product.piecesPerUnit &&
       Math.abs(
@@ -225,6 +243,7 @@ export function buildOfflineTransaction(
     movements.push({
       productId: product.id,
       quantity: stockQuantity * (sale ? -1 : 1),
+      ...(pieces === undefined ? {} : { pieces: sale ? 0 - pieces : pieces }),
     });
     expectations.push({
       productId: product.id,
@@ -242,6 +261,7 @@ export function buildOfflineTransaction(
       id: `${id}_${index}`,
       productId: product.id,
       quantity: line.quantity,
+      ...(pieces === undefined ? {} : { pieceCount: pieces }),
       unit,
       ...(sale
         ? {

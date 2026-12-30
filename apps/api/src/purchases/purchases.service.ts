@@ -25,8 +25,8 @@ import {
   ProductStatus,
   SupplierStatus,
 } from '@prisma/client';
-import { isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargesGst, lineGstRate } from '@invento/shared';
-import { applyBillEdit, editedPieces } from '../common/bill-edits.js';
+import { editedPieces, isAluminiumSection, NOT_A_SECTION_MESSAGE, billEditBlockReason, chargesGst, lineGstRate } from '@invento/shared';
+import { applyBillEdit } from '../common/bill-edits.js';
 import type { EditPurchaseItemsDto } from './dto/purchase.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';

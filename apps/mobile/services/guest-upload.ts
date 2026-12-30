@@ -69,6 +69,7 @@ export function prepareRequest(entry: GuestJournalEntry, state: GuestUploadState
   if (entry.path === '/inventory/adjustments' && body) {
     // The account's stock is the phone's after the same steps; a count is not checked again.
     delete body.expectedQuantity;
+    delete body.expectedPieceCount;
     return { method: 'POST', path: entry.path, body };
   }
   if ((entry.path === '/sales' || entry.path === '/purchases') && body) {
@@ -124,6 +125,11 @@ export function recordResponse(entry: GuestJournalEntry, response: unknown, stat
     const saved = (record?.record ?? null) as { revision?: number } | null;
     const entityId = String((entry.body as { entityId?: string }).entityId);
     if (typeof saved?.revision === 'number') state.revisions[entityId] = saved.revision;
+    return;
+  }
+  if (entry.path.startsWith('/aluminium/finishes/')) {
+    // A new rate changes the products that follow it: their later updates need the account's revisions.
+    for (const product of (record?.repriced ?? []) as { id: string; revision: number }[]) state.revisions[product.id] = product.revision;
     return;
   }
   const bill = record as UploadedBill | null;
@@ -241,6 +247,7 @@ export function stepLabel(entry: GuestJournalEntry): string {
     const entity = (entry.body as { entity?: string } | undefined)?.entity;
     return entity === 'products' ? 'Products' : entity === 'customers' ? 'Customers' : entity === 'suppliers' ? 'Suppliers' : 'Opening stock';
   }
+  if (entry.path.startsWith('/aluminium/')) return 'Aluminium finishes';
   if (entry.path === '/inventory/adjustments') return 'Stock adjustments';
   if (entry.path.endsWith('/payments')) return 'Payments';
   if (entry.path.endsWith('/returns')) return kindOf(entry.path) === 'sale' ? 'Credit notes' : 'Debit notes';

@@ -111,7 +111,7 @@ describe.runIf(process.env.RUN_DATABASE_TESTS === '1')('Aluminium sections (Post
     const before = (await api('get', `/products/${topSilver}`)).body.data;
     expect(before.sellingPrice).toBe('280');
     const changed = (await api('patch', `/aluminium/finishes/${silver}`).send({ sellingRate: '295.50' }).expect(200)).body.data;
-    expect(changed).toMatchObject({ sellingRate: '295.50', sectionsRepriced: 1 });
+    expect(changed).toMatchObject({ sellingRate: '295.50', repriced: [{ id: topSilver, revision: before.revision + 1 }] });
     const price = async (id: string) => (await api('get', `/products/${id}`)).body.data;
     expect(await price(topSilver)).toMatchObject({ sellingPrice: '295.5', revision: before.revision + 1 });
     expect((await price(special)).sellingPrice).toBe('305');

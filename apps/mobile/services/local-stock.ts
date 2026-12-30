@@ -1,4 +1,4 @@
-import { noOpeningStockMessage, notEnoughStockMessage, type StockAdjustmentRequest } from '@invento/shared';
+import { isAluminiumSection, noOpeningStockMessage, noPieceCountMessage, NOT_A_SECTION_MESSAGE, notEnoughStockMessage, PIECE_COUNT_MAX, type StockAdjustmentRequest } from '@invento/shared';
 
 import type { OfflineSnapshot } from './offline-model';
 
@@ -25,16 +25,20 @@ function thousandths(value: string | number): number | null {
 }
 const fromThousandths = (value: number) => `${Math.trunc(value / 1000)}${value % 1000 ? `.${String(value % 1000).padStart(3, '0').replace(/0+$/, '')}` : ''}`;
 
-type LocalProduct = { id: string; name?: string; unit: string; piecesPerUnit?: number | null };
+type LocalProduct = { id: string; finishId?: string | null; name?: string; unit: string; piecesPerUnit?: number | null };
 
 /** A stock movement on the device, in the product's unit or in pieces (`unit: 'PIECE'`) for a grouped product. */
-export type LocalMovementInput = { id: string; productId: string; type: string; quantity: string; unit?: string; note?: string | null; expectedQuantity?: string };
+export type LocalMovementInput = { id: string; productId: string; type: string; quantity: string; unit?: string; note?: string | null; expectedQuantity?: string;
+  /** Aluminium sections: pieces put in, or taken out when negative. The quantity may then be 0. */
+  pieceDelta?: number; expectedPieceCount?: number };
 
 /** Applies a stock adjustment to the device snapshot and returns the stock movement, as the server would. */
 export function applyLocalAdjustment(snapshot: OfflineSnapshot, input: StockAdjustmentRequest & { id: string }, now: string) {
-  if (!snapshot.products.some((record) => record.id === input.productId)) throw invalid('Product not found.', 404);
+  const product = snapshot.products.find((record) => record.id === input.productId) as LocalProduct | undefined;
+  if (!product) throw invalid('Product not found.', 404);
+  if (input.pieceDelta !== undefined && !isAluminiumSection(product)) throw invalid(NOT_A_SECTION_MESSAGE);
   if (!adjustmentTypes.has(input.type)) throw invalid('Choose a valid adjustment type.', 422);
-  if (thousandths(input.quantity) === 0) throw invalid('Adjustment quantity must be greater than zero.');
+  if (thousandths(input.quantity) === 0 && input.pieceDelta === undefined) throw invalid('Adjustment quantity must be greater than zero.');
   return applyLocalMovement(snapshot, input, now);
 }
 
@@ -42,8 +46,9 @@ export function applyLocalAdjustment(snapshot: OfflineSnapshot, input: StockAdju
 export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMovementInput, now: string) {
   const product = snapshot.products.find((record) => record.id === input.productId) as LocalProduct | undefined;
   if (!product) throw invalid('Product not found.', 404);
+  if (input.pieceDelta !== undefined && (!Number.isInteger(input.pieceDelta) || Math.abs(input.pieceDelta) > PIECE_COUNT_MAX)) throw invalid('Pieces must be a whole number.');
   const amount = thousandths(input.quantity);
-  if (amount === null || amount === 0) throw invalid(QUANTITY_RULE);
+  if (amount === null || (amount === 0 && input.pieceDelta === undefined)) throw invalid(QUANTITY_RULE);
   const size = product.piecesPerUnit || null;
   if (input.unit !== undefined && input.unit !== product.unit && !(input.unit === 'PIECE' && size)) throw invalid('Unsupported inventory movement unit for this product.');
   const stock = snapshot.inventory.find((record) => record.productId === product.id);
@@ -65,6 +70,9 @@ export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMoveme
     }
   }
 
+  const pieces = (stock as { pieceCount?: number | null }).pieceCount ?? null;
+  if (input.expectedPieceCount !== undefined && (pieces ?? 0) !== input.expectedPieceCount) throw invalid(`Stock changed while you were counting: it is now ${pieces ?? 0} pieces. Check the count and try again.`, 409);
+
   const signed = inflow.has(input.type) ? delta : -delta;
   const after = current + signed;
   if (after < 0) {
@@ -74,9 +82,17 @@ export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMoveme
   }
   if ((size ? after / size : after / scale) > 999999999.999) throw invalid('Inventory balance exceeds the supported stock quantity.');
 
+  const piecesAfter = input.pieceDelta === undefined ? pieces : (pieces ?? 0) + input.pieceDelta;
+  if (input.pieceDelta !== undefined && piecesAfter! < 0) {
+    if (pieces === null) throw invalid(noPieceCountMessage(product.name ?? 'This product'));
+    throw Object.assign(invalid(notEnoughStockMessage(product.name ?? 'this product', `${pieces} ${pieces === 1 ? 'piece' : 'pieces'}`)), { code: INSUFFICIENT_STOCK });
+  }
+  if ((piecesAfter ?? 0) > PIECE_COUNT_MAX) throw invalid('The pieces in stock exceed the supported number.');
+
   // The device keeps stock in the product's unit, as the server shows it.
   const toUnit = (value: number) => (size ? value / size : value / 1000);
   stock.quantity = toUnit(after);
+  if (input.pieceDelta !== undefined) stock.pieceCount = piecesAfter;
   (stock as { updatedAt?: string }).updatedAt = now;
   const movement = {
     id: input.id,
@@ -85,6 +101,7 @@ export function applyLocalMovement(snapshot: OfflineSnapshot, input: LocalMoveme
     type: input.type,
     quantity: toUnit(signed),
     balanceAfter: toUnit(after),
+    ...(input.pieceDelta === undefined ? {} : { pieceCount: input.pieceDelta, pieceBalanceAfter: piecesAfter }),
     note: input.note?.trim() || null,
     createdAt: now,
   };

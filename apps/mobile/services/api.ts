@@ -1,6 +1,6 @@
 import { randomUUID } from 'expo-crypto';
 import type { PurchaseEditInput, SaleEditInput } from './bill-edit';
-import { DEFAULT_ROLE_PERMISSIONS, PASSWORD_RULE_MESSAGE, permissionDeniedMessage, planStockAdjustment, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
+import { DEFAULT_ROLE_PERMISSIONS, PASSWORD_RULE_MESSAGE, permissionDeniedMessage, planStockAdjustment, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord, type EffectiveAccess, type Permission, type GstTaxType, type StockAdjustmentInput } from '@invento/shared';
 import { isDeviceOnly, LOCAL_ONLY } from './runtime-mode';
 import { deleteLocalBusiness, deleteLocalDatabase, guestJournal, localRequest, localSession } from './local-api';
 import { newUploadState, uploadDifferences, uploadGuestJournal, uploadSummary, type GuestUploadState } from './guest-upload';
@@ -95,6 +95,10 @@ export type ProductRecord = {
   purchasePrice?: string | null;
   sellingPrice: string;
   minimumStock: string;
+  /** Aluminium sections: the finish and the section's name; the price follows the finish's rate when usesFinishRate. */
+  finishId?: string | null;
+  section?: string | null;
+  usesFinishRate?: boolean;
   status: string;
   createdAt: string;
   updatedAt: string;
@@ -117,6 +121,10 @@ export type ProductInput = {
   purchasePrice: string;
   sellingPrice: string;
   minimumStock: string;
+  /** Null makes an aluminium section a plain product again. */
+  finishId?: string | null;
+  section?: string | null;
+  usesFinishRate?: boolean;
 };
 
 export type CustomerRecord = {
@@ -140,6 +148,8 @@ export type CustomerRecord = {
 export type InventoryRecord = {
   productId: string;
   quantity: string | number;
+  /** Aluminium sections: pieces (lengths) in stock; null until counted. */
+  pieceCount?: number | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   product?: Pick<ProductRecord, 'id' | 'name' | 'sku' | 'unit' | 'status'>;
@@ -151,13 +161,16 @@ export type InventoryTransactionRecord = {
   type: string;
   quantity: string | number;
   balanceAfter: string | number;
+  /** Aluminium sections: pieces moved (signed) and left; null when not recorded. */
+  pieceCount?: number | null;
+  pieceBalanceAfter?: number | null;
   note?: string | null;
   createdAt: string;
 };
 
 export type PaymentRecord = { id: string; amount: string | number; method: string; kind: string; paidAt: string };
 /** A line of a credit note (sales return) or debit note (purchase return). Amounts are missing on debit notes for roles that cannot see purchase prices. */
-export type ReturnNoteItem = { id: string; saleItemId?: string; purchaseItemId?: string; productId: string; quantity: string | number; lineTotal?: string | number; discountAmount?: string | number; gstRate?: string | number; taxAmount?: string | number };
+export type ReturnNoteItem = { id: string; saleItemId?: string; purchaseItemId?: string; productId: string; quantity: string | number; pieceCount?: number | null; lineTotal?: string | number; discountAmount?: string | number; gstRate?: string | number; taxAmount?: string | number };
 /** A credit note (sale) or debit note (purchase): goods that came back, numbered CN/… or DN/…. */
 export type ReturnNoteRecord = { id: string; documentNumber: string; returnDate: string; subtotal?: string | number; discountTotal?: string | number; taxTotal?: string | number; total?: string | number; refundAmount?: string | number; refundMethod?: string | null; reason?: string | null; items: ReturnNoteItem[] };
 /** What returns did to a bill: the bill keeps its lines and total; these give what went back. */
@@ -203,7 +216,7 @@ export type SaleRecord = BillReturns & {
   paymentMethod: string;
   note?: string | null;
   customer: { id: string; name: string; phone?: string | null; address?: string | null; isWalkIn?: boolean };
-  items: Array<{ id: string; productId: string; unit?: string | null; sellingOptionId?: string | null; optionName?: string | null; unitsPerOption?: string | number; quantity: string | number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; sellingPrice: string | number; returnedQuantity?: string | number; product?: { name: string; sku: string; unit: string } }>;
+  items: Array<{ id: string; productId: string; unit?: string | null; sellingOptionId?: string | null; optionName?: string | null; unitsPerOption?: string | number; quantity: string | number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; sellingPrice: string | number; returnedQuantity?: string | number; pieceCount?: number | null; returnedPieceCount?: number; product?: { name: string; sku: string; unit: string } }>;
 };
 
 export type CreateSaleInput = {
@@ -220,7 +233,7 @@ export type CreateSaleInput = {
   customerId: string;
   paymentMethod: 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'OTHER';
   saleDate: string;
-  items: Array<{ productId: string; unit?: string; sellingOptionId?: string; quantity: string; sellingPrice: string }>;
+  items: Array<{ productId: string; unit?: string; sellingOptionId?: string; quantity: string; pieceCount?: number; sellingPrice: string }>;
 };
 
 export type SupplierRecord = {
@@ -272,7 +285,7 @@ export type PurchaseRecord = BillReturns & {
   note?: string | null;
   total?: string | number;
   supplier: { id: string; name: string; phone?: string | null; address?: string | null };
-  items: Array<{ id: string; productId: string; quantity: string | number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; purchasePrice?: string | number; returnedQuantity?: string | number; product?: { name: string; sku: string; unit: string } }>;
+  items: Array<{ id: string; productId: string; quantity: string | number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; purchasePrice?: string | number; returnedQuantity?: string | number; pieceCount?: number | null; returnedPieceCount?: number; product?: { name: string; sku: string; unit: string } }>;
 };
 
 export type BusinessUserRecord = {
@@ -296,7 +309,7 @@ export type PricingAccess = {
 };
 
 export type InventoryActivityRecord = InventoryTransactionRecord & {
-  product: Pick<ProductRecord, 'id' | 'name' | 'sku' | 'unit'>;
+  product: Pick<ProductRecord, 'id' | 'name' | 'sku' | 'unit'> & { finishId?: string | null };
 };
 
 export type CreatePurchaseInput = {
@@ -311,7 +324,7 @@ export type CreatePurchaseInput = {
   supplierId: string;
   purchaseDate: string;
   invoiceNumber?: string;
-  items: Array<{ productId: string; quantity: string; purchasePrice: string }>;
+  items: Array<{ productId: string; quantity: string; pieceCount?: number; purchasePrice: string }>;
 };
 
 export type BusinessMembership = {
@@ -818,16 +831,60 @@ export async function fetchProductTransactions(
   );
 }
 
+const NEEDS_CONNECTION = 'needs a connection. Try again when you are online.';
+/** Runs an aluminium request that needs the server (or this device's own shop), saying plainly when it cannot. */
+async function aluminiumRequest<T>(session: AppSession, path: string, options: RequestInit, what: string): Promise<T> {
+  // Changes still waiting on this phone go first, so the server works with the same sections and stock.
+  if (nativeOffline) await syncOffline(session, true).catch(() => undefined);
+  try {
+    return await request<T>(path, options, session);
+  } catch (error) {
+    if (isServerUnreachable(error)) throw new Error(`${what} ${NEEDS_CONNECTION}`);
+    if (error instanceof ApiError && error.status === 404 && /^Cannot /.test(error.message)) throw new Error('The server does not have aluminium sections yet. Update it, then try again.');
+    throw error;
+  }
+}
+
+/** The shop's aluminium finishes with their rates per kg, in the shop's order. */
+export async function fetchFinishes(session: AppSession): Promise<AluminiumFinishRecord[]> {
+  await assertClientPermission(session, 'products.view');
+  const finishes = nativeOffline ? (await offlineView(session)).aluminiumFinishes ?? [] : await request<AluminiumFinishRecord[]>('/aluminium/finishes', { method: 'GET' }, session);
+  return [...finishes].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+}
+
+export async function createFinish(session: AppSession, input: { id: string; name: string; sellingRate: string }): Promise<AluminiumFinishRecord> {
+  await assertClientPermission(session, 'pricing.manage');
+  const finish = await aluminiumRequest<AluminiumFinishRecord>(session, '/aluminium/finishes', { method: 'POST', body: JSON.stringify(input) }, 'Adding a finish');
+  if (nativeOffline) await refreshOfflineSnapshot(session);
+  return finish;
+}
+
+/** Changes a finish; a new rate becomes the price of every section that follows it. */
+export async function updateFinish(session: AppSession, id: string, input: { name?: string; sellingRate?: string; status?: 'ACTIVE' | 'INACTIVE' }): Promise<AluminiumFinishChange> {
+  await assertClientPermission(session, 'pricing.manage');
+  const finish = await aluminiumRequest<AluminiumFinishChange>(session, `/aluminium/finishes/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, 'Changing a finish');
+  if (nativeOffline) await refreshOfflineSnapshot(session);
+  return finish;
+}
+
+/** The kg account for a range of India days. The phone holds only recent stock history, so it comes from the server. */
+export async function fetchAluminiumAccount(session: AppSession, range: { from: string; to: string }): Promise<AluminiumAccount> {
+  await assertClientPermission(session, 'inventory.view');
+  return aluminiumRequest<AluminiumAccount>(session, `/aluminium/account?from=${range.from}&to=${range.to}`, { method: 'GET' }, 'The kg account');
+}
+
 export async function recordOpeningStock(
   session: AppSession,
   productId: string,
   quantity: string,
+  /** Aluminium sections: pieces in the opening stock. */
+  pieceCount?: number,
 ): Promise<InventoryRecord> {
   await assertClientPermission(session, 'inventory.adjust');
-  if (nativeOffline) return saveOfflineOpening(session, productId, quantity);
+  if (nativeOffline) return saveOfflineOpening(session, productId, quantity, pieceCount);
   return request<InventoryRecord>('/inventory/opening-stock', {
     method: 'POST',
-    body: JSON.stringify({ productId, quantity }),
+    body: JSON.stringify({ productId, quantity, pieceCount }),
   }, session);
 }
 
@@ -1111,7 +1168,7 @@ export async function fetchBillForReturn(session: AppSession, kind: 'sale' | 'pu
  * server moves the stock and settles the value. It needs a connection; the
  * device copy is refreshed afterwards. A retry with the same requestId is safe.
  */
-export async function recordBillReturn(session: AppSession, kind: 'sale' | 'purchase', id: string, input: { requestId: string; items: { itemId: string; quantity: string }[]; reason?: string; refundMethod?: string }): Promise<SaleRecord | PurchaseRecord> {
+export async function recordBillReturn(session: AppSession, kind: 'sale' | 'purchase', id: string, input: { requestId: string; items: { itemId: string; quantity: string; pieceCount?: number }[]; reason?: string; refundMethod?: string }): Promise<SaleRecord | PurchaseRecord> {
   await assertClientPermission(session, kind === 'sale' ? 'sales.return' : 'purchases.return');
   if (nativeOffline) return offlineBillAction(session, kind, id, kind === 'sale' ? 'sales.return' : 'purchases.return', (view) => planBillReturn(view, kind, id, input));
   if (id.startsWith('local_')) throw new Error('Wait for this bill to sync before returning items.');
@@ -1171,23 +1228,24 @@ export async function editBillItems(session: AppSession, kind: 'sale' | 'purchas
  * refuses it if stock moves before it is saved. Changes still waiting to sync
  * on this phone go first, so a counted sale is not taken off twice.
  */
-export async function adjustStock(session: AppSession, input: Omit<StockAdjustmentInput, 'currentStock'>) {
+export async function adjustStock(session: AppSession, input: Omit<StockAdjustmentInput, 'currentStock' | 'currentPieces'> & { isSection?: boolean }) {
   await assertClientPermission(session, 'inventory.adjust');
+  const { isSection, ...typed } = input;
   // One id per adjustment: the server applies a repeat of it (a retry after a lost response) only once.
   const requestId = randomUUID();
   if (nativeOffline) {
     // Worked out from the phone's stock and sent with the next sync; a count the server finds out of date is refused there.
     let planned: ReturnType<typeof planAdjustment> | undefined;
-    try { await saveOfflineAction(session, 'inventory.adjust', (view) => { planned = planAdjustment(view, input, requestId); return planned.action; }); }
+    try { await saveOfflineAction(session, 'inventory.adjust', (view) => { planned = planAdjustment(view, typed, requestId); return planned.action; }); }
     catch (error) { throw new ApiError(error instanceof Error ? error.message : 'Could not adjust the stock on this device.', 422); }
     const { plan } = planned!;
-    const movement = { id: `local_${Date.now()}`, productId: input.productId, type: plan.request.type, quantity: Math.abs(plan.change), balanceAfter: plan.after, note: plan.request.note ?? null, createdAt: new Date().toISOString() } as unknown as InventoryTransactionRecord;
+    const movement = { id: `local_${Date.now()}`, productId: input.productId, type: plan.request.type, quantity: Math.abs(plan.change), balanceAfter: plan.after, ...(plan.pieces ? { pieceCount: plan.pieces.change, pieceBalanceAfter: plan.pieces.after } : {}), note: plan.request.note ?? null, createdAt: new Date().toISOString() } as unknown as InventoryTransactionRecord;
     return { plan, movement };
   }
   try {
     const stock = await request<InventoryRecord>(`/products/${encodeURIComponent(input.productId)}/stock`, { method: 'GET' }, session);
     if (stock.createdAt === null) throw new Error('Record the opening stock for this product first, on its product page.');
-    const plan = planStockAdjustment({ ...input, currentStock: stock.quantity });
+    const plan = planStockAdjustment({ ...typed, currentStock: stock.quantity, ...(isSection ? { currentPieces: stock.pieceCount ?? null } : {}) });
     if (!plan.ok) throw new Error(plan.error);
     const movement = await request<InventoryTransactionRecord>('/inventory/adjustments', { method: 'POST', body: JSON.stringify({ ...plan.request, requestId }) }, session);
     return { plan, movement };
