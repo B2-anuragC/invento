@@ -1,4 +1,4 @@
-import { chargesGst } from '@invento/shared';
+import { chargesGst, piecesSuffix } from '@invento/shared';
 
 import { formatDate, formatMoney } from './format';
 import { taxTotalRows, type SaleGstDetails } from './gst';
@@ -20,7 +20,7 @@ export type ReceiptTextSource = {
   netTotal?: string | number;
   status?: string;
   paymentMethod?: string;
-  items: { name: string; quantity: number; label: string; price?: number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number }[];
+  items: { name: string; quantity: number; pieceCount?: number | null; label: string; price?: number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number }[];
 };
 
 /**
@@ -37,7 +37,7 @@ export function receiptShareText(data: ReceiptTextSource, heading: { title: stri
     ...(data.gst?.sellerGstin ? [`GSTIN ${data.gst.sellerGstin}`] : []),
     formatDate(data.date),
     `${data.kind === 'sale' ? 'Customer' : 'Supplier'}: ${data.contact}${data.gst?.buyerGstin ? ` · GSTIN ${data.gst.buyerGstin}` : ''}`,
-    ...data.items.map((item) => `${item.name} · ${item.quantity} ${item.label}${item.price == null ? '' : ` × ${money(item.price)} = ${money(Number((item.quantity * item.price).toFixed(2)))}`}`),
+    ...data.items.map((item) => `${item.name} · ${item.quantity} ${item.label}${piecesSuffix(item.pieceCount)}${item.price == null ? '' : ` × ${money(item.price)} = ${money(Number((item.quantity * item.price).toFixed(2)))}`}`),
     `Subtotal: ${data.subtotal == null ? 'Restricted' : money(Number(data.subtotal))}`,
     ...(Number(data.discountTotal ?? 0) > 0 ? [`Discount: −${money(Number(data.discountTotal))}`] : []),
     ...gstRows,

@@ -3,6 +3,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, Sc
 import { Ionicons } from '@/components/ui/icon';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChargeGstSwitch } from './charge-gst-switch';
+import { PiecesField } from './pieces-field';
 import { TransactionFinanceFields } from './transaction-finance-fields';
 import { formatUnitLabel } from './invento-ui';
 import { appSession, editBillItems, fetchProduct, fetchProducts, fetchReceiptShop, fetchSuppliers, type BusinessDetails, type ProductRecord, type PurchaseRecord, type SaleRecord, type SupplierRecord } from '@/services/api';
@@ -163,6 +164,7 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
                 {option ? <Text style={[styles.input, styles.fixed]}>{formatMoney(Number(option.sellingPrice))}</Text> : <TextInput accessibilityLabel={`Price of ${product?.name ?? 'item'}`} value={line.price} editable={!busy} keyboardType="decimal-pad" onChangeText={(value) => { if (/^\d{0,10}(?:[.,]\d{0,2})?$/.test(value)) editLine(index, { price: value.replace(',', '.') }); }} style={[styles.input, tried && lineError ? styles.invalid : null]} />}
               </View>
             </View>
+            {product?.finishId ? <PiecesField name={product.name} value={line.pieces ?? ''} disabled={busy} onChange={(value) => editLine(index, { pieces: value === '' && record.items.some((item) => item.productId === line.productId && item.pieceCount == null) ? undefined : value })} style={{ marginTop: 0 }} /> : null}
             {option ? <Text style={styles.meta}>Selling options are charged at their current price.</Text> : null}
             {lineError && (tried || line.quantity !== '') ? <Text style={styles.error}>{lineError}</Text> : null}
           </View>;

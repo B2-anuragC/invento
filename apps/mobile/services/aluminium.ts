@@ -1,4 +1,4 @@
-import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isAluminiumSection, isManualStockMovement, sectionProductError, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord } from '@invento/shared';
+import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isAluminiumSection, isManualStockMovement, noPieceCountMessage, pieceCountError, piecesText, sectionProductError, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord } from '@invento/shared';
 
 import type { InventoryRecord, ProductRecord, PurchaseRecord, SaleRecord } from './api';
 import type { OfflineSnapshot } from './offline-model';
@@ -99,3 +99,22 @@ export function localAluminiumAccount(snapshot: OfflineSnapshot, range: { from: 
     access: { cost: true, sales: true },
   });
 }
+
+/** What is wrong with the pieces typed on a bill line, or ''. Only aluminium sections have pieces. */
+export function linePiecesError(product: SectionInput | undefined, typed: string | undefined, optional = false): string {
+  return isAluminiumSection(product) ? pieceCountError(typed ?? '', optional) : '';
+}
+
+/** The same for a sale, which cannot take more pieces than are in stock (null when they were never counted). */
+export function salePiecesError(product: SectionInput & { name: string }, typed: string | undefined, inStock: number | null | undefined): string {
+  const problem = linePiecesError(product, typed);
+  if (problem || !isAluminiumSection(product) || !Number(typed)) return problem;
+  if (inStock === null || inStock === undefined) return noPieceCountMessage(product.name);
+  return Number(typed) > inStock ? `Only ${piecesText(inStock)} available.` : '';
+}
+
+/** The pieces to send for a bill line; nothing for other products. */
+export const linePieces = (product: SectionInput | undefined, typed: string | undefined): { pieceCount?: number } => (isAluminiumSection(product) && typed?.trim() ? { pieceCount: Number(typed) } : {});
+
+/** Pieces in stock per product, for the forms that sell them. */
+export const pieceStock = (inventory: readonly InventoryRecord[]): Record<string, number | null> => Object.fromEntries(inventory.map((record) => [record.productId, record.pieceCount ?? null]));

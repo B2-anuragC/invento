@@ -139,6 +139,7 @@ export function clientRoutePermissions(path: string): Permission[] {
         purchases: ["purchases.view"],
         people: ["customers.view", "suppliers.view"],
         inventory: ["inventory.view"],
+        aluminium: ["inventory.view"],
         activity: ["sales.view", "purchases.view"],
       } as Record<string, Permission[]>
     )[tab || ""] ?? (path === "/" ? ["reports.view"] : [])

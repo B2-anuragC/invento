@@ -5,7 +5,8 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { RefreshingNote, StickyBarList, cardCellStyle } from '@/components/listing-layout';
 
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
-import { appSession, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
+import type { AluminiumFinishRecord } from '@invento/shared';
+import { appSession, fetchFinishes, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
 import { formatMoney, formatQuantity } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { stockValue } from '@/services/stock-value';
@@ -15,6 +16,9 @@ type StockItem = {
   id: string;
   name: string;
   quantity: number;
+  /** Aluminium sections: pieces in stock and the finish. */
+  pieces: number | null;
+  finishId: string | null;
   /** No stock record yet: opening stock was never recorded. */
   notSetUp: boolean;
   minimumStock: number;
@@ -25,6 +29,8 @@ export default function InventoryScreen() {
   const router = useRouter();
   const { can } = usePermissions();
   const [filter, setFilter] = useState<'All' | 'Low stock' | 'Out of stock'>('All');
+  const [finishes, setFinishes] = useState<AluminiumFinishRecord[]>([]);
+  const [finishId, setFinishId] = useState('');
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [inventory, setInventory] = useState<Record<string, InventoryRecord>>({});
   const [search, setSearch] = useState('');
@@ -47,12 +53,17 @@ export default function InventoryScreen() {
     setLoading(true);
     setError('');
     try {
-      const [productData, inventoryData] = await Promise.all([
+      const [productData, inventoryData, finishData] = await Promise.all([
         fetchProducts(session, { status: 'ACTIVE' }),
         fetchInventory(session),
+        // Only for the finish filter; stock still shows without it.
+        fetchFinishes(session).catch(() => []),
       ]);
       if (requestId.current !== currentRequestId) return;
       setProducts(productData);
+      const active = finishData.filter((finish) => productData.some((product) => product.finishId === finish.id));
+      setFinishes(active);
+      setFinishId((current) => active.some((finish) => finish.id === current) ? current : '');
       setInventory(inventoryData.reduce<Record<string, InventoryRecord>>((balances, item) => {
         balances[item.productId] = item;
         return balances;
@@ -81,6 +92,8 @@ export default function InventoryScreen() {
     id: product.id,
     name: product.name,
     quantity: Number(inventory[product.id]?.quantity ?? 0),
+    pieces: product.finishId ? inventory[product.id]?.pieceCount ?? null : null,
+    finishId: product.finishId ?? null,
     notSetUp: !inventory[product.id],
     minimumStock: Number(product.minimumStock),
     unit: product.unit,
@@ -95,12 +108,13 @@ export default function InventoryScreen() {
   const filteredStockItems = useMemo(() => stockItems.filter((item) => {
     if (filter === 'Low stock' && !(item.quantity > 0 && item.quantity < item.minimumStock)) return false;
     if (filter === 'Out of stock' && item.quantity > 0) return false;
+    if (finishId && item.finishId !== finishId) return false;
     if (!query) return true;
     return (
       item.name.toLowerCase().includes(query) ||
       formatUnitLabel(item.unit).includes(query)
     );
-  }), [stockItems, filter, query]);
+  }), [stockItems, filter, finishId, query]);
 
   const canViewPricing = can('pricing.view');
   const value = useMemo(() => stockValue(products, Object.values(inventory), canViewPricing), [products, inventory, canViewPricing]);
@@ -108,13 +122,16 @@ export default function InventoryScreen() {
   const reorderCount = useMemo(() => stockItems.filter((item) => item.quantity <= 0 || item.quantity < item.minimumStock).length, [stockItems]);
 
   const emptyText = !loading && !error && filteredStockItems.length === 0
-    ? (search || filter !== 'All' ? 'No items match these filters.' : 'No active products yet. Add a product from your catalog to get started.')
+    ? (search || finishId || filter !== 'All' ? 'No items match these filters.' : 'No active products yet. Add a product from your catalog to get started.')
     : '';
   return (
     <AppScreen>
       <StickyBarList
         header={<View>
-          <ListHeader title="Inventory" back actions={<HeaderIconButton permission="inventory.adjust" icon="swap-vertical-outline" text="Adjust" label="Adjust stock" onPress={() => router.push('/inventory/adjust')} />} />
+          <ListHeader title="Inventory" back actions={<>
+            <HeaderIconButton icon="layers-outline" text="Aluminium" label="Aluminium sections and kg account" onPress={() => router.push('/aluminium')} />
+            <HeaderIconButton permission="inventory.adjust" icon="swap-vertical-outline" text="Adjust" label="Adjust stock" onPress={() => router.push('/inventory/adjust')} />
+          </>} />
           {notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
           <StatStrip
             items={[
@@ -135,6 +152,7 @@ export default function InventoryScreen() {
         bar={<StickyBar>
           <SearchField accessibilityLabel="Search inventory" value={search} onChangeText={setSearch} placeholder="Search product or unit" />
           <ChipRow label="Filter stock" options={(['All', 'Low stock', 'Out of stock'] as const).map((value) => ({ key: value, label: value, selected: filter === value, onPress: () => setFilter(value) }))} />
+          {finishes.length ? <ChipRow label="Filter by aluminium finish" options={[{ id: '', name: 'All products' }, ...finishes].map((finish) => ({ key: finish.id || 'all', label: finish.name, selected: finishId === finish.id, onPress: () => setFinishId(finish.id) }))} /> : null}
         </StickyBar>}
         // Reloading keeps the rows on screen with a small note; the spinner is only for the first load.
         top={loading && filteredStockItems.length ? <RefreshingNote visible label="Updating stock…" /> : loading || emptyText ? <View style={styles.listCard}>
@@ -149,7 +167,7 @@ export default function InventoryScreen() {
               <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>
-                  {item.notSetUp ? 'Tap to record its opening stock' : `${formatQuantity(item.quantity, item.unit)} available / min ${formatQuantity(item.minimumStock, item.unit)}`}
+                  {item.notSetUp ? 'Tap to record its opening stock' : `${formatQuantity(item.quantity, item.unit, item.pieces)} available / min ${formatQuantity(item.minimumStock, item.unit)}`}
                 </Text>
               </View>
               <View style={[styles.badge, item.notSetUp ? styles.warning : item.quantity <= 0 ? styles.danger : item.quantity < item.minimumStock ? styles.warning : styles.safe]}>

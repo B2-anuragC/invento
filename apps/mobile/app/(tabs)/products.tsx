@@ -15,7 +15,8 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton, AppScreen, appColors, formatUnitLabel } from '@/components/invento-ui';
-import { appSession, fetchInventory, fetchProducts, fetchSales, type InventoryRecord, type ProductRecord, type SaleRecord } from '@/services/api';
+import type { AluminiumFinishRecord } from '@invento/shared';
+import { appSession, fetchFinishes, fetchInventory, fetchProducts, fetchSales, type InventoryRecord, type ProductRecord, type SaleRecord } from '@/services/api';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
 
 type StockFilter = 'all' | 'low' | 'out';
@@ -41,6 +42,8 @@ export default function ProductsScreen() {
   const [favorites, setFavorites] = useState<Record<string, boolean>>({});
   const [section, setSection] = useState<ProductSection>('frequent');
   const [category, setCategory] = useState('All');
+  const [finishes, setFinishes] = useState<AluminiumFinishRecord[]>([]);
+  const [finishId, setFinishId] = useState('');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [unitFilter, setUnitFilter] = useState('All');
   const [showFilters, setShowFilters] = useState(false);
@@ -51,7 +54,7 @@ export default function ProductsScreen() {
   const [error, setError] = useState('');
   const [salesError, setSalesError] = useState('');
   const openFilters = () => { Keyboard.dismiss(); setShowFilters(true); };
-  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
+  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
 
   useEffect(() => {
     const session = appSession.current;
@@ -69,7 +72,7 @@ export default function ProductsScreen() {
       const product = receiveAddedProduct();
       if (product) {
         setAdded({ id: product.id, notice: product.notice });
-        setSearch(''); setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent');
+        setSearch(''); setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent');
       }
       return () => setAdded(null);
     }, []),
@@ -113,6 +116,9 @@ export default function ProductsScreen() {
           if (active) setLoading(false);
         });
 
+      // Only for the finish filter; the catalog still shows without it.
+      void fetchFinishes(session).then((value) => { if (active) setFinishes(value); }).catch(() => undefined);
+
       void fetchSales(session)
         .then((saleData) => { if (active) { setSales(saleData); setSalesError(''); } })
         .catch((salesLoadError: unknown) => {
@@ -127,6 +133,9 @@ export default function ProductsScreen() {
     () => ['All', ...[...new Set(products.map((item) => item.category?.trim()).filter((value): value is string => Boolean(value)))].sort((left, right) => left.localeCompare(right, 'en', { sensitivity: 'base' }))],
     [products],
   );
+  const usedFinishes = finishes.filter((finish) => products.some((product) => product.finishId === finish.id));
+  // A finish no longer in the list stops filtering.
+  const activeFinish = usedFinishes.some((finish) => finish.id === finishId) ? finishId : '';
   const salesFrequency = useMemo(() => {
     const counts: Record<string, number> = {};
     sales.forEach((sale) => sale.items.forEach((item) => {
@@ -154,6 +163,7 @@ export default function ProductsScreen() {
         (stockFilter === 'out' && quantity <= 0);
       return matchesSearch && (category === 'All' || item.category?.trim() === category) &&
         (unitFilter === 'All' || item.unit === unitFilter) && matchesStock &&
+        (!activeFinish || item.finishId === activeFinish) &&
         (section !== 'favorites' || favorites[item.id]);
     });
 
@@ -163,7 +173,7 @@ export default function ProductsScreen() {
       if (section === 'recent') return right.updatedAt.localeCompare(left.updatedAt);
       return left.name.localeCompare(right.name);
     }), added?.id ?? null);
-  }, [added, category, favorites, inventory, products, salesFrequency, search, section, sortByPrice, stockFilter, unitFilter]);
+  }, [activeFinish, added, category, favorites, inventory, products, salesFrequency, search, section, sortByPrice, stockFilter, unitFilter]);
 
   const lowStockCount = products.filter((product) => {
     const quantity = Number(inventory[product.id]?.quantity ?? 0);
@@ -176,7 +186,7 @@ export default function ProductsScreen() {
     else if (key === 'unit') setUnitFilter('All');
     else if (key === 'status') setStatus('ACTIVE');
   };
-  const filterCount = Number(category !== 'All') + Number(stockFilter !== 'all') + Number(unitFilter !== 'All') + Number(status !== 'ACTIVE');
+  const filterCount = Number(category !== 'All') + Number(stockFilter !== 'all') + Number(unitFilter !== 'All') + Number(status !== 'ACTIVE') + Number(!!activeFinish);
 
   const grid = useListingGrid(listingView, 2);
   const rows = useMemo(() => (!loading && !error ? chunkRows(filteredProducts, grid.columns) : []), [loading, error, filteredProducts, grid.columns]);
@@ -216,7 +226,7 @@ export default function ProductsScreen() {
                     <Text numberOfLines={1} style={styles.tilePrice}>{formatMoney(Number(product.sellingPrice))}<Text style={styles.tileUnit}> / {formatUnitLabel(product.unit)}</Text></Text>
                     <View style={styles.tileStock}>
                       <Text numberOfLines={1} style={[styles.badge, styles[`badge_${badge.tone}`]]}>{badge.label}</Text>
-                      {quantity > 0 ? <Text numberOfLines={1} style={styles.tileQuantity}>{formatQuantity(quantity, product.unit)}</Text> : null}
+                      {quantity > 0 ? <Text numberOfLines={1} style={styles.tileQuantity}>{formatQuantity(quantity, product.unit, product.finishId ? inventory[product.id]?.pieceCount : null)}</Text> : null}
                     </View>
                   </View>
                 </Pressable>
@@ -239,7 +249,7 @@ export default function ProductsScreen() {
               <Pressable onPress={open}>
                 <View style={styles.productFacts}>
                   <View style={styles.stockFact}>
-                    <Text style={[styles.stockValue, (out || notSetUp) ? styles.stockOut : low && styles.stockLow]}>{formatQuantity(quantity, product.unit)}</Text>
+                    <Text style={[styles.stockValue, (out || notSetUp) ? styles.stockOut : low && styles.stockLow]}>{formatQuantity(quantity, product.unit, product.finishId ? inventory[product.id]?.pieceCount : null)}</Text>
                     <Text style={[styles.factLabel, (out || notSetUp) ? styles.factOut : low && styles.factLow]}>{notSetUp ? 'No opening stock' : out ? 'Out of stock' : low ? 'Below minimum' : 'Available'}</Text>
                   </View>
                   <View style={styles.priceFact}>
@@ -262,6 +272,7 @@ export default function ProductsScreen() {
         bar={<StickyBar>
           <SearchField accessibilityLabel="Search products" value={search} onChangeText={setSearch} placeholder="Name, SKU or barcode" trailing={<FilterButton text={filterButtonLabels(filterCount).text} accessibilityLabel={`Filters and sorting${filterCount ? `, ${filterCount} active filters` : ''}`} active={filterCount > 0} onPress={openFilters} />} />
           {categories.length > 1 || sheetChips.length ? <ChipRow label={categories.length > 1 ? 'Categories' : 'Filters that are on'} options={categories.length > 1 ? categories.map((value) => ({ key: value, label: value, accessibilityLabel: `Category: ${value}`, selected: category === value, onPress: () => setCategory(value) })) : []} clearable={sheetChips} onClear={clearSheetFilter} /> : null}
+          {usedFinishes.length ? <ChipRow label="Aluminium finishes" options={[{ id: '', name: 'All products' }, ...usedFinishes].map((finish) => ({ key: finish.id || 'all', label: finish.name, accessibilityLabel: finish.id ? `Finish: ${finish.name}` : 'All products', selected: activeFinish === finish.id, onPress: () => setFinishId(finish.id) }))} /> : null}
           <View style={styles.resultsBar}>
             <Text style={styles.resultCount}>{loading ? 'Loading products…' : `${plural(filteredProducts.length, 'product')}${categories.length > 1 ? ` · ${plural(categories.length - 1, 'category', 'categories')}` : ''}`}{status === 'INACTIVE' ? ' · Inactive' : ''}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Change product grouping and sort" onPress={openFilters} style={styles.browseButton}><Text style={styles.linkText}>{sortByPrice ? 'Price ↑' : section === 'frequent' ? 'Frequent' : sectionLabels[section]}</Text><Ionicons name="chevron-down" size={14} color="#176B50" /></Pressable>

@@ -54,7 +54,7 @@ export type ReceiptData = {
   /** Credit notes (sale) or debit notes (purchase) on this bill, and its amount after them. */
   returns?: ReturnNoteRecord[]; returnedTotal?: string | number; netTotal?: string | number;
   /** lineKey matches a line to the server's copy, which lists lines in another order. */
-  items: { id: string; lineKey?: string; name: string; sku?: string; quantity: number; label: string; unit?: string; price?: number; stockAfter?: number; stockUnit?: string; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; returnedQuantity?: string | number }[];
+  items: { id: string; lineKey?: string; name: string; sku?: string; quantity: number; pieceCount?: number | null; returnedPieceCount?: number; label: string; unit?: string; price?: number; stockAfter?: number; stockUnit?: string; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; returnedQuantity?: string | number }[];
 };
 
 /** The receipt for the server's copy of a bill, keeping what the screen already knew about each line. */
@@ -66,7 +66,7 @@ export function receiptFromRecord(base: ReceiptData, record: SaleRecord | Purcha
     const optionName = 'optionName' in item ? item.optionName : undefined;
     const unit = ('unit' in item ? item.unit : undefined) ?? item.product?.unit;
     const described = item.product?.name ? { name: item.product.name, sku: item.product.sku, label: optionName ?? formatUnitLabel(unit ?? 'PIECE'), unit: optionName ? undefined : unit ?? 'PIECE' } : undefined;
-    return { ...(known ?? (described ? {} : base.items[index])), ...described, lineKey: savedLineKey(base.kind, item), label: described?.label ?? known?.label ?? base.items[index]?.label ?? formatUnitLabel('PIECE'), id: item.id, name: item.product?.name ?? known?.name ?? base.items[index]?.name ?? 'Product', quantity: Number(item.quantity), price: 'sellingPrice' in item ? Number(item.sellingPrice) : item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, discountAmount: 'discountAmount' in item ? item.discountAmount : undefined, hsnCode: 'hsnCode' in item ? item.hsnCode : undefined, returnedQuantity: item.returnedQuantity };
+    return { ...(known ?? (described ? {} : base.items[index])), ...described, lineKey: savedLineKey(base.kind, item), label: described?.label ?? known?.label ?? base.items[index]?.label ?? formatUnitLabel('PIECE'), id: item.id, name: item.product?.name ?? known?.name ?? base.items[index]?.name ?? 'Product', quantity: Number(item.quantity), pieceCount: item.pieceCount, returnedPieceCount: item.returnedPieceCount, price: 'sellingPrice' in item ? Number(item.sellingPrice) : item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, discountAmount: 'discountAmount' in item ? item.discountAmount : undefined, hsnCode: 'hsnCode' in item ? item.hsnCode : undefined, returnedQuantity: item.returnedQuantity };
   }) };
 }
 /** What a payment is recorded against: the bill's net amount after returns and what was paid. */
@@ -123,7 +123,7 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
   const refunded = (data.payments ?? []).filter((payment) => payment.kind === 'REFUND').reduce((sum, payment) => sum + Number(payment.amount), 0);
   const notes = data.returns ?? [];
   const returnedTotal = Number(data.returnedTotal ?? 0);
-  const returnBill = (source: ReceiptData): ReturnBill => ({ id: source.id, kind: source.kind, status: source.status, syncState: source.syncState, total: source.total, netTotal: source.netTotal, returnedTotal: source.returnedTotal, amountPaid: source.amountPaid, returns: source.returns, items: source.items.map((item) => ({ id: item.id, name: item.name, quantity: item.quantity, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount, returnedQuantity: item.returnedQuantity })) });
+  const returnBill = (source: ReceiptData): ReturnBill => ({ id: source.id, kind: source.kind, status: source.status, syncState: source.syncState, total: source.total, netTotal: source.netTotal, returnedTotal: source.returnedTotal, amountPaid: source.amountPaid, returns: source.returns, items: source.items.map((item) => ({ id: item.id, name: item.name, quantity: item.quantity, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount, returnedQuantity: item.returnedQuantity, pieceCount: item.pieceCount, returnedPieceCount: item.returnedPieceCount })) });
   // Returns need a connection, like cancelling; a bill with returns can no longer be cancelled.
   const mayReturn = canReturnBill(returnBill(data), can(data.kind === 'sale' ? 'sales.return' : 'purchases.return'));
   const mayCancel = can(data.kind === 'sale' ? 'sales.cancel' : 'purchases.cancel') && data.syncState !== 'conflict' && !cancelled && !notes.length && !(returnedTotal > 0);
@@ -213,13 +213,13 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
             </Text>
           </View>
           <Text style={styles.meta}>
-            {item.sku ? `${item.sku} · ` : ''}{item.hsnCode ? `HSN ${item.hsnCode} · ` : ''}{item.unit ? formatQuantity(item.quantity, item.unit) : `${item.quantity} ${item.label}`}{item.price == null ? '' : ` × ${money(item.price)}`}
+            {item.sku ? `${item.sku} · ` : ''}{item.hsnCode ? `HSN ${item.hsnCode} · ` : ''}{item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : `${item.quantity} ${item.label}`}{item.price == null ? '' : ` × ${money(item.price)}`}
           </Text>
           {taxed && item.taxAmount != null ? (
             <Text style={styles.meta}>{lineTaxText(item, data.gst?.taxType)}</Text>
           ) : null}
           {Number(item.returnedQuantity ?? 0) > 0 ? (
-            <Text style={styles.returned}>Returned {item.unit ? formatQuantity(Number(item.returnedQuantity), item.unit) : `${Number(item.returnedQuantity)} ${item.label}`} of {item.unit ? formatQuantity(item.quantity, item.unit) : item.quantity}</Text>
+            <Text style={styles.returned}>Returned {item.unit ? formatQuantity(Number(item.returnedQuantity), item.unit, item.pieceCount == null ? null : item.returnedPieceCount) : `${Number(item.returnedQuantity)} ${item.label}`} of {item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : item.quantity}</Text>
           ) : null}
           {item.stockAfter !== undefined ? (
             <Text style={styles.greenCopy}>{data.kind === 'sale' ? 'Stock remaining' : 'Stock after receipt'}: {formatQuantity(Math.max(0, item.stockAfter), item.stockUnit ?? 'PIECE')}</Text>

@@ -12,6 +12,7 @@ const FIXED: Record<string, string> = {
   '/gallery': 'Gallery',
   '/activity': 'Activity',
   '/inventory': 'Inventory',
+  '/aluminium': 'Aluminium',
   '/profile': 'Your account',
   '/auth/login': 'Sign in',
   '/auth/register': 'Create your account',

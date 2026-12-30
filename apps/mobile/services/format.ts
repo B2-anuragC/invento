@@ -1,3 +1,5 @@
+import { piecesSuffix } from '@invento/shared';
+
 // One place for how money, dates, counts and quantities read across the app.
 
 const moneyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -52,9 +54,9 @@ export function unitLabel(unit: string, quantity?: number): string {
   return quantity === undefined || Math.abs(quantity) === 1 ? names[0] : names[1];
 }
 
-/** "200 pieces", "1 piece", "142.5 sq ft". */
-export function formatQuantity(value: number | string, unit: string): string {
+/** "200 pieces", "1 piece", "142.5 sq ft"; aluminium sections add their pieces: "84.5 kg (22 pcs)". */
+export function formatQuantity(value: number | string, unit: string, pieces?: number | null): string {
   const amount = Number(value);
   const quantity = Number.isFinite(amount) ? amount : 0;
-  return `${countFormat.format(quantity)} ${unitLabel(unit, quantity)}`;
+  return `${countFormat.format(quantity)} ${unitLabel(unit, quantity)}${piecesSuffix(pieces)}`;
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { PiecesField } from './pieces-field';
 import { appSession, recordBillReturn, type PurchaseRecord, type SaleRecord } from '@/services/api';
 import { returnPreview, returnableLines, type ReturnBill } from '@/services/bill-returns';
 import { formatMoney, formatQuantity } from '@/services/format';
@@ -15,6 +16,7 @@ import { acceptDecimalInput } from '@/services/search-helpers';
 export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onReturned }: { bill: ReturnBill; number: string; units: Record<string, { unit?: string; label: string }>; paidMethod?: string; onClose: () => void; onReturned: (record: SaleRecord | PurchaseRecord) => void }) {
   const sale = bill.kind === 'sale';
   const [typed, setTyped] = useState<Record<string, string>>({});
+  const [pieces, setPieces] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [method, setMethod] = useState(paidMethod ?? 'CASH');
   // One request per opened form, so a retry after a dropped connection records the return once.
@@ -23,10 +25,10 @@ export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onR
   const [error, setError] = useState('');
   const [tried, setTried] = useState(false);
   const lines = returnableLines(bill);
-  const preview = returnPreview(bill, typed);
+  const preview = returnPreview(bill, typed, pieces);
   const refund = Number(preview.refund ?? 0);
   const reduction = Number(preview.balanceReduction ?? 0);
-  const amount = (id: string, quantity: string) => { const unit = units[id]; return unit?.unit ? formatQuantity(Number(quantity), unit.unit) : `${quantity} ${unit?.label ?? ''}`.trim(); };
+  const amount = (id: string, quantity: string, count?: number) => { const unit = units[id]; return unit?.unit ? formatQuantity(Number(quantity), unit.unit, count) : `${quantity} ${unit?.label ?? ''}`.trim(); };
   // Invalid text (a comma, a second point, more than 3 decimals) is refused, never rewritten: "1,000" must not become 1.000.
   const [rejected, setRejected] = useState<Record<string, boolean>>({});
   const type = (id: string, value: string) => {
@@ -55,11 +57,12 @@ export function ReturnItemsModal({ bill, number, units, paidMethod, onClose, onR
       const entry = preview.lines.find((value) => value.id === line.id);
       return <View key={line.id} style={styles.line}>
         <View style={styles.row}><Text style={[styles.name, { flex: 1 }]}>{line.name}</Text>{entry?.total ? <Text style={styles.name}>{formatMoney(Number(entry.total))}</Text> : null}</View>
-        <Text style={styles.meta}>{sale ? 'Sold' : 'Bought'} {amount(line.id, line.sold)}{Number(line.returned) > 0 ? ` · ${amount(line.id, line.returned)} returned` : ''} · {left > 0 ? `${amount(line.id, line.left)} can be returned` : 'Returned in full'}</Text>
+        <Text style={styles.meta}>{sale ? 'Sold' : 'Bought'} {amount(line.id, line.sold, line.pieces)}{Number(line.returned) > 0 ? ` · ${amount(line.id, line.returned, line.piecesReturned)} returned` : ''} · {left > 0 ? `${amount(line.id, line.left, line.piecesLeft)} can be returned` : 'Returned in full'}</Text>
         {left > 0 ? <View style={styles.row}>
           <TextInput accessibilityLabel={`Quantity of ${line.name} to return`} value={typed[line.id] ?? ''} editable={!busy} onChangeText={(value) => type(line.id, value)} keyboardType="decimal-pad" placeholder="0" placeholderTextColor="#9CA3AF" style={[styles.input, { flex: 1 }, tried && entry?.error ? styles.invalid : null]} />
-          <Pressable accessibilityRole="button" accessibilityLabel={`Return all ${line.left} of ${line.name}`} disabled={busy} onPress={() => type(line.id, line.left)} style={styles.chip}><Text style={styles.chipText}>All {line.left}</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Return all ${line.left} of ${line.name}`} disabled={busy} onPress={() => { type(line.id, line.left); if (line.piecesLeft !== undefined) setPieces((current) => ({ ...current, [line.id]: String(line.piecesLeft) })); }} style={styles.chip}><Text style={styles.chipText}>All {line.left}</Text></Pressable>
         </View> : null}
+        {left > 0 && line.piecesLeft !== undefined && entry ? <PiecesField label="Pieces to return" name={line.name} value={pieces[line.id] ?? ''} disabled={busy} onChange={(value) => { setPieces((current) => ({ ...current, [line.id]: value })); setError(''); }} error={tried || pieces[line.id] ? entry.piecesError : undefined} showHelp={false} style={{ marginTop: 0 }} /> : null}
         {rejected[line.id] ? <Text accessibilityLiveRegion="polite" style={styles.error}>Use digits and one dot, with up to 3 decimals (for example 1.5).</Text> : null}
         {entry?.error ? <Text style={styles.error}>{entry.error}</Text> : null}
       </View>;
