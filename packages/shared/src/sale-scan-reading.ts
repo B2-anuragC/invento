@@ -71,6 +71,36 @@ export function billRequestText(image: { width: number; height: number }, catalo
   return `Image size: ${image.width} × ${image.height} pixels.\nUnit codes: ${SCAN_UNITS.join(', ')}.\n\nShop catalogue (index · name · unit · selling price · names this shop also writes for it):\n${list}\n\nRead this sale bill.`;
 }
 
+// ---- Claude ----------------------------------------------------------------
+// Claude's image limits for Opus 4.7 and later (docs: vision coordinates).
+const MAX_EDGE = 2576;
+const MAX_TOKENS = 4784;
+
+/**
+ * The size Claude resizes an image to before reading it. Its pixel boxes are in
+ * this size, so it is the `seen` size when they are turned into fractions.
+ */
+export function resizedSize(width: number, height: number): { width: number; height: number } {
+  const fits = (w: number, h: number) => Math.ceil(w / 28) * 28 <= MAX_EDGE && Math.ceil(h / 28) * 28 <= MAX_EDGE && Math.ceil(w / 28) * Math.ceil(h / 28) <= MAX_TOKENS;
+  if (fits(width, height)) return { width, height };
+  if (height > width) { const swapped = resizedSize(height, width); return { width: swapped.height, height: swapped.width }; }
+  const aspect = width / height;
+  let lo = 1; let hi = width;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid, Math.max(roundHalfEven(mid / aspect), 1))) lo = mid; else hi = mid;
+  }
+  return { width: lo, height: Math.max(roundHalfEven(lo / aspect), 1) };
+}
+function roundHalfEven(value: number) {
+  const floor = Math.floor(value);
+  const diff = value - floor;
+  if (diff > 0.5) return floor + 1;
+  if (diff < 0.5) return floor;
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+
 // ---- Gemini ----------------------------------------------------------------
 // Gemini is trained to give boxes as [ymin, xmin, ymax, xmax] on a 0–1000 scale
 // and is more accurate that way than in pixels, so it is asked for that and the

@@ -211,7 +211,7 @@ export default function ProfileScreen() {
               ...(team ? [{ title: 'Team and roles', detail: 'Who can use this shop and what they can do', route: '/settings/access' }, { title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' }] : []),
               ...(Platform.OS === 'android' ? [{ title: 'Google Drive', detail: 'Where the Gallery saves photos and files', route: '/settings/google-drive' }] : []),
               ...(!guest && access?.role === 'OWNER' ? [{ title: 'Backup & restore', detail: 'Download the whole shop as one file, or restore one', route: '/settings/data' }] : []),
-              ...(Platform.OS !== 'web' ? [{ title: 'Bill scan', detail: 'Read bills on this phone with your Gemini key', route: '/settings/bill-scan' }] : []),
+              ...(Platform.OS !== 'web' ? [{ title: 'Bill scan', detail: 'API keys and usage for reading bills on this phone', route: '/settings/bill-scan' }] : []),
             ].filter(item => { const required = clientRoutePermissions(item.route); return !required.length || required.some(can); }).map((item) => (
               <Pressable key={item.route} accessibilityRole="button" onPress={() => router.push(item.route as Parameters<typeof router.push>[0])} style={styles.row}>
                 <View style={{ flex: 1 }}><Text style={styles.value}>{item.title}</Text><Text style={styles.role}>{item.detail}</Text></View>

@@ -66,6 +66,13 @@ See [features/bill-scan/task.md](features/bill-scan/task.md).
   the request instead.
 - Each scan is therefore two reader requests (find, then read); both count
   towards the per-minute limit.
+- On the phone (Profile → Bill scan) a person can save several of their own API
+  keys, Gemini or Claude, in an order they choose. A scan uses the first active
+  key; when the provider refuses it (limit reached, or key not accepted) the
+  next key reads the bill. Each key shows the scans and tokens Invento used on
+  that phone today and this month. Keys stay in the phone's secure storage; the
+  server and web panel keep using the server's own keys. Claude is called over
+  plain HTTPS there, because Anthropic's SDK does not support React Native.
 - Purchase bills, voice and stored aliases are not part of v1.
 
 ## Structured Output

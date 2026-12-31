@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { ProductStatus } from '@prisma/client';
-import { aliasNamesByProduct, buildFoundBills, buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, regionPixels, validRegion, type BillReading, type BillsOnPhoto, type MatchAlias, type MatchProduct, type SaleBillScan, type ScanBox } from '@invento/shared';
+import { aliasNamesByProduct, buildFoundBills, buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, regionPixels, resizedSize, validRegion, type BillReading, type BillsOnPhoto, type MatchAlias, type MatchProduct, type SaleBillScan, type ScanBox } from '@invento/shared';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { requireBusinessPermission } from '../auth/business-access.js';
@@ -13,30 +13,7 @@ export { CATALOGUE_LIMIT, normaliseBox };
 
 const RATE_LIMIT = { scans: 20, windowMs: 60_000 };
 
-// Claude's image limits for Opus 4.7 and later (docs: vision coordinates).
-const MAX_EDGE = 2576;
-const MAX_TOKENS = 4784;
-
-/** The size Claude resizes an image to, so pixel boxes can be mapped back. */
-export function resizedSize(width: number, height: number): { width: number; height: number } {
-  const fits = (w: number, h: number) => Math.ceil(w / 28) * 28 <= MAX_EDGE && Math.ceil(h / 28) * 28 <= MAX_EDGE && Math.ceil(w / 28) * Math.ceil(h / 28) <= MAX_TOKENS;
-  if (fits(width, height)) return { width, height };
-  if (height > width) { const swapped = resizedSize(height, width); return { width: swapped.height, height: swapped.width }; }
-  const aspect = width / height;
-  let lo = 1; let hi = width;
-  while (lo + 1 < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (fits(mid, Math.max(roundHalfEven(mid / aspect), 1))) lo = mid; else hi = mid;
-  }
-  return { width: lo, height: Math.max(roundHalfEven(lo / aspect), 1) };
-}
-function roundHalfEven(value: number) {
-  const floor = Math.floor(value);
-  const diff = value - floor;
-  if (diff > 0.5) return floor + 1;
-  if (diff < 0.5) return floor;
-  return floor % 2 === 0 ? floor : floor + 1;
-}
+export { resizedSize };
 
 type SellingOption = { id?: unknown; name?: unknown; unit?: unknown };
 

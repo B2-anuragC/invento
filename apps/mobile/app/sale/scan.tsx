@@ -16,7 +16,7 @@ import { formatDate, formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { isDeviceOnly } from '@/services/runtime-mode';
 import { loadBillScanSettings, scansOnDevice, type BillScanSettings } from '@/services/bill-scan-settings';
-import { findBillsOnDevice, scanBillOnDevice } from '@/services/gemini-scan';
+import { findBillsWithKeys, scanBillWithKeys } from '@/services/scan-runner';
 import { sendScannedBill } from '@/services/scan-handoff';
 import { linesTotalMismatch, type AluminiumFinishRecord, type BillsOnPhoto, type SaleBillScan, type ScanBox } from '@invento/shared';
 import * as ImagePicker from 'expo-image-picker';
@@ -73,7 +73,11 @@ export default function ScanSaleBillScreen() {
   const rowY = useRef<Record<string, number>>({});
   const groupY = useRef<Record<string, number>>({});
   const deviceOnly = isDeviceOnly(appSession.current);
-  // Profile → Bill scan: read on this phone with Gemini, or on the server.
+  // The API key that found the bills on this photo, so the reading uses the same one.
+  const usedKey = useRef<string | null>(null);
+  // Said on the review screen: a key ran out on this photo and the next one took over.
+  const keyNote = useRef('');
+  // Profile → Bill scan: read on this phone with the person's own API keys, or on the server.
   const [scanSettings, setScanSettings] = useState<BillScanSettings | null>(null);
   const phoneScans = !!scanSettings && scansOnDevice(scanSettings);
   useEffect(() => { void loadBillScanSettings().then(setScanSettings).catch(() => setScanSettings(null)); }, []);
@@ -113,14 +117,22 @@ export default function ScanSaleBillScreen() {
   const readBill = async (image: string, region: ScanBox | undefined, id: number, note = '') => {
     const session = appSession.current;
     if (!session) return;
+    note = [note, keyNote.current].filter(Boolean).join(' ');
     setPhase('reading'); setError(''); setNotice(note);
     try {
       const shopProductsLoad = productsLoad.current?.catch(() => products) ?? Promise.resolve(products);
       const settings = scanSettings ?? await loadBillScanSettings();
+      let switched = '';
       const [result, shopProducts] = scansOnDevice(settings)
-        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings, await fetchProductAliases(session).catch(() => []), region), list] as const)
+        ? await shopProductsLoad.then(async (list) => {
+          const outcome = await scanBillWithKeys(image, list, await fetchProductAliases(session).catch(() => []), region, usedKey.current);
+          switched = outcome.notice;
+          return [outcome.result, list] as const;
+        })
         : await Promise.all([scanSaleBill(session, image, region), shopProductsLoad]);
       if (id !== attempt.current) return;
+      // Says so when a key ran out and the next one read the bill.
+      if (switched) setNotice([note, switched].filter(Boolean).join(' '));
       setScan(result);
       setLines(initialReviewLines(result, shopProducts));
       setSelectedId(result.lines[0]?.id ?? null);
@@ -144,9 +156,16 @@ export default function ScanSaleBillScreen() {
     const id = ++attempt.current;
     setPhoto(image); setFound(null); setPhase('finding'); setError(''); setNotice('');
     let bills: BillsOnPhoto | null = null;
+    keyNote.current = '';
     try {
       const settings = scanSettings ?? await loadBillScanSettings();
-      bills = scansOnDevice(settings) ? await findBillsOnDevice(image, settings) : await findSaleBills(session, image);
+      usedKey.current = null;
+      if (scansOnDevice(settings)) {
+        const outcome = await findBillsWithKeys(image);
+        usedKey.current = outcome.key.id;
+        keyNote.current = outcome.notice;
+        bills = outcome.result;
+      } else bills = await findSaleBills(session, image);
     } catch {
       // The reading below reports what is wrong (no connection, a bad key); a finder hiccup alone should not stop a scan.
     }
@@ -255,7 +274,7 @@ export default function ScanSaleBillScreen() {
     return (
       <AppScreen>
         <View style={styles.header}><BackButton onPress={() => router.back()} /><Text style={styles.title}>Scan bill</Text></View>
-        <View style={styles.card}><Text style={styles.body}>In guest mode, bills can be read on this phone with your own Gemini key: turn it on in Profile → Bill scan. Or create an account from Profile to have Invento’s server read them.</Text></View>
+        <View style={styles.card}><Text style={styles.body}>In guest mode, bills can be read on this phone with your own API key (Gemini or Claude): add one in Profile → Bill scan. Or create an account from Profile to have Invento’s server read them.</Text></View>
       </AppScreen>
     );
   }
@@ -276,7 +295,7 @@ export default function ScanSaleBillScreen() {
             <Ionicons name="document-text-outline" size={36} color="#176B50" />
             <Text style={styles.bold}>For the best reading</Text>
             <Text style={styles.body}>• Lay the bill flat in good light{'\n'}• Fill the frame with the bill, straight on{'\n'}• Several bills on one page are fine: you choose which one to scan</Text>
-            <Text style={styles.meta}>{phoneScans ? 'The photo is read on this phone by Google Gemini, with your key.' : 'The photo is read by AI on the Invento server.'} Nothing is saved until you record the sale.</Text>
+            <Text style={styles.meta}>{phoneScans ? 'The photo is read on this phone with your own API key.' : 'The photo is read by AI on the Invento server.'} Nothing is saved until you record the sale.</Text>
           </View>
           <View style={styles.actions}>
             <CameraPhoto kind="sale" disabled={busy} onBusy={setBusy} onChange={(file) => void read(file.url)} />

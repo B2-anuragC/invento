@@ -6,6 +6,7 @@ import {
   geminiToBillFinding, geminiToBillReading, parseGeminiFinding, parseGeminiReading,
   type FoundBill, type MatchAlias, type MatchProduct, type SaleBillScan, type ScanBox,
 } from '@invento/shared';
+import { KeyRefused, type DayUsage } from './scan-keys-core';
 
 export const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -67,6 +68,37 @@ export function billsFromGemini(answer: unknown, image: { width: number; height:
   try { finding = parseGeminiFinding(JSON.parse(text)); }
   catch { throw new Error('Could not read the bill. Try a clearer photo.'); }
   return buildFoundBills({ finding: geminiToBillFinding(finding, image), seen: image, newId });
+}
+
+/** The tokens Gemini says one answer used. */
+export function geminiUsage(answer: unknown): Pick<DayUsage, 'tokensIn' | 'tokensOut'> {
+  const used = (answer as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } } | null)?.usageMetadata;
+  const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  return { tokensIn: count(used?.promptTokenCount), tokensOut: count(used?.candidatesTokenCount) + count(used?.thoughtsTokenCount) };
+}
+
+/** The next 08:00 UTC: midnight in California, when Gemini's daily allowance starts again. */
+function nextGeminiDay(now: number): number {
+  const reset = new Date(now);
+  reset.setUTCHours(8, 0, 0, 0);
+  return reset.getTime() > now ? reset.getTime() : reset.getTime() + 86_400_000;
+}
+
+/**
+ * The refusal behind an HTTP error from Gemini, when it is about the key: its
+ * allowance is used up (429) or the key is not accepted. Null for anything
+ * else (a wrong model name, Gemini being busy), which the next key would not fix.
+ */
+export function geminiRefusal(status: number, body: unknown, model: string, now: number): KeyRefused | null {
+  const detail = JSON.stringify(body ?? '');
+  const message = geminiErrorMessage(status, body, model);
+  if (status === 429) {
+    // The quota that ran out is named in the error details: per day or per minute.
+    const retryAt = /PerDay/i.test(detail) ? nextGeminiDay(now) : /PerMinute/i.test(detail) ? now + 60_000 : null;
+    return new KeyRefused(message, 'limit', retryAt);
+  }
+  if (status === 401 || status === 403 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(detail))) return new KeyRefused(message, 'rejected');
+  return null;
 }
 
 /** What to tell the person when Gemini answers with an HTTP error. */

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GEMINI_RESPONSE_SCHEMA } from '@invento/shared';
-import { billsFromGemini, checkGeminiKey, geminiErrorMessage, geminiFinderRequest, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
+import { billsFromGemini, checkGeminiKey, geminiErrorMessage, geminiFinderRequest, geminiRefusal, geminiRequest, geminiUsage, matchProducts, proposalFromGemini } from './gemini-scan-core';
 
 const store = new Map<string, string>();
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -93,17 +93,21 @@ describe('on-phone Gemini scan', () => {
   });
 });
 
-describe('bill scan settings', () => {
-  it('needs a key to scan on the phone, and keeps settings in secure storage', async () => {
-    const settings = await import('./bill-scan-settings');
-    expect(settings.billScanSettingsError({ onDevice: true, geminiApiKey: ' ', geminiModel: '' })).toMatch(/API key/);
-    expect(settings.billScanSettingsError({ onDevice: false, geminiApiKey: '', geminiModel: 'bad model' })).toMatch(/model name/);
-    await expect(settings.saveBillScanSettings({ onDevice: true, geminiApiKey: '', geminiModel: '' })).rejects.toThrow(/API key/);
-    const saved = await settings.saveBillScanSettings({ onDevice: true, geminiApiKey: ' key-123 ', geminiModel: '' });
-    expect(saved).toEqual({ onDevice: true, geminiApiKey: 'key-123', geminiModel: 'gemini-3.5-flash-lite' });
-    expect(store.get('invento.billScan.geminiApiKey')).toBe('key-123');
-    expect(settings.scansOnDevice(saved)).toBe(true);
-    expect(settings.scansOnDevice({ ...saved, onDevice: false })).toBe(false);
+describe('Gemini refusals and usage', () => {
+  it('tells a used-up or refused key apart from other errors', () => {
+    const now = Date.UTC(2026, 11, 31, 5, 0, 0);
+    const perDay = geminiRefusal(429, { error: { details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } }, 'm', now);
+    expect(perDay).toMatchObject({ kind: 'limit', retryAt: Date.UTC(2026, 11, 31, 8, 0, 0) });
+    expect(geminiRefusal(429, { error: { details: [{ violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel' }] }] } }, 'm', now)).toMatchObject({ kind: 'limit', retryAt: now + 60_000 });
+    expect(geminiRefusal(429, null, 'm', now)).toMatchObject({ kind: 'limit', retryAt: null });
+    expect(geminiRefusal(403, null, 'm', now)).toMatchObject({ kind: 'rejected' });
+    expect(geminiRefusal(400, { error: { details: [{ reason: 'API_KEY_INVALID' }] } }, 'm', now)).toMatchObject({ kind: 'rejected' });
+    expect(geminiRefusal(404, null, 'm', now)).toBeNull();
+    expect(geminiRefusal(503, null, 'm', now)).toBeNull();
+  });
+  it('reads the tokens an answer used', () => {
+    expect(geminiUsage({ usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 300, thoughtsTokenCount: 50 } })).toEqual({ tokensIn: 1200, tokensOut: 350 });
+    expect(geminiUsage({})).toEqual({ tokensIn: 0, tokensOut: 0 });
   });
 });
 
