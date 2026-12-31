@@ -1,4 +1,4 @@
-import { shopIdFrom } from "@invento/shared";
+import { SHOP_ID_TAKEN_MESSAGE, shopIdFrom } from "@invento/shared";
 import { apiErrorMessage } from "./errors.ts";
 import { networkErrorMessage } from "./registration.ts";
 // import.meta.env is undefined when the unit tests load this file in node.
@@ -169,17 +169,30 @@ export const confirmEmailVerification = singleFlight(
 /** Creates a shop owned by the signed-in user and returns the updated access. */
 export const createShop = singleFlight(
   async (input: { name: string; slug: string }) => {
-    const shop = await api<PanelAccess["shops"][number]>("/businesses", {
-      method: "POST",
-      body: JSON.stringify({
-        name: input.name.trim(),
-        slug: shopIdFrom(input.slug),
-      }),
-    });
-    const access = await api<PanelAccess>("/auth/panel-access");
-    return { shop, access };
+    const slug = shopIdFrom(input.slug);
+    try {
+      const shop = await api<PanelAccess["shops"][number]>("/businesses", {
+        method: "POST",
+        body: JSON.stringify({ name: input.name.trim(), slug }),
+      });
+      return { shop, access: await api<PanelAccess>("/auth/panel-access") };
+    } catch (error) {
+      return ownShopFor(slug, error);
+    }
   },
 );
+/**
+ * Shop IDs are made by the app, so "already taken" by one of this account's own
+ * shops means an earlier try went through and only its answer was lost. Any
+ * other failure is thrown again.
+ */
+export async function ownShopFor(slug: string, error: unknown): Promise<{ shop: PanelAccess["shops"][number]; access: PanelAccess }> {
+  if (!(error instanceof Error) || error.message !== SHOP_ID_TAKEN_MESSAGE) throw error;
+  const access = await api<PanelAccess>("/auth/panel-access");
+  const shop = access.shops.find((entry) => entry.slug === slug);
+  if (!shop) throw error;
+  return { shop, access };
+}
 /**
  * Signs back in after a reload from the stored refresh token. Returns null
  * when the token is missing, expired or refused, after forgetting it.

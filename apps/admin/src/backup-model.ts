@@ -1,5 +1,5 @@
 import { backupFileName, type BackupPreview, type BackupRestoreRequest, type BackupRestoreResult } from "@invento/shared";
-import { api, apiDownload, apiUpload, type PanelAccess } from "./api.ts";
+import { api, apiDownload, apiUpload, ownShopFor, type PanelAccess } from "./api.ts";
 
 type PanelAccessShop = PanelAccess["shops"][number];
 
@@ -32,7 +32,12 @@ export function restoreBackup(importId: string, request: BackupRestoreRequest) {
 
 /** After a restore as a new shop, the panel's shop list must include it. */
 export async function restoreAsNewShop(importId: string, name: string, slug: string): Promise<{ shop: PanelAccessShop; access: PanelAccess }> {
-  const result = await restoreBackup(importId, { target: "new", name: name.trim(), slug });
+  let result: BackupRestoreResult;
+  try {
+    result = await restoreBackup(importId, { target: "new", name: name.trim(), slug });
+  } catch (error) {
+    return ownShopFor(slug, error);
+  }
   const access = await api<PanelAccess>("/auth/panel-access");
   return { shop: { id: result.businessId, name: result.name, slug: result.slug }, access };
 }

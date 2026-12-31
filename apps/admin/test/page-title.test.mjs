@@ -8,7 +8,7 @@ test("platform pages are named after the open section", () => {
   assert.equal(platformPageTitle("/businesses"), "Businesses · Invento admin");
   assert.equal(platformPageTitle("/users/u1"), "User · Invento admin");
   assert.equal(platformPageTitle("/audit-logs"), "Audit log · Invento admin");
-  assert.equal(platformPageTitle("/shops"), "Businesses · Invento admin");
+  assert.equal(platformPageTitle("/shops"), "Shop · Invento admin");
   assert.equal(platformPageTitle("/nowhere"), "Page not found · Invento admin");
 });
 
@@ -23,5 +23,5 @@ test("sign-in, create account and shop setup have their own titles", () => {
   assert.equal(signedOutPageTitle("/reset-password"), "Reset password · Invento admin");
   assert.equal(signedOutPageTitle("/overview"), "Sign in · Invento admin");
   assert.equal(signedOutPageTitle("/setup"), "Sign in · Invento admin");
-  assert.equal(platformPageTitle("/setup"), "Create your shop · Invento admin");
+  assert.equal(platformPageTitle("/setup"), "Your shop · Invento admin");
 });

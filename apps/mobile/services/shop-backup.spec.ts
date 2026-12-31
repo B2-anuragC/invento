@@ -1,3 +1,4 @@
+import { SHOP_ID_TAKEN_MESSAGE } from '@invento/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fs = vi.hoisted(() => ({
@@ -92,6 +93,13 @@ describe('shop backup on the phone', () => {
     expect(next).toMatchObject({ businessId: 'shop-2', businessName: 'Asha Copy', accessToken: 'old' });
     expect(api.persistSession).toHaveBeenCalledWith(next);
     expect(api.appSession.current).toBe(next);
+  });
+
+  it('opens the shop an earlier try restored when only its answer was lost', async () => {
+    api.backupRequest.mockRejectedValue(new ApiError(SHOP_ID_TAKEN_MESSAGE, 409));
+    api.fetchBusinesses.mockResolvedValue([{ role: 'OWNER', business: { id: 'shop-2', name: 'Asha Copy', slug: 'asha-copy' } }]);
+    await expect(restoreAsNewShop(session, 'imp-1', 'Asha Copy', 'asha-copy')).resolves.toMatchObject({ businessId: 'shop-2', businessName: 'Asha Copy' });
+    await expect(restoreAsNewShop(session, 'imp-1', 'Other', 'other')).rejects.toThrow(SHOP_ID_TAKEN_MESSAGE);
   });
 
   it('downloads the shop again after restoring into it', async () => {

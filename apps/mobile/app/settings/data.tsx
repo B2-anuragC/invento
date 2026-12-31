@@ -2,13 +2,12 @@ import { useState } from 'react';
 import { usePathname, useRouter } from 'expo-router';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { backupSummary, canCreateShop, SHOP_ID_MAX, SHOP_NAME_MAX, shopIdFrom, type BackupPreview } from '@invento/shared';
+import { backupSummary, canCreateShop, newShopId, SHOP_NAME_MAX, type BackupPreview } from '@invento/shared';
 
 import { ActionButton, AppScreen, ConfirmationDialog } from '@/components/invento-ui';
 import { ScreenHeading } from '@/components/screen-heading';
 import { appSession, GUEST_BACKUP_MESSAGE } from '@/services/api';
 import { formatDateTime } from '@/services/format';
-import { shopIdHint } from '@/services/shop-id-hint';
 import { usePermissions } from '@/services/permissions';
 import { isDeviceOnly } from '@/services/runtime-mode';
 import { downloadShopBackup, fileSize, pickBackupFile, restoreAsNewShop, restoreIntoCurrentShop, shareShopBackup, uploadShopBackup, type BackupFile } from '@/services/shop-backup';
@@ -32,7 +31,8 @@ export default function BackupScreen() {
   const [saved, setSaved] = useState<BackupFile | null>(null);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [name, setName] = useState('');
-  const [slug, setSlug] = useState('');
+  // One ID per chosen file, so retrying after a lost answer cannot restore it twice.
+  const [shopId, setShopId] = useState('');
   const [confirmInto, setConfirmInto] = useState(false);
   const [done, setDone] = useState('');
 
@@ -78,13 +78,13 @@ export default function BackupScreen() {
       const checked = await uploadShopBackup(session, file);
       setPreview(checked);
       setName(checked.shop.name);
-      setSlug(checked.shop.slug);
+      setShopId(newShopId(checked.shop.name));
     });
 
   const restoreNew = () =>
     run('Restoring… this can take a few minutes for a large shop.', async () => {
       if (!preview) return;
-      await restoreAsNewShop(session, preview.importId, name, shopIdFrom(slug));
+      await restoreAsNewShop(session, preview.importId, name, shopId);
       router.replace('/(tabs)');
     });
 
@@ -142,11 +142,7 @@ export default function BackupScreen() {
               ))}
               <Text style={styles.label}>New shop name</Text>
               <TextInput accessibilityLabel="New shop name" value={name} maxLength={SHOP_NAME_MAX} onChangeText={setName} style={styles.input} />
-              <Text style={styles.label}>Unique shop ID</Text>
-              <TextInput accessibilityLabel="Unique shop ID" value={slug} maxLength={SHOP_ID_MAX} autoCapitalize="none" autoCorrect={false} onChangeText={setSlug} style={styles.input} />
-              {shopIdHint(name, shopIdFrom(slug)) ? <Text style={styles.error}>{shopIdHint(name, shopIdFrom(slug))}</Text> : null}
-              <Text style={styles.meta}>If this shop already exists on the server, choose another ID, e.g. {shopIdFrom(`${preview.shop.slug}-copy`)}.</Text>
-              <ActionButton title="Restore as a new shop" disabled={!!busy || !canCreateShop({ name, shopId: shopIdFrom(slug) })} onPress={() => void restoreNew()} />
+              <ActionButton title="Restore as a new shop" disabled={!!busy || !canCreateShop(name)} onPress={() => void restoreNew()} />
               {isOwner ? <ActionButton title="Restore into this shop instead" variant="secondary" disabled={!!busy} onPress={() => setConfirmInto(true)} /> : null}
             </View>
           ) : null}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { canCreateShop, SHOP_ID_MAX, shopIdFrom } from './shop-id.js';
+import { canCreateShop, newShopId, SHOP_ID_MAX, shopIdFrom } from './shop-id.js';
 
 describe('shopIdFrom', () => {
   it.each([
@@ -29,10 +29,25 @@ describe('shopIdFrom', () => {
 });
 
 describe('canCreateShop', () => {
-  it('needs a 2+ character name and shop ID', () => {
-    expect(canCreateShop({ name: 'AB', shopId: 'ab' })).toBe(true);
-    expect(canCreateShop({ name: ' A ', shopId: 'ab' })).toBe(false);
-    expect(canCreateShop({ name: 'AB', shopId: 'a' })).toBe(false);
-    expect(canCreateShop({ name: 'AB', shopId: '' })).toBe(false);
+  it('needs only a name of 2+ characters', () => {
+    expect(canCreateShop('AB')).toBe(true);
+    expect(canCreateShop('श्री')).toBe(true);
+    expect(canCreateShop(' A ')).toBe(false);
+    expect(canCreateShop('')).toBe(false);
+  });
+});
+
+describe('newShopId', () => {
+  it.each(['Shree Aluminium', 'श्री हार्डवेयर', '!!', 'x'.repeat(200), 'a'.repeat(67) + ' b'])('makes an ID the server keeps as it is for %j', (name) => {
+    const id = newShopId(name);
+    expect(id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    expect(id.length).toBeLessThanOrEqual(SHOP_ID_MAX);
+    expect(shopIdFrom(id)).toBe(id);
+  });
+
+  it('starts with the name and differs every time', () => {
+    expect(newShopId('Shree Aluminium')).toMatch(/^shree-aluminium-[a-z0-9]{8}$/);
+    expect(newShopId('श्री')).toMatch(/^shop-/);
+    expect(newShopId('Shop')).not.toBe(newShopId('Shop'));
   });
 });

@@ -130,7 +130,7 @@ export function VerifyEmailBanner() {
     return (
       <section className="panel verify-email-banner" aria-label="Email verification">
         <p role="status" className="success">
-          Your email is verified. Shop owners can now add you to their team.
+          Your email is verified.
         </p>
         <button type="button" onClick={() => setState("hidden")}>
           Close
@@ -141,7 +141,7 @@ export function VerifyEmailBanner() {
     <section className="panel verify-email-banner" aria-labelledby="verify-email-title">
       <h2 id="verify-email-title">Verify your email</h2>
       <p className="muted">
-        {email} is not verified yet. A shop owner can only add you to their team after you verify it.
+        {email} is not verified yet. Check that it is right, so a password reset code can reach you.
       </p>
       {state === "closed" ? (
         <div className="actions">

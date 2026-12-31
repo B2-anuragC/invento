@@ -152,10 +152,6 @@ function App() {
         <p className="form-switch">
           New to Invento? <a href="#/register">Create an account</a>
         </p>
-        <p className="muted fine">
-          Business members can manage their own shops. Platform administrators
-          can manage all shops.
-        </p>
       </AuthLayout>
     );
   if (shown === "/setup")
@@ -182,7 +178,7 @@ function App() {
           invento
         </a>
         <p className="sidebar-label">
-          {access.isPlatformAdmin ? "PLATFORM ADMIN" : "BUSINESS WORKSPACE"}
+          {access.isPlatformAdmin ? "PLATFORM ADMIN" : "MY SHOP"}
         </p>
         <nav>
           {(access.isPlatformAdmin
@@ -204,7 +200,7 @@ function App() {
               {name === "audit-logs"
                 ? "Audit log"
                 : name === "shops"
-                  ? "Businesses"
+                  ? "Shop"
                   : label(name)}
             </a>
           ))}
@@ -222,11 +218,7 @@ function App() {
               ? "Platform administration"
               : "Shop management"}
           </span>
-          <span className="admin-tag">
-            {access.isPlatformAdmin
-              ? "Platform administrator"
-              : "Business member"}
-          </span>
+          {access.isPlatformAdmin && <span className="admin-tag">Platform administrator</span>}
         </header>
         <div className="page">
           {/* Until the email is verified, no owner can add this account to a team. */}

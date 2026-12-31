@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SaleBillScan, SaleScanLine } from '@invento/shared';
-import { assignProduct, blockingLines, boxLayout, initialReviewLines, productChoices, rematchUnpicked, reviewLineError, reviewStatus, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
+import { assignProduct, blankReviewLine, blockingLines, boxLayout, initialReviewLines, learnedAliasesFrom, linesNeeding, moveRegion, nextOf, resizeRegion, productChoices, rematchUnpicked, reviewLayout, reviewLineError, reviewStatus, rowAction, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
 
 const products = [
   { id: 'rice', name: 'Rice', sku: 'RICE-1', unit: 'KG', sellingPrice: '50', status: 'ACTIVE', sellingOptions: [{ id: 'rice-bag', unit: 'BOX', sellingPrice: '1200' }] },
@@ -109,5 +109,92 @@ describe('rematchUnpicked', () => {
     const bill = scan([scanned({})]);
     const chosen = { ...assignProduct(initialReviewLines(bill, [])[0], products[1]), confirmed: true };
     expect(rematchUnpicked([chosen], bill, products)[0]).toBe(chosen);
+  });
+});
+
+describe('the review list', () => {
+  const shop = [
+    ...products,
+    { id: 'top-s', name: '3 Track Top Silver', sku: 'TT-S', unit: 'KG', sellingPrice: '280', status: 'ACTIVE', finishId: 'silver', section: '3 Track Top' },
+    { id: 'bot-s', name: '3 Track Bottom Silver', sku: 'TB-S', unit: 'KG', sellingPrice: '280', status: 'ACTIVE', finishId: 'silver', section: '3 Track Bottom' },
+    { id: 'lock-c', name: 'Interlock Color', sku: 'IL-C', unit: 'KG', sellingPrice: '320', status: 'ACTIVE', finishId: 'color', section: 'Interlock' },
+  ];
+  const finishes = [{ id: 'silver', name: 'Silver' }, { id: 'color', name: 'Color' }, { id: 'wooden', name: 'Wooden' }];
+  const line = (id: string, productId: string | null, quantity: string, price: string, extra: Partial<ReviewLine> = {}): ReviewLine => ({ id, scanned: scanned({ id, confidence: 0.99, match: null }), included: true, productId, quantity, price, confirmed: false, ...extra });
+  const bill = [
+    line('1', 'top-s', '12.4', '280.00'),
+    line('2', 'eggs', '3', '7.00', { scanned: scanned({ id: '2', confidence: 0.8 }) }),
+    line('3', 'lock-c', '6.2', '320.00'),
+    line('4', 'bot-s', '10.4', '280.00'),
+    line('5', null, '20', '85.00'),
+  ];
+
+  it('puts each finish in its own group, in the shop order, and leaves the rest in bill order', () => {
+    const { groups, rest } = reviewLayout(bill, shop, finishes);
+    expect(groups.map((group) => [group.name, group.lines.map((entry) => entry.id)])).toEqual([['Silver', ['1', '4']], ['Color', ['3']]]);
+    expect(groups[0]).toMatchObject({ sections: 2, rate: '280.00', action: 'done' });
+    expect(groups[0].kg).toBeCloseTo(22.8);
+    expect(groups[0].amount).toBeCloseTo(6384);
+    expect(rest.map((entry) => entry.id)).toEqual(['2', '5']);
+  });
+
+  it('totals only kept sections, shows no single rate when they differ, and takes the most urgent colour', () => {
+    const changed = bill.map((entry) => (entry.id === '4' ? { ...entry, price: '290.00', scanned: scanned({ id: '4', confidence: 0.8 }) } : entry));
+    const [silver] = reviewLayout(changed, shop, finishes).groups;
+    expect(silver).toMatchObject({ rate: null, action: 'ok' });
+    const removed = bill.map((entry) => (entry.id === '4' ? { ...entry, included: false } : entry));
+    expect(reviewLayout(removed, shop, finishes).groups[0]).toMatchObject({ sections: 1, rate: '280.00' });
+    const broken = bill.map((entry) => (entry.id === '1' ? { ...entry, quantity: '' } : entry));
+    expect(reviewLayout(broken, shop, finishes).groups[0].action).toBe('choose');
+  });
+
+  it('says what the button on each row does', () => {
+    expect(rowAction(bill[0], shop[3])).toBe('done');
+    expect(rowAction(bill[1], shop[1])).toBe('ok');
+    expect(rowAction(bill[4], undefined)).toBe('choose');
+    expect(rowAction({ ...bill[0], quantity: '0' }, shop[3])).toBe('fix');
+    expect(rowAction({ ...bill[4], included: false }, undefined)).toBe('undo');
+  });
+
+  it('counts what is left and steps through it', () => {
+    expect(linesNeeding(bill, shop)).toEqual({ check: ['2'], fix: ['5'], choosing: true });
+    expect(linesNeeding([{ ...bill[0], price: '' }], shop).choosing).toBe(false);
+    expect(nextOf(['a', 'b'], null)).toBe('a');
+    expect(nextOf(['a', 'b'], 'a')).toBe('b');
+    expect(nextOf(['a', 'b'], 'b')).toBe('a');
+    expect(nextOf([], 'a')).toBeNull();
+  });
+
+  it('starts an added line with nothing chosen, and never learns a name from it', () => {
+    const added = blankReviewLine('new');
+    expect(rowAction(added, undefined)).toBe('choose');
+    const chosen = { ...assignProduct(added, shop[1]), confirmed: true };
+    expect(chosen).toMatchObject({ productId: 'eggs', quantity: '', price: '7.00' });
+    expect(rowAction(chosen, shop[1])).toBe('fix');
+    expect(rowAction({ ...chosen, quantity: '2' }, shop[1])).toBe('done');
+    expect(learnedAliasesFrom([{ ...chosen, quantity: '2' }])).toEqual([]);
+  });
+
+  it('carries typed pieces to the bill and adds them when lines merge', () => {
+    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' })])).toEqual([{ productId: 'top-s', quantity: '12.4', price: '280.00', pieces: '3' }]);
+    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' }), line('2', 'top-s', '1.6', '280', { pieces: '1' })])).toEqual([{ productId: 'top-s', quantity: '14', price: '280.00', pieces: '4' }]);
+    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' }), line('2', 'top-s', '1.6', '280')])).toEqual([{ productId: 'top-s', quantity: '14', price: '280.00' }]);
+  });
+});
+
+describe('marking the bill by hand', () => {
+  const start = { x: 0.2, y: 0.2, width: 0.4, height: 0.4 };
+  it('moves the rectangle without leaving the photo', () => {
+    expect(moveRegion(start, 0.1, -0.1)).toEqual({ x: expect.closeTo(0.3), y: expect.closeTo(0.1), width: 0.4, height: 0.4 });
+    expect(moveRegion(start, 2, -2)).toEqual({ x: 0.6, y: 0, width: 0.4, height: 0.4 });
+  });
+  it('drags one corner and keeps the opposite one, never smaller than the minimum', () => {
+    const grown = resizeRegion(start, 'br', 0.2, 0.3);
+    expect(grown).toEqual({ x: 0.2, y: 0.2, width: expect.closeTo(0.6), height: expect.closeTo(0.7) });
+    const pulled = resizeRegion(start, 'tl', 0.9, 0.9);
+    expect(pulled.x + pulled.width).toBeCloseTo(0.6);
+    expect(pulled.width).toBeCloseTo(0.12);
+    expect(pulled.height).toBeCloseTo(0.12);
+    expect(resizeRegion(start, 'tr', 5, -5)).toEqual({ x: 0.2, y: 0, width: 0.8, height: expect.closeTo(0.6) });
   });
 });

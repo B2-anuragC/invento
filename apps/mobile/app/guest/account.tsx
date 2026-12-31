@@ -115,7 +115,7 @@ export default function GuestAccountScreen() {
         <Text accessibilityRole="alert" style={styles.error}>{loadError}</Text>
         <ActionButton fullWidth variant="secondary" title="Try again" onPress={retrySummary} />
       </> : null}
-      <Text style={styles.meta}>Everything is uploaded as a new shop on your account, with the same bill and note numbers, and its stock and payment history. It is never merged into a shop the account already has. Once it is uploaded, you can add staff and use the shop on other devices.</Text>
+      <Text style={styles.meta}>Everything is uploaded as a new shop on your account, with the same bill and note numbers, and its stock and payment history. It is never merged into a shop the account already has. Once it is uploaded, you can use the shop on other devices.</Text>
     </View> : null}
 
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}

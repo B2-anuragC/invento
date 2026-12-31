@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { SHOP_ID_TAKEN_MESSAGE } from "@invento/shared";
 import { EMAIL_TAKEN_MESSAGE } from "@invento/shared";
 import { api, clearSession, createShop, hasStoredSession, login, register, resumeSession } from "../src/api.ts";
 
@@ -72,6 +73,16 @@ test("createShop sends a clean name and shop ID, then refreshes panel access", a
   assert.equal(post.auth, "Bearer access-1");
   assert.equal(calls.at(-1).url, "/api/auth/panel-access");
   assert.deepEqual(result, { shop, access: { isPlatformAdmin: false, shops: [shop] } });
+});
+
+test("a retry after a lost answer opens the shop that was already made", async () => {
+  const shop = { id: "b1", name: "Shop", slug: "shop-1" };
+  let shops = [shop];
+  routes["POST /api/businesses"] = () => reply(409, { success: false, error: { message: SHOP_ID_TAKEN_MESSAGE } });
+  routes["GET /api/auth/panel-access"] = () => reply(200, { isPlatformAdmin: false, shops });
+  assert.deepEqual((await createShop({ name: "Shop", slug: "shop-1" })).shop, shop);
+  shops = [];
+  await assert.rejects(createShop({ name: "Shop", slug: "shop-1" }), { message: SHOP_ID_TAKEN_MESSAGE });
 });
 
 test("a double click creates one shop", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildScanProposal, GEMINI_READER_INSTRUCTIONS, geminiToBillReading, NOT_A_SALE_BILL_MESSAGE, parseGeminiReading, type GeminiReading,
+  buildFoundBills, buildScanProposal, chosenBillNote, GEMINI_FINDER_INSTRUCTIONS, geminiToBillFinding, parseGeminiFinding, GEMINI_READER_INSTRUCTIONS, geminiToBillReading, NOT_A_SALE_BILL_MESSAGE, parseGeminiReading, type GeminiReading,
 } from './sale-scan-reading.js';
 import type { MatchProduct } from './sale-scan-match.js';
 
@@ -52,5 +52,35 @@ describe('buildScanProposal', () => {
 
   it('refuses a photo that is not a sale bill', () => {
     expect(() => buildScanProposal({ reading: { isSaleBill: false, lines: [], written }, products: [], catalogue: [], image, seen: image, newId })).toThrow(NOT_A_SALE_BILL_MESSAGE);
+  });
+});
+
+describe('finding the bills on a page', () => {
+  const seen = { width: 1000, height: 2000 };
+  const bill = (box_2d: number[], extra = {}) => ({ box_2d, customerName: null, date: null, total: null, items: null, ...extra });
+
+  it('asks Gemini for 0–1000 boxes and checks the answer', () => {
+    expect(GEMINI_FINDER_INSTRUCTIONS).toContain('box_2d');
+    expect(GEMINI_FINDER_INSTRUCTIONS).not.toContain('- box: ');
+    expect(() => parseGeminiFinding({ bills: [bill([0, 0, 10])] })).toThrow(/bill 1 box/);
+    expect(() => parseGeminiFinding({})).toThrow(/bills/);
+  });
+
+  it('offers the bills top to bottom and drops boxes too small to be a bill', () => {
+    const finding = geminiToBillFinding(parseGeminiFinding({ bills: [
+      bill([500, 100, 900, 900], { customerName: ' Ramesh ', date: '2026-12-30', total: 12400, items: 8 }),
+      bill([50, 100, 400, 900], { date: '30/12', items: 0 }),
+      bill([950, 100, 960, 120]),
+    ] }), seen);
+    let n = 0;
+    const bills = buildFoundBills({ finding, seen, newId: () => `b${++n}` });
+    expect(bills.map((found) => found.box.y)).toEqual([0.05, 0.5]);
+    expect(bills[1]).toMatchObject({ customerName: 'Ramesh', date: '2026-12-30', total: '12400', items: 8, box: { x: 0.1, y: 0.5, width: 0.8, height: 0.4 } });
+    expect(bills[0]).toMatchObject({ date: null, items: null });
+  });
+
+  it('names the chosen bill as a rectangle on the 0 to 1000 scale', () => {
+    expect(chosenBillNote({ x: 0.1, y: 0.5, width: 0.8, height: 0.4 })).toContain('[500, 100, 900, 900]');
+    expect(chosenBillNote({ x: -0.2, y: 0.9, width: 1.5, height: 0.4 })).toContain('[900, 0, 1000, 1000]');
   });
 });

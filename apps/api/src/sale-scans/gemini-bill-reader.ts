@@ -3,8 +3,9 @@
 // as the Claude reader, so nothing after the reader changes.
 import { ApiError, FinishReason, GoogleGenAI } from '@google/genai';
 import {
-  billRequestText, DEFAULT_GEMINI_MODEL, GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA, geminiToBillReading, parseGeminiReading,
-  type BillReading, type CatalogueEntry,
+  billRequestText, DEFAULT_GEMINI_MODEL, finderRequestText, GEMINI_FINDER_INSTRUCTIONS, GEMINI_FINDER_SCHEMA, GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA,
+  geminiToBillFinding, geminiToBillReading, parseGeminiFinding, parseGeminiReading,
+  type BillFinding, type BillReading, type CatalogueEntry,
 } from '@invento/shared';
 import { Injectable, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -31,28 +32,34 @@ export class GeminiBillReader {
   }
 
   async read(image: BillImage, catalogue: CatalogueEntry[]): Promise<BillReading> {
+    const answer = await this.ask(image, billRequestText(image, catalogue), GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA, 16000, 'This bill is too long to read in one photo. Photograph it in parts.');
+    return geminiToBillReading(this.parsed(answer, parseGeminiReading), image);
+  }
+
+  /** Finds the separate bills on a page, so the person chooses one before anything is read. */
+  async find(image: BillImage): Promise<BillFinding> {
+    const answer = await this.ask(image, finderRequestText(image), GEMINI_FINDER_INSTRUCTIONS, GEMINI_FINDER_SCHEMA, 2000, 'This page has too many bills to tell apart. Photograph one bill.');
+    return geminiToBillFinding(this.parsed(answer, parseGeminiFinding), image);
+  }
+
+  private parsed<T>(text: string, parse: (value: unknown) => T): T {
+    try {
+      return parse(JSON.parse(text));
+    } catch (error) {
+      this.logger.warn(`Bill reading returned unexpected output: ${(error as Error).message}`);
+      throw new UnprocessableEntityException('Could not read the bill. Try a clearer photo.');
+    }
+  }
+
+  private async ask(image: BillImage, text: string, systemInstruction: string, schema: unknown, maxOutputTokens: number, tooLong: string): Promise<string> {
     const client = this.gemini();
     const model = this.config.get<string>('GEMINI_MODEL')?.trim() || DEFAULT_GEMINI_MODEL;
     let response;
     try {
       response = await client.models.generateContent({
         model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType: image.mimeType, data: image.data.toString('base64') } },
-              { text: billRequestText(image, catalogue) },
-            ],
-          },
-        ],
-        config: {
-          systemInstruction: GEMINI_READER_INSTRUCTIONS,
-          responseMimeType: 'application/json',
-          responseJsonSchema: GEMINI_RESPONSE_SCHEMA,
-          maxOutputTokens: 16000,
-          temperature: 0,
-        },
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: image.mimeType, data: image.data.toString('base64') } }, { text }] }],
+        config: { systemInstruction, responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens, temperature: 0 },
       });
     } catch (error) {
       if (error instanceof ApiError) {
@@ -73,18 +80,11 @@ export class GeminiBillReader {
     }
 
     const finish = response.candidates?.[0]?.finishReason;
-    if (finish === FinishReason.MAX_TOKENS) throw new UnprocessableEntityException('This bill is too long to read in one photo. Photograph it in parts.');
+    if (finish === FinishReason.MAX_TOKENS) throw new UnprocessableEntityException(tooLong);
     if (response.promptFeedback?.blockReason || (finish && finish !== FinishReason.STOP)) {
       this.logger.warn(`Bill reading stopped: ${response.promptFeedback?.blockReason ?? finish}`);
       throw new UnprocessableEntityException('This photo could not be read as a bill.');
     }
-    let parsed;
-    try {
-      parsed = parseGeminiReading(JSON.parse(response.text ?? ''));
-    } catch (error) {
-      this.logger.warn(`Bill reading returned unexpected output: ${(error as Error).message}`);
-      throw new UnprocessableEntityException('Could not read the bill. Try a clearer photo.');
-    }
-    return geminiToBillReading(parsed, image);
+    return response.text ?? '';
   }
 }

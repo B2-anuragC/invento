@@ -7,7 +7,7 @@ const platformPages: Record<string, [list: string, detail: string]> = {
   users: ["Users", "User"],
   "audit-logs": ["Audit log", "Audit log"],
   roles: ["Businesses", "Businesses"],
-  setup: ["Create your shop", "Create your shop"],
+  setup: ["Your shop", "Your shop"],
 };
 
 /** Title while signed out: create account, or the sign-in page for any other route. */
@@ -21,7 +21,7 @@ export function platformPageTitle(route: string | null): string {
   if (route === null) return `Sign in · ${APP}`;
   const [, section = "", id] = route.split("/");
   const page = platformPages[section];
-  if (!page) return section === "shops" ? `Businesses · ${APP}` : `Page not found · ${APP}`;
+  if (!page) return section === "shops" ? `Shop · ${APP}` : `Page not found · ${APP}`;
   return `${id ? page[1] : page[0]} · ${APP}`;
 }
 

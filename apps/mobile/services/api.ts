@@ -9,9 +9,10 @@ import type { OfflineSnapshot } from './offline-model';
 import { planAdjustment, planBillEdit, planBillReturn, planBusinessDetails, planCancel, planPayment, planPricingAccess, type PlannedAction } from './offline-actions';
 import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
 import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile, whileMovingFiles } from './file-storage';
-import type { LearnedAlias, ProductAliasRecord, SaleBillScan } from '@invento/shared';
+import type { BillsOnPhoto, LearnedAlias, ProductAliasRecord, SaleBillScan, ScanBox } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
 import { isServerUnreachable, savedOrLiveAccess } from './access-fallback';
+import { ownShopFor } from './own-shop';
 export type SellingOption = { id: string; name: string; unit: string; quantity: string; sellingPrice: string; piecesPerUnit?: number };
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
@@ -721,10 +722,10 @@ export async function createBusiness(
   session: AppSession,
   input: CreateBusinessInput,
 ): Promise<{ id: string; name: string; slug: string }> {
-  return request('/businesses', {
+  return request<{ id: string; name: string; slug: string }>('/businesses', {
     method: 'POST',
     body: JSON.stringify(input),
-  }, session);
+  }, session).catch((error: unknown) => ownShopFor(input.slug, error, () => fetchBusinesses(session)));
 }
 
 export async function fetchDashboardSummary(session: AppSession): Promise<DashboardSummary> {
@@ -984,11 +985,20 @@ export async function fetchProductAliases(session: AppSession): Promise<ProductA
  * proposed lines. It saves nothing, needs a connection, and is unavailable on a
  * device-only shop.
  */
-export async function scanSaleBill(session: AppSession, image: string): Promise<SaleBillScan> {
+async function uploadedBillPhoto(session: AppSession, image: string): Promise<string> {
   await assertClientPermission(session, 'sales.create');
   if (isDeviceOnly(session)) throw new ApiError('Bill scanning needs an online shop. Create an account to use it.', 400);
-  const uploaded = image.startsWith('file:') ? (await resolveLocalFile(image, session)).url : image;
-  return request<SaleBillScan>('/sale-scans', { method: 'POST', body: JSON.stringify({ image: uploaded }) }, session);
+  return image.startsWith('file:') ? (await resolveLocalFile(image, session)).url : image;
+}
+
+/** The separate bills on a photographed page, found before any of them is read. */
+export async function findSaleBills(session: AppSession, image: string): Promise<BillsOnPhoto> {
+  return request<BillsOnPhoto>('/sale-scans/bills', { method: 'POST', body: JSON.stringify({ image: await uploadedBillPhoto(session, image) }) }, session);
+}
+
+/** Reads the bill on the photo; with `region`, only that part of it (the chosen bill). */
+export async function scanSaleBill(session: AppSession, image: string, region?: ScanBox): Promise<SaleBillScan> {
+  return request<SaleBillScan>('/sale-scans', { method: 'POST', body: JSON.stringify({ image: await uploadedBillPhoto(session, image), ...(region ? { region } : {}) }) }, session);
 }
 
 export async function fetchSuppliers(session: AppSession): Promise<SupplierRecord[]> {

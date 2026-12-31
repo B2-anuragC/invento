@@ -2,7 +2,8 @@ import { ActionButton, formatUnitLabel } from '@/components/invento-ui';
 import { FormError } from '@/components/form-error';
 import { Ionicons } from '@/components/ui/icon';
 import { appSession, createProduct, recordOpeningStock, type ProductRecord } from '@/services/api';
-import { productChoices, suggestSku, type ReviewLine } from '@/services/bill-scan';
+import { PiecesField } from '@/components/pieces-field';
+import { productChoices, reviewLineError, suggestSku, type ReviewLine } from '@/services/bill-scan';
 import { formatMoney } from '@/services/format';
 import { piecesPerUnitError } from '@/services/form-blockers';
 import { openingStockError } from '@/services/new-product';
@@ -64,6 +65,59 @@ export function ProductPickerSheet({ line, products, canCreate, onPick, onCreate
         {!choices.length ? <Text style={styles.meta}>No products found.</Text> : null}
       </ScrollView>
       {canCreate ? <ActionButton fullWidth variant="secondary" title={`Create “${(search || line.scanned.name).slice(0, 30)}” as a new product`} onPress={onCreate} /> : null}
+    </Sheet>
+  );
+}
+
+/**
+ * Changes one scanned line: its product, quantity and rate, and for an
+ * aluminium section its pieces. Slides up over the list; Save keeps the
+ * changes and counts the line as checked.
+ */
+export function LineEditSheet({ line, product, number, onSave, onChangeProduct, onRemove, onClose }: {
+  line: ReviewLine; product: ProductRecord | undefined; number: number;
+  onSave: (change: { quantity: string; price: string; pieces?: string }) => void; onChangeProduct: () => void; onRemove: () => void; onClose: () => void;
+}) {
+  const [quantity, setQuantity] = useState(line.quantity);
+  const [price, setPrice] = useState(line.price);
+  const [pieces, setPieces] = useState(line.pieces ?? '');
+  const section = Boolean(product?.finishId);
+  const unit = product ? product.sellingOptions?.find((option) => option.id === line.optionId)?.name ?? formatUnitLabel(product.unit) : line.scanned.unit ? formatUnitLabel(line.scanned.unit) : '';
+  const problem = product ? reviewLineError({ ...line, quantity, price }, product) : '';
+  const amount = (Number(quantity) || 0) * (Number(price) || 0);
+  const written = line.scanned.text || line.scanned.name;
+  return (
+    <Sheet title={product?.name ?? `Line ${number}`} onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={styles.list} contentContainerStyle={{ gap: 10 }}>
+        {written ? <Text style={styles.meta}>Bill says: <Text style={styles.bold}>{written}</Text></Text> : <Text style={styles.meta}>Added by you; it is not on the photo.</Text>}
+        <Pressable accessibilityRole="button" accessibilityLabel={product ? `Change product, now ${product.name}` : 'Choose product'} onPress={onChangeProduct} style={styles.productBox}>
+          <Text numberOfLines={2} style={[styles.bold, styles.fill, !product && styles.missing]}>{product ? product.name : 'No product chosen'}</Text>
+          <Text style={styles.green}>{product ? 'Change product' : 'Choose product'}</Text>
+        </Pressable>
+        <View style={styles.fields}>
+          <View style={styles.field}>
+            <Text style={styles.small}>{section ? 'Weight (kg)' : `Qty${unit ? ` (${unit})` : ''}`}</Text>
+            <TextInput accessibilityLabel={`Quantity, line ${number}`} value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" selectTextOnFocus style={styles.input} />
+          </View>
+          {section ? <PiecesField name={product?.name ?? 'this section'} value={pieces} onChange={setPieces} showHelp={false} style={styles.piecesField} /> : null}
+          <View style={styles.field}>
+            <Text style={styles.small}>Rate (₹{unit ? ` per ${unit}` : ''})</Text>
+            <TextInput accessibilityLabel={`Rate, line ${number}`} value={price} onChangeText={setPrice} keyboardType="decimal-pad" selectTextOnFocus style={styles.input} />
+          </View>
+        </View>
+        <View style={styles.amountBox}>
+          <Text style={[styles.meta, styles.fill]}>Amount</Text>
+          <Text style={styles.title}>{formatMoney(amount)}</Text>
+        </View>
+        {section ? <Text style={styles.meta}>Pieces are counted for stock only; the amount is kg × rate. You can also type them on the bill.</Text> : null}
+        {line.converted && quantity === line.quantity ? <Text style={styles.meta}>Converted {line.converted}</Text> : null}
+        {line.scanned.amount && Math.abs(Number(line.scanned.amount) - amount) > 1 ? <Text style={styles.meta}>The bill says {formatMoney(Number(line.scanned.amount))} for this line.</Text> : null}
+        <FormError message={problem} />
+      </ScrollView>
+      <View style={styles.row}>
+        <View style={styles.fill}><ActionButton fullWidth variant="secondary" title="Remove" onPress={onRemove} /></View>
+        <View style={{ flex: 2 }}><ActionButton fullWidth title="Save" disabled={!product || Boolean(problem)} onPress={() => onSave({ quantity, price, ...(section ? { pieces } : {}) })} /></View>
+      </View>
     </Sheet>
   );
 }
@@ -175,4 +229,11 @@ const styles = StyleSheet.create({
   meta: { color: '#737B77' },
   label: { fontWeight: '700', color: '#24332A' },
   green: { color: '#176B50', fontWeight: '700' },
+  small: { color: '#737B77', fontSize: 12, fontWeight: '700' },
+  missing: { color: '#B42318' },
+  productBox: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: '#DEE5E1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  fields: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  field: { flex: 1, minWidth: 0, gap: 5 },
+  piecesField: { flex: 1, minWidth: 0, marginTop: 0 },
+  amountBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F1F7F4', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
 });

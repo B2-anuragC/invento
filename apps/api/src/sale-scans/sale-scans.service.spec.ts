@@ -2,7 +2,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '@invento/shared';
 import { BadRequestException, ForbiddenException, HttpException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import sharp from 'sharp';
-import type { BillReading } from './bill-reader.js';
+import type { BillFinding, BillReading } from './bill-reader.js';
 import { SaleScansService, normaliseBox, resizedSize } from './sale-scans.service.js';
 
 const IMAGE = '/files/' + 'a'.repeat(64) + '/original';
@@ -17,9 +17,9 @@ const reading = (extra: Partial<BillReading> = {}): BillReading => ({
   ...extra,
 });
 
-async function setup(options: { role?: string; configured?: boolean; reading?: BillReading; fileKind?: string; aliases?: unknown[] } = {}) {
+async function setup(options: { role?: string; configured?: boolean; reading?: BillReading; finding?: BillFinding; fileKind?: string; aliases?: unknown[]; paper?: string } = {}) {
   const role = options.role ?? 'OWNER';
-  const photo = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#ffffff' } }).webp().toBuffer();
+  const photo = await sharp({ create: { width: 400, height: 300, channels: 3, background: options.paper ?? '#ffffff' } }).webp().toBuffer();
   const prisma = {
     user: { findUnique: vi.fn(async () => ({ isActive: true, isPlatformAdmin: false })) },
     businessUser: { findUnique: vi.fn(async () => ({ role, isActive: true, business: { isActive: true }, roleDefinition: { permissions: [...(DEFAULT_ROLE_PERMISSIONS[role] ?? [])] } })) },
@@ -39,7 +39,7 @@ async function setup(options: { role?: string; configured?: boolean; reading?: B
     }),
     read: vi.fn(async () => ({ data: photo, manifest: {}, mimeType: 'image/webp' })),
   };
-  const reader = { configured: options.configured ?? true, read: vi.fn(async () => options.reading ?? reading()) };
+  const reader = { configured: options.configured ?? true, read: vi.fn(async () => options.reading ?? reading()), find: vi.fn(async () => options.finding ?? { bills: [] }) };
   const aliases = { forBusiness: vi.fn(async () => options.aliases ?? []) };
   const service = new SaleScansService(prisma as never, files as never, reader as never, aliases as never);
   return { service, prisma, files, reader, aliases };
@@ -123,6 +123,27 @@ describe('SaleScansService.scan', () => {
     await expect(service.scan('user-1', 'business-1', IMAGE)).rejects.toMatchObject({ status: 503 });
   });
 
+  it('blanks the page outside the chosen part before reading, and keeps its size', async () => {
+    const { service, reader } = await setup({ paper: '#000000' });
+    const whole = await service.scan('user-1', 'business-1', IMAGE);
+    const scan = await service.scan('user-1', 'business-1', IMAGE, Date.now(), { x: 0.5, y: 0, width: 0.5, height: 1 });
+    const sent = (reader.read.mock.calls[1] as unknown as [{ data: Buffer; width: number; height: number }])[0];
+    expect(sent).toMatchObject({ width: 400, height: 300 });
+    const { data, info } = await sharp(sent.data).raw().toBuffer({ resolveWithObject: true });
+    const red = (x: number, y: number) => data[(y * info.width + x) * info.channels];
+    expect(red(50, 150)).toBeGreaterThan(240);
+    expect(red(350, 150)).toBeLessThan(15);
+    expect(scan.image).toEqual({ url: IMAGE, width: 400, height: 300 });
+    expect(scan.lines[0].box).toEqual(whole.lines[0].box);
+  });
+
+  it('refuses a part too small to hold a bill, before reading anything', async () => {
+    const { service, reader } = await setup();
+    await expect(service.scan('user-1', 'business-1', IMAGE, Date.now(), { x: 0, y: 0, width: 0.01, height: 1 })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.scan('user-1', 'business-1', IMAGE, Date.now(), { x: 'a' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(reader.read).not.toHaveBeenCalled();
+  });
+
   it('limits each person to 20 scans a minute', async () => {
     const { service } = await setup();
     for (let i = 0; i < 20; i++) await service.scan('user-1', 'business-1', IMAGE, 1_000 + i);
@@ -131,5 +152,37 @@ describe('SaleScansService.scan', () => {
     expect((error as HttpException).getStatus()).toBe(429);
     await expect(service.scan('user-2', 'business-1', IMAGE, 2_000)).resolves.toBeDefined();
     await expect(service.scan('user-1', 'business-1', IMAGE, 70_000)).resolves.toBeDefined();
+  });
+});
+
+describe('SaleScansService.bills', () => {
+  const finding: BillFinding = { bills: [
+    { box: { x: 20, y: 160, width: 360, height: 120 }, customerName: 'Ramesh', date: '2026-12-30', total: 12400, items: 8 },
+    { box: { x: 20, y: 15, width: 360, height: 120 }, customerName: null, date: null, total: null, items: 2 },
+  ] };
+
+  it('outlines each bill on the page, top to bottom, and reads no items', async () => {
+    const { service, reader, prisma } = await setup({ finding });
+    const found = await service.bills('user-1', 'business-1', IMAGE);
+    expect(found.image).toEqual({ url: IMAGE, width: 400, height: 300 });
+    expect(found.bills.map((bill) => bill.box)).toEqual([{ x: 0.05, y: 0.05, width: 0.9, height: 0.4 }, { x: 0.05, y: 0.5333, width: 0.9, height: 0.4 }]);
+    expect(found.bills[1]).toMatchObject({ customerName: 'Ramesh', date: '2026-12-30', total: '12400', items: 8 });
+    expect(reader.read).not.toHaveBeenCalled();
+    expect(prisma.product.findMany).not.toHaveBeenCalled();
+  });
+
+  it('needs sales.create and a sale photo of this business', async () => {
+    const viewer = await setup({ role: 'VIEWER', finding });
+    await expect(viewer.service.bills('user-1', 'business-1', IMAGE)).rejects.toBeInstanceOf(ForbiddenException);
+    const other = await setup({ fileKind: 'product', finding });
+    await expect(other.service.bills('user-1', 'business-1', IMAGE)).rejects.toBeInstanceOf(BadRequestException);
+    expect(viewer.reader.find).not.toHaveBeenCalled();
+    expect(other.reader.find).not.toHaveBeenCalled();
+  });
+
+  it('counts towards the same per-minute limit as reading', async () => {
+    const { service } = await setup({ finding });
+    for (let i = 0; i < 20; i++) await service.bills('user-1', 'business-1', IMAGE, 1_000 + i);
+    await expect(service.scan('user-1', 'business-1', IMAGE, 2_000)).rejects.toMatchObject({ status: 429 });
   });
 });

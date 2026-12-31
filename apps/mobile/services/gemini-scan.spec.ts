@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GEMINI_RESPONSE_SCHEMA } from '@invento/shared';
-import { checkGeminiKey, geminiErrorMessage, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
+import { billsFromGemini, checkGeminiKey, geminiErrorMessage, geminiFinderRequest, geminiRequest, matchProducts, proposalFromGemini } from './gemini-scan-core';
 
 const store = new Map<string, string>();
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -48,6 +48,32 @@ describe('on-phone Gemini scan', () => {
     expect(scan.lines[0]).toMatchObject({ id: 'line-1', quantity: '5', rate: '60', match: { productId: 'rice' } });
     expect(scan.lines[0].box).toEqual({ x: 0.05, y: 0.1, width: 0.9, height: 0.1 });
     expect(scan.written).toEqual({ date: '2026-12-20', customerName: 'Ravi', total: '300' });
+  });
+
+  it('finds the bills on a page first, without sending the catalogue', () => {
+    const request = geminiFinderRequest('gemini-3.5-flash-lite', { base64: 'AAAA', mimeType: 'image/jpeg', width: 800, height: 1200 });
+    expect(JSON.stringify(request.body)).not.toContain('catalogue');
+    expect(request.body.contents[0].parts[1].text).toContain('800 × 1200 pixels');
+    const found = { bills: [
+      { box_2d: [520, 50, 900, 950], customerName: 'Ramesh', date: '2026-12-30', total: 12400, items: 8 },
+      { box_2d: [40, 50, 480, 950], customerName: null, date: null, total: null, items: 2 },
+    ] };
+    let n = 0;
+    const bills = billsFromGemini(answer(found), { width: 800, height: 1200 }, () => `bill-${++n}`);
+    expect(bills.map((bill) => bill.box)).toEqual([{ x: 0.05, y: 0.04, width: 0.9, height: 0.44 }, { x: 0.05, y: 0.52, width: 0.9, height: 0.38 }]);
+    expect(bills[1]).toMatchObject({ customerName: 'Ramesh', total: '12400', items: 8 });
+    expect(() => billsFromGemini(answer({ bills: 'none' }), { width: 8, height: 8 }, () => 'x')).toThrow(/clearer photo/);
+    expect(() => billsFromGemini(answer(found, 'MAX_TOKENS'), { width: 8, height: 8 }, () => 'x')).toThrow(/too many bills/);
+  });
+
+  it('sends the whole photo and names the chosen bill in the request', () => {
+    const { products: active, prices } = matchProducts(products);
+    const photo = { base64: 'AAAA', mimeType: 'image/jpeg', width: 800, height: 1200 };
+    const text = (request: ReturnType<typeof geminiRequest>) => (request.body.contents[0].parts[1] as { text: string }).text;
+    const chosen = geminiRequest('gemini-3.5-flash-lite', photo, active, prices, new Map(), { x: 0.05, y: 0.5, width: 0.9, height: 0.4 });
+    expect(text(chosen)).toContain('Read ONLY the bill inside this rectangle');
+    expect(text(chosen)).toContain('[500, 50, 900, 950]');
+    expect(text(geminiRequest('gemini-3.5-flash-lite', photo, active, prices))).not.toContain('rectangle');
   });
 
   it('explains answers it cannot use', () => {

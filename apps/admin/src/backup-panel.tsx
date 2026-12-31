@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { SHOP_ID_MAX, SHOP_NAME_MAX, backupSummary, canCreateShop, shopIdFrom, type BackupPreview } from "@invento/shared";
+import { SHOP_NAME_MAX, backupSummary, canCreateShop, newShopId, type BackupPreview } from "@invento/shared";
 import { api, type PanelAccess } from "./api";
-import { shopIdHint } from "./registration";
 import { restoreFailure } from "./restore-retry";
 import { backupDate, backupFileProblem, downloadBackup, restoreAsNewShop, restoreBackup, saveBlob, uploadBackup } from "./backup-model";
 
@@ -80,7 +79,8 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
+  // One ID per chosen file, so retrying after a lost answer cannot restore it twice.
+  const [shopId, setShopId] = useState("");
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -123,7 +123,7 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
       const checked = await uploadBackup(file, file.name);
       setPreview(checked);
       setName(checked.shop.name);
-      setSlug(checked.shop.slug);
+      setShopId(newShopId(checked.shop.name));
     } catch (err) {
       setError((err as Error).message);
       if (input.current) input.current.value = "";
@@ -139,7 +139,7 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
     setProgress("Restoring… this can take a few minutes for a large shop.");
     try {
       if (target.kind === "new") {
-        const { shop, access } = await restoreAsNewShop(preview.importId, name, shopIdFrom(slug));
+        const { shop, access } = await restoreAsNewShop(preview.importId, name, shopId);
         target.onRestored(shop.id, access);
       } else {
         await restoreBackup(preview.importId, { target: "existing", businessId: target.shopId });
@@ -161,8 +161,7 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
   }
 
   const blocked = target.kind === "existing" && hasData;
-  const ready = target.kind === "existing" ? !hasData : canCreateShop({ name, shopId: shopIdFrom(slug) });
-  const idHint = target.kind === "new" && preview ? shopIdHint(name, slug) : "";
+  const ready = target.kind === "existing" ? !hasData : canCreateShop(name);
   return (
     <section className="panel backup-panel" aria-labelledby="backup-restore">
       <h2 id="backup-restore">{target.kind === "new" ? "Restore a shop from a backup" : "Restore a backup into this shop"}</h2>
@@ -189,24 +188,6 @@ export function BackupRestore({ target }: { target: RestoreTarget }) {
                 New shop name
                 <input value={name} maxLength={SHOP_NAME_MAX} onChange={(e) => setName(e.target.value)} />
               </label>
-              <label>
-                Unique shop ID
-                <input
-                  value={slug}
-                  maxLength={SHOP_ID_MAX}
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  aria-invalid={idHint ? true : undefined}
-                  aria-describedby={idHint ? "restore-shop-id-hint" : undefined}
-                  onChange={(e) => setSlug(e.target.value)}
-                />
-                {idHint && (
-                  <span id="restore-shop-id-hint" className="form-hint error">
-                    {idHint}
-                  </span>
-                )}
-              </label>
-              <p className="form-hint">If this shop already exists on this server, choose a different shop ID, e.g. {shopIdFrom(`${preview.shop.slug}-copy`)}.</p>
             </div>
           )}
           <button className="primary" disabled={!!progress || !ready} onClick={restore}>

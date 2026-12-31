@@ -64,7 +64,7 @@ export function VerifyEmailCard() {
       <Text style={styles.body}>
         {sent
           ? `We sent a 6-digit code to ${session.user.email}. It works for 15 minutes. Check your spam folder too.`
-          : `Confirm that ${session.user.email} is yours. A shop owner can add you to their team only after this, and you can reset your password by email.`}
+          : `Confirm that ${session.user.email} is right, so a password reset code can reach you.`}
       </Text>
       {sent ? (
         <>

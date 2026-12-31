@@ -5,6 +5,7 @@ import {
   assignableRoles,
   membershipStatusConfirmation,
   roleChangeConfirmation,
+  hasTeam,
   roleDeletion,
   roleDescription,
   roleName,
@@ -81,5 +82,18 @@ describe('confirmations', () => {
     expect('blocked' in roleDeletion(roles[5], many) && roleDeletion(roles[5], many)).toMatchObject({ blocked: expect.stringContaining('(A, B, C and 2 more)') });
     expect(roleDeletion(roles[5], [member('Amit', 'VIEWER')])).toMatchObject({ confirm: { title: 'Delete the Cashier role?', message: 'No one has this role. Deleting it cannot be undone.', danger: true } });
     expect(roleDeletion(roles[5], null)).toMatchObject({ confirm: { message: expect.stringContaining('cannot be deleted') } });
+  });
+});
+
+describe('hasTeam', () => {
+  const owner = { role: 'OWNER', userId: 'me' };
+  it('is false for an owner alone, and before anything is loaded', () => {
+    expect(hasTeam(owner, [{ user: { id: 'me' } }])).toBe(false);
+    expect(hasTeam(owner, [])).toBe(false);
+    expect(hasTeam(undefined, null)).toBe(false);
+  });
+  it('is true with anyone else, and always for staff', () => {
+    expect(hasTeam(owner, [{ user: { id: 'me' } }, { user: { id: 'ravi' } }])).toBe(true);
+    expect(hasTeam({ role: 'VIEWER', userId: 'me' }, [])).toBe(true);
   });
 });

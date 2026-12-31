@@ -68,7 +68,7 @@ export function operationPermission(
         } as Record<string, Permission>
       )[handler] ?? null
     );
-  if (controller === 'SaleScansController' && handler === 'scan') return 'sales.create';
+  if (controller === 'SaleScansController' && (handler === 'scan' || handler === 'bills')) return 'sales.create';
   if (controller === 'ProductAliasesController')
     return ({ list: 'products.view', learn: 'sales.create', remove: 'products.update' } as Record<string, Permission>)[handler] ?? null;
   if (controller === 'AluminiumController')

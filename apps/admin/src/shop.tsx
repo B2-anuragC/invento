@@ -7,7 +7,7 @@ import { hasReturns, noteName, noteRows, returnSummary, type Bill } from "./bill
 import { StockAdjustment } from "./stock-adjustment";
 import { SaleCreator } from "./sale-creator";
 import { billGstLabel, chargeGstSwitch, saleTotals, type SaleProduct } from "./sale-model";
-import { GST_STATES, inventoryMovementLabel, inventoryMovementNote, piecesSuffix, sectionProductError, type AluminiumFinishRecord, type EffectiveAccess, type Permission } from "@invento/shared";
+import { GST_STATES, inventoryMovementLabel, inventoryMovementNote, piecesSuffix, sectionProductError, type AluminiumFinishRecord, type EffectiveAccess, type MembershipRecord, type Permission, hasTeam } from "@invento/shared";
 import { firstFieldError } from "./form-validation";
 import { codeName, formatCell, quantity, unitName } from "./format";
 import { billRow, partyBalances, partyBalanceText, type DetailBill } from "./bill-details";
@@ -384,12 +384,13 @@ export function ShopWorkspace({
   const shops = freshShops ?? signedInShops;
   const permittedId =
     requestedId && (platform || shops.some((shop) => shop.id === requestedId));
-  const id = permittedId ? requestedId : undefined;
+  // An account with one shop has nothing to choose: open it.
+  const id = permittedId ? requestedId : !requestedId && !platform && shops.length === 1 ? shops[0].id : undefined;
   if (requestedId && !id)
     return (
       <p role="alert" className="notice">
-        This business is not in your active memberships.{" "}
-        <a href="#/shops">Return to your businesses</a>
+        This shop is not linked to your account.{" "}
+        <a href="#/shops">Go to your shop</a>
       </p>
     );
   return (
@@ -397,17 +398,8 @@ export function ShopWorkspace({
       {!id && (
         <div className="page-heading">
           <div>
-            <p className="eyebrow">BUSINESS MANAGEMENT</p>
-            <h1>Your businesses</h1>
-            <p className="muted">
-              Choose a business to open its management workspace.
-            </p>
+            <h1>Choose your shop</h1>
           </div>
-          {!platform && (
-            <a className="button-link" href="#/setup">
-              Add or restore a business
-            </a>
-          )}
         </div>
       )}
       {id ? (
@@ -426,8 +418,8 @@ export function ShopWorkspace({
         </p>
       ) : !shops.length ? (
         <p className="notice">
-          You are not a member of any business now.{" "}
-          <a href="#/setup">Add or restore a business</a>
+          No shop is linked to this account now.{" "}
+          <a href="#/setup">Set up your shop</a>
         </p>
       ) : (
         <div className="business-picker">
@@ -438,9 +430,8 @@ export function ShopWorkspace({
               href={`#/shops/${encodeURIComponent(shop.id)}`}
             >
               <strong>{shop.name}</strong>
-              <span>{shop.slug}</span>
               <span className="business-choice-action">
-                Manage business<span aria-hidden> →</span>
+                Open shop<span aria-hidden> →</span>
               </span>
             </a>
           ))}
@@ -516,16 +507,34 @@ function Shop({
     data: "business.update",
   };
   const can = (p: Permission) => !!access.data?.permissions.includes(p);
+  const [members, setMembers] = useState<MembershipRecord[]>([]);
+  const canSeeMembers = can("members.view");
+  React.useEffect(() => {
+    if (platform || !canSeeMembers) return;
+    let current = true;
+    api<MembershipRecord[]>(`/businesses/${encodeURIComponent(id)}/access/members`)
+      .then((result) => {
+        if (current) setMembers(result);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [id, platform, canSeeMembers]);
   // Members or roles alone are enough for the Team and roles tab.
   // Backups hold every price and contact: the shop's owner only, never platform support.
   const isOwner = !platform && access.data?.role === "OWNER";
-  const visible = sections.filter((s) => (s === "data" ? isOwner : can(sectionPermission[s]) || (s === "team" && can("roles.view"))));
   const requested = section === "roles" ? "team" : section;
+  // Only the owner uses the shop: leave the team tab out. Its address (…/team) still opens it.
+  const team = platform || hasTeam(access.data, members);
+  const visible = sections.filter((s) =>
+    s === "data" ? isOwner : s === "team" ? (team || requested === "team") && (can("members.view") || can("roles.view")) : can(sectionPermission[s]),
+  );
   const active = visible.includes(requested) ? requested : visible[0];
   const shopName = business.data ? String(business.data.name) : undefined;
   React.useEffect(() => {
     document.title = shopPageTitle(
-      active ? (sectionTitles[active] ?? label(active)) : "Business workspace",
+      active ? (sectionTitles[active] ?? label(active)) : "Shop",
       shopName,
     );
   }, [active, shopName]);
@@ -537,26 +546,28 @@ function Shop({
           <strong>You no longer have access to this shop.</strong> The owner may have removed you, or the shop was closed.
         </p>
         <button className="primary" onClick={() => (location.hash = "/shops")}>
-          Back to your businesses
+          Back to your shop
         </button>
       </div>
     );
   const stale = access.stale || business.stale;
   return (
     <>
-      <a className="back" href={platform ? "#/businesses" : "#/shops"}>
-        <span aria-hidden>← </span>Back to businesses
-      </a>
+      {(platform || shops.length > 1) && (
+        <a className="back" href={platform ? "#/businesses" : "#/shops"}>
+          <span aria-hidden>← </span>{platform ? "Back to businesses" : "All shops"}
+        </a>
+      )}
       {business.data && (
         <div className="business-header">
           <div>
             <h1>{String(business.data.name)}</h1>
-            <p>Business workspace · Operations, team and access</p>
+            {platform && <p>Business workspace · Operations, team and access</p>}
           </div>
           <div className="header-actions">
             {!platform && shops.length > 1 && (
               <select
-                aria-label="Selected business"
+                aria-label="Selected shop"
                 value={id}
                 onChange={(event) => {
                   location.hash = `/shops/${encodeURIComponent(event.target.value)}`;
@@ -569,7 +580,7 @@ function Shop({
                 ))}
               </select>
             )}
-            {status(business.data.isActive)}
+            {platform && status(business.data.isActive)}
             {platform && (
               <Manage
                 kind="businesses"
@@ -596,7 +607,7 @@ function Shop({
       )}
       {access.data && business.data?.isActive !== false && (
         <>
-          <div className="tabs" role="tablist" aria-label="Business sections">
+          <div className="tabs" role="tablist" aria-label="Shop sections">
             {visible.map((s) => (
               <button
                 key={s}
@@ -627,6 +638,7 @@ function Shop({
               section={active}
               permissions={access.data.permissions}
               isOwner={isOwner}
+              team={team}
             />
           ) : (
             <p>No shop features are assigned. Contact your business owner.</p>
@@ -642,11 +654,14 @@ function ShopSection({
   section,
   permissions,
   isOwner = false,
+  team = false,
 }: {
   id: string;
   section: string;
   permissions: Permission[];
   isOwner?: boolean;
+  /** Someone besides the owner uses the shop, so what members may see matters. */
+  team?: boolean;
 }) {
   const can = (p: string) => permissions.includes(p as Permission);
   const [revision, setRevision] = useState(0);
@@ -1053,7 +1068,7 @@ function ShopSection({
               refresh();
             }}
           />
-          {can("pricing.manage") && <Pricing id={id} />}
+          {team && can("pricing.manage") && <Pricing id={id} />}
           {!isOwner && (
             <p className="muted" role="note">
               Backup & restore is available to the shop owner.

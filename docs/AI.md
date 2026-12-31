@@ -55,6 +55,17 @@ See [features/bill-scan/task.md](features/bill-scan/task.md).
 - The app shows the photo with a box over each line (green / amber / red by
   confidence), lets the person fix lines, pick or create products, then opens
   the quick sale pre-filled, with the photo attached. The person saves the sale.
+- `POST /sale-scans/bills` finds the separate bills on a photo (a box, name,
+  date, total and item count for each) without reading any items. The app
+  calls it first; when a page holds more than one bill, the person chooses one
+  (or marks the area by hand) before anything is read. One bill skips the step.
+- `POST /sale-scans` takes an optional `region` (fractions of the photo). The
+  server then blanks the rest of the page to white before the reader sees it.
+  It does not crop: a wide, short strip made Gemini place its line boxes
+  wrongly. On-phone scanning sends the whole photo and names the rectangle in
+  the request instead.
+- Each scan is therefore two reader requests (find, then read); both count
+  towards the per-minute limit.
 - Purchase bills, voice and stored aliases are not part of v1.
 
 ## Structured Output

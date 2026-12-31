@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { ProductStatus } from '@prisma/client';
-import { aliasNamesByProduct, buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, type BillReading, type MatchAlias, type MatchProduct, type SaleBillScan } from '@invento/shared';
+import { aliasNamesByProduct, buildFoundBills, buildScanProposal, CATALOGUE_LIMIT, NOT_A_SALE_BILL_MESSAGE, normaliseBox, regionPixels, validRegion, type BillReading, type BillsOnPhoto, type MatchAlias, type MatchProduct, type SaleBillScan, type ScanBox } from '@invento/shared';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { requireBusinessPermission } from '../auth/business-access.js';
@@ -51,8 +51,8 @@ export class SaleScansService {
     private readonly aliases: ProductAliasesService,
   ) {}
 
-  /** Reads a bill photo already uploaded to this business and proposes sale lines. Writes nothing. */
-  async scan(userId: string, businessId: string, imageUrl: string, now = Date.now()): Promise<SaleBillScan> {
+  /** The uploaded bill photo of this business, once the person may scan and the reader is set up. */
+  private async photo(userId: string, businessId: string, imageUrl: string, now: number): Promise<{ url: string; data: Buffer }> {
     await requireBusinessPermission(this.prisma, userId, businessId, 'sales.create');
     if (!this.reader.configured) throw new HttpException('Bill scanning is not set up on this server.', HttpStatus.SERVICE_UNAVAILABLE);
     this.limit(userId, now);
@@ -60,8 +60,30 @@ export class SaleScansService {
     const stored = await this.files.reference(businessId, imageUrl, 'sale');
     const id = /^\/files\/([a-f0-9]{64})\/original$/.exec(stored.url)?.[1];
     if (!id) throw new BadRequestException('Upload the bill photo before scanning it.');
-    const file = await this.files.read(businessId, id, 'original');
-    const image = await this.prepare(file.data);
+    return { url: stored.url, data: (await this.files.read(businessId, id, 'original')).data };
+  }
+
+  /**
+   * Finds the separate bills on an uploaded photo, before any of them is read,
+   * so the person chooses which one to scan. Reads no items and writes nothing.
+   */
+  async bills(userId: string, businessId: string, imageUrl: string, now = Date.now()): Promise<BillsOnPhoto> {
+    const stored = await this.photo(userId, businessId, imageUrl, now);
+    const image = await this.prepare(stored.data);
+    const finding = await this.reader.find(image.forReader);
+    return { image: { url: stored.url, width: image.width, height: image.height }, bills: buildFoundBills({ finding, seen: image.forReader, newId: randomUUID }) };
+  }
+
+  /**
+   * Reads a bill photo already uploaded to this business and proposes sale
+   * lines. With `region`, only that part of the photo (the chosen bill) is
+   * read: the rest of the page is blanked out before the reader sees it. Writes nothing.
+   */
+  async scan(userId: string, businessId: string, imageUrl: string, now = Date.now(), chosen?: unknown): Promise<SaleBillScan> {
+    const region = chosen === undefined || chosen === null ? undefined : validRegion(chosen);
+    if (region === null) throw new BadRequestException('Mark a larger part of the photo to scan.');
+    const stored = await this.photo(userId, businessId, imageUrl, now);
+    const image = await this.prepare(region ? await this.part(stored.data, region) : stored.data);
 
     const rows = await this.prisma.product.findMany({
       where: { businessId, status: ProductStatus.ACTIVE },
@@ -86,6 +108,26 @@ export class SaleScansService {
   proposal(reading: BillReading, products: MatchProduct[], catalogue: MatchProduct[], image: SaleBillScan['image'], seen: { width: number; height: number }, aliases: readonly MatchAlias[] = []): SaleBillScan {
     if (!reading.isSaleBill) throw new UnprocessableEntityException(NOT_A_SALE_BILL_MESSAGE);
     return buildScanProposal({ reading, products, catalogue, image, seen, newId: randomUUID, aliases });
+  }
+
+  /**
+   * The photo with everything outside the chosen part blanked to white, so
+   * nothing else can be read. The page keeps its size and shape: a cropped
+   * strip made the reader place its line boxes wrongly.
+   */
+  private async part(data: Buffer, region: ScanBox): Promise<Buffer> {
+    try {
+      const metadata = await sharp(data).metadata();
+      if (!metadata.width || !metadata.height) throw new Error('No size');
+      const kept = regionPixels(region, { width: metadata.width, height: metadata.height });
+      const chosen = await sharp(data).extract(kept).png().toBuffer();
+      return await sharp({ create: { width: metadata.width, height: metadata.height, channels: 3, background: '#ffffff' } })
+        .composite([{ input: chosen, left: kept.left, top: kept.top }])
+        .webp({ quality: 90 })
+        .toBuffer();
+    } catch {
+      throw new BadRequestException('Could not open this bill photo. Take the photo again.');
+    }
   }
 
   /** Orients the stored photo and keeps it within Claude's limits, so boxes map onto it. */

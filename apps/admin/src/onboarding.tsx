@@ -1,15 +1,13 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   canCreateShop,
   PASSWORD_RULE_HINT,
   registerError,
-  SHOP_ID_MAX,
+  newShopId,
   SHOP_NAME_MAX,
-  shopIdFrom,
 } from "@invento/shared";
 import { createShop, register, type PanelAccess } from "./api";
 import { BackupRestore } from "./backup-panel";
-import { nextShopId, shopIdHint } from "./registration";
 import { VerifyEmailBanner, VerifyEmailForm } from "./verify-email";
 
 /** The two-column page shared by sign-in, create account and shop setup. */
@@ -31,13 +29,12 @@ export function AuthLayout({
           <span className="brand-sub">{label}</span>
         </div>
         <h1>
-          Your shops.
+          Your shop.
           <br />
           One clear view.
         </h1>
         <p>
-          Manage your shop, support your team, and keep every action
-          accountable.
+          Stock, sales, purchases and payments in one place.
         </p>
       </section>
       <section className="login-form">{children}</section>
@@ -61,8 +58,7 @@ export function RegisterPage({
         <p className="eyebrow">VERIFY EMAIL</p>
         <h2>Check your email</h2>
         <p className="muted">
-          Enter the 6-digit code we emailed you. A shop owner can only add you
-          to their team once your email is verified.
+          Enter the 6-digit code we emailed you.
         </p>
         <VerifyEmailForm
           email={registered.email}
@@ -141,7 +137,8 @@ export function RegisterPage({
   );
 }
 
-// Same as the phone's Choose your shop screen, without guest mode.
+// Same as the phone's shop setup, without guest mode. With a shop already, it is
+// only the place to restore a backup as a separate shop.
 export function ShopSetupPage({
   shops,
   onCreated,
@@ -152,53 +149,49 @@ export function ShopSetupPage({
   onSignOut: () => void;
 }) {
   const [name, setName] = useState("");
-  const [shopId, setShopId] = useState({ shopId: "", edited: false });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const ready = canCreateShop({ name, shopId: shopIdFrom(shopId.shopId) });
-  const idHint = shopIdHint(name, shopId.shopId);
+  // Made on the first try and kept for retries, so a lost answer cannot make a second shop.
+  const shopId = useRef("");
+  const ready = canCreateShop(name);
   return (
     <AuthLayout label="SHOP SETUP">
       <div className="setup-heading">
-        <p className="eyebrow">YOUR SHOPS</p>
+        <p className="eyebrow">YOUR SHOP</p>
         <button type="button" onClick={onSignOut}>
           Sign out
         </button>
       </div>
-      <h2>{shops.length ? "Choose your shop" : "Create your shop"}</h2>
+      <h2>{shops.length ? "Restore a backup" : "Set up your shop"}</h2>
       <p className="muted">
-        Business data stays separate for each shop you belong to.
+        {shops.length ? "Restore a backup below, or go back to your shop." : "Enter your shop name to start."}
       </p>
       <VerifyEmailBanner />
       {shops.length ? (
-        <ul className="setup-shops" aria-label="Your businesses">
+        <ul className="setup-shops" aria-label="Your shops">
           {shops.map((shop) => (
             <li key={shop.id}>
               <a href={`#/shops/${shop.id}`}>
                 <span className="setup-initial" aria-hidden>
                   {shop.name.slice(0, 1).toUpperCase()}
                 </span>
-                <span>
-                  {shop.name}
-                  <small>{shop.slug}</small>
-                </span>
+                <span>{shop.name}</span>
               </a>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="muted">No business is linked to this account yet.</p>
-      )}
       <form
         noValidate
-        aria-labelledby="create-business"
+        aria-label="Set up your shop"
         onSubmit={async (e) => {
           e.preventDefault();
           if (!ready || busy) return;
           setBusy(true);
           setError("");
           try {
-            const created = await createShop({ name, slug: shopId.shopId });
+            shopId.current ||= newShopId(name);
+            const created = await createShop({ name, slug: shopId.current });
             onCreated(created.shop.id, created.access);
           } catch (err) {
             setError((err as Error).message);
@@ -206,14 +199,8 @@ export function ShopSetupPage({
           }
         }}
       >
-        <div>
-          <h3 id="create-business">Create a business</h3>
-          <p className="form-hint">
-            Use your shop name. You can update the details later.
-          </p>
-        </div>
         <label>
-          Business name
+          Shop name
           <input
             name="name"
             value={name}
@@ -221,34 +208,9 @@ export function ShopSetupPage({
             placeholder="e.g. Shree Aluminium & Hardware"
             onChange={(e) => {
               setName(e.target.value);
-              setShopId((state) => nextShopId(state, { name: e.target.value }));
               setError("");
             }}
           />
-        </label>
-        <label>
-          Unique shop ID
-          <input
-            name="slug"
-            value={shopId.shopId}
-            maxLength={SHOP_ID_MAX}
-            placeholder="shree-aluminium"
-            autoCapitalize="none"
-            spellCheck={false}
-            aria-invalid={idHint ? true : undefined}
-            aria-describedby={idHint ? "shop-id-hint" : undefined}
-            onChange={(e) => {
-              setShopId((state) =>
-                nextShopId(state, { shopId: e.target.value }),
-              );
-              setError("");
-            }}
-          />
-          {idHint && (
-            <span id="shop-id-hint" className="form-hint error">
-              {idHint}
-            </span>
-          )}
         </label>
         {error && (
           <p role="alert" className="error">
@@ -256,9 +218,10 @@ export function ShopSetupPage({
           </p>
         )}
         <button className="primary" disabled={busy || !ready}>
-          {busy ? "Creating…" : "Create shop"}
+          {busy ? "Starting…" : "Start"}
         </button>
       </form>
+      )}
       <BackupRestore target={{ kind: "new", onRestored: onCreated }} />
     </AuthLayout>
   );

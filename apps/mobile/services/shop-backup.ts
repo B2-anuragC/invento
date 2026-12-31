@@ -7,6 +7,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { BACKUP_MIME_TYPE, backupFileName, type BackupPreview, type BackupRestoreResult } from '@invento/shared';
 import { ApiError, appSession, backupRequest, fetchBusinesses, getApiServerUrl, GUEST_BACKUP_MESSAGE, persistSession, type AppSession } from './api';
 import { offlineCommands, refreshOfflineSnapshot, syncOffline } from './offline-catalog';
+import { ownShopFor } from './own-shop';
 import { isDeviceOnly } from './runtime-mode';
 
 export const OWNER_ONLY_MESSAGE = 'Only the shop owner can download or restore a full backup.';
@@ -111,7 +112,8 @@ export async function uploadShopBackup(session: AppSession, file: BackupFile): P
 
 /** Restores an uploaded backup as a new shop and opens it on this phone. */
 export async function restoreAsNewShop(session: AppSession, importId: string, name: string, slug: string): Promise<AppSession> {
-  const result = await backupRequest<BackupRestoreResult>(`/imports/${encodeURIComponent(importId)}/restore`, { method: 'POST', body: JSON.stringify({ target: 'new', name: name.trim(), slug }) }, session);
+  const result = await backupRequest<BackupRestoreResult>(`/imports/${encodeURIComponent(importId)}/restore`, { method: 'POST', body: JSON.stringify({ target: 'new', name: name.trim(), slug }) }, session)
+    .catch(async (error: unknown) => { const { id, name: made } = await ownShopFor(slug, error, () => fetchBusinesses(session)); return { businessId: id, name: made }; });
   const latest = appSession.current?.user.id === session.user.id ? appSession.current : session;
   const next: AppSession = { ...latest, businessId: result.businessId, businessName: result.name };
   await persistSession(next);

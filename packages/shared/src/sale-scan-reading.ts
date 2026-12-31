@@ -2,7 +2,7 @@
 // given, and how its answer becomes a SaleBillScan. Shared so the server (Claude
 // or Gemini) and the phone (Gemini with the person's own key) read bills the
 // same way.
-import { linesTotalMismatch, type SaleBillScan, type ScanBox } from './sale-scan.js';
+import { linesTotalMismatch, REGION_MIN, type FoundBill, type SaleBillScan, type ScanBox } from './sale-scan.js';
 import { matchLine, type MatchAlias, type MatchProduct } from './sale-scan-match.js';
 
 export const SCAN_UNITS = ['PIECE', 'KG', 'GRAM', 'LITRE', 'MILLILITRE', 'METRE', 'SQUARE_FOOT', 'FOOT', 'PACK', 'BOX', 'DOZEN', 'OTHER'] as const;
@@ -54,6 +54,16 @@ written: the bill date as YYYY-MM-DD if written (else null), the customer name i
 isSaleBill: false if the photo is not a bill or list of sold items; then return no lines.`;
 
 /** The request text that goes with the photo: image size, unit codes and the numbered catalogue. */
+/**
+ * Tells the reader which bill on a page of several to read, when the photo
+ * itself cannot be blanked around it (on the phone). The rectangle is given the
+ * way Gemini gives boxes.
+ */
+export function chosenBillNote(region: ScanBox): string {
+  const k = (value: number) => Math.round(Math.min(Math.max(value, 0), 1) * 1000);
+  return `\n\nThis photo holds more than one bill. Read ONLY the bill inside this rectangle, given as [ymin, xmin, ymax, xmax] on the 0 to 1000 scale: [${k(region.y)}, ${k(region.x)}, ${k(region.y + region.height)}, ${k(region.x + region.width)}]. Ignore every line, name, date and total outside it, as if the rest of the photo were blank.`;
+}
+
 export function billRequestText(image: { width: number; height: number }, catalogue: CatalogueEntry[]): string {
   const list = catalogue.length
     ? catalogue.map((entry, index) => `${index} · ${entry.name} · ${entry.unit} · ₹${entry.price}${entry.aliases?.length ? ` · also written: ${entry.aliases.join(', ')}` : ''}`).join('\n')
@@ -178,6 +188,108 @@ export function normaliseBox(box: { x: number; y: number; width: number; height:
 function decimal(value: number | null, places: number): string | null {
   if (value === null || !Number.isFinite(value) || value < 0) return null;
   return Number(value.toFixed(places)).toString();
+}
+
+// ---- Finding the bills on a page ------------------------------------------------
+// A counter-book page often holds several customers' bills. Before anything is
+// read, the bills are found and outlined so the person chooses the one to scan.
+
+/** One found bill, with its box in pixels of the image the finder saw. */
+export type BillFindingBill = { box: { x: number; y: number; width: number; height: number }; customerName: string | null; date: string | null; total: number | null; items: number | null };
+export type BillFinding = { bills: BillFindingBill[] };
+
+/** More boxes than this on one photo is a misreading, not a page of bills. */
+export const FOUND_BILLS_LIMIT = 12;
+
+export const BILL_FINDER_INSTRUCTIONS = `You look at a photo of a page from a small Indian shop's counter book or bill pad and find every separate handwritten sale bill on it.
+
+A page often holds several bills, one below or beside another, each for a different customer or date. A bill is one customer's list of sold items with its own total. Bills are usually separated by a drawn line, a gap, a new customer name or a new date. Bills may be in English, Hindi (Devanagari) or Hinglish.
+
+For every bill, in order from top to bottom, then left to right:
+- box: the bounding box of the whole bill (its customer name or date heading, all of its item lines and its total) in absolute pixels of the image you see, origin at the top left: x, y of the top-left corner, then width and height. Boxes of different bills must not overlap.
+- customerName: the customer name written on that bill, else null.
+- date: that bill's date as YYYY-MM-DD if written, else null.
+- total: the grand total written on that bill in rupees, else null.
+- items: how many item lines the bill has.
+
+Do not read the items themselves. If the photo shows one bill, return that one bill. If it shows no bill or list of sold items, return no bills.`;
+
+export const GEMINI_FINDER_INSTRUCTIONS = BILL_FINDER_INSTRUCTIONS.replace(
+  /- box: [^\n]*\n/,
+  '- box_2d: the bounding box of the whole bill (its customer name or date heading, all of its item lines and its total) as [ymin, xmin, ymax, xmax], each scaled 0 to 1000 relative to the image height (y) and width (x). Boxes of different bills must not overlap.\n',
+);
+
+export function finderRequestText(image: { width: number; height: number }): string {
+  return `Image size: ${image.width} × ${image.height} pixels.\n\nFind the separate sale bills on this page.`;
+}
+
+export type GeminiFinding = { bills: Array<Omit<BillFindingBill, 'box'> & { box_2d: number[] }> };
+
+export const GEMINI_FINDER_SCHEMA = {
+  type: 'object',
+  properties: {
+    bills: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          box_2d: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
+          customerName: nullable('string'),
+          date: nullable('string'),
+          total: nullable('number'),
+          items: nullable('integer'),
+        },
+        required: ['box_2d', 'customerName', 'date', 'total', 'items'],
+      },
+    },
+  },
+  required: ['bills'],
+} as const;
+
+/** Checks Gemini's parsed JSON answer to the finder; throws when it is not the agreed shape. */
+export function parseGeminiFinding(value: unknown): GeminiFinding {
+  const fail = (where: string): never => { throw new Error(`Unexpected bill finding: ${where}`); };
+  const root = value as { bills?: unknown } | null;
+  if (!root || typeof root !== 'object' || !Array.isArray(root.bills)) fail('bills');
+  (root!.bills as unknown[]).forEach((raw, index) => {
+    const bill = raw as Record<string, unknown>;
+    if (!bill || typeof bill !== 'object') fail(`bill ${index + 1}`);
+    const box = bill.box_2d;
+    if (!Array.isArray(box) || box.length !== 4 || !box.every((part) => typeof part === 'number' && Number.isFinite(part))) fail(`bill ${index + 1} box`);
+    if (!isStringOrNull(bill.customerName) || !isStringOrNull(bill.date) || !isNumberOrNull(bill.total) || !isNumberOrNull(bill.items)) fail(`bill ${index + 1} details`);
+  });
+  return root as GeminiFinding;
+}
+
+const pixelBox = (box_2d: number[], image: { width: number; height: number }) => {
+  const [y0, x0, y1, x1] = box_2d.map((value) => Math.min(1000, Math.max(0, value)));
+  return { x: (Math.min(x0, x1) / 1000) * image.width, y: (Math.min(y0, y1) / 1000) * image.height, width: (Math.abs(x1 - x0) / 1000) * image.width, height: (Math.abs(y1 - y0) / 1000) * image.height };
+};
+
+/** Converts Gemini's 0–1000 boxes to pixel boxes of the image it saw. */
+export function geminiToBillFinding(finding: GeminiFinding, image: { width: number; height: number }): BillFinding {
+  return { bills: finding.bills.map(({ box_2d, ...bill }) => ({ ...bill, box: pixelBox(box_2d, image) })) };
+}
+
+/**
+ * The bills to offer the person, top to bottom: boxes too small to be a bill
+ * are dropped. Fewer than two means there is nothing to choose.
+ */
+export function buildFoundBills(input: { finding: BillFinding; seen: { width: number; height: number }; newId: () => string }): FoundBill[] {
+  const bills: FoundBill[] = [];
+  for (const bill of input.finding.bills) {
+    const box = normaliseBox(bill.box, input.seen);
+    if (!box || box.width < REGION_MIN || box.height < REGION_MIN) continue;
+    bills.push({
+      id: input.newId(),
+      box,
+      customerName: bill.customerName?.trim().slice(0, 160) || null,
+      date: bill.date && /^\d{4}-\d{2}-\d{2}$/.test(bill.date) ? bill.date : null,
+      total: decimal(bill.total, 2),
+      items: bill.items !== null && Number.isInteger(bill.items) && bill.items > 0 ? bill.items : null,
+    });
+  }
+  return bills.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x).slice(0, FOUND_BILLS_LIMIT);
 }
 
 /**

@@ -1,32 +1,34 @@
 import type { ScrollViewInstance } from 'react-native';
 import { BackButton } from '@/components/back-button';
-import { BillScanPreview, STATUS_COLOR, type PreviewLine } from '@/components/bill-scan-preview';
+import { BillChooser } from '@/components/bill-chooser';
+import { BillScanPreview, type PreviewLine } from '@/components/bill-scan-preview';
 import { CameraPhoto } from '@/components/camera-photo';
 import { FormError } from '@/components/form-error';
 import { ActionButton, AppScreen, ConfirmationDialog, formatUnitLabel } from '@/components/invento-ui';
-import { NewProductSheet, ProductPickerSheet } from '@/components/scan-line-editor';
+import { LineEditSheet, NewProductSheet, ProductPickerSheet } from '@/components/scan-line-editor';
+import { ACTION_TONE, amountOf, FinishGroupCard, quantityText, ReviewRow } from '@/components/scan-review-list';
 import { StoredImage } from '@/components/stored-image';
 import { Ionicons } from '@/components/ui/icon';
-import { ApiError, appSession, fetchProductAliases, fetchProducts, scanSaleBill, type ProductRecord } from '@/services/api';
-import { assignProduct, blockingLines, initialReviewLines, rematchUnpicked, reviewLineError, reviewStatus, learnedAliasesFrom, toQuickLines, type ReviewLine, type ReviewStatus } from '@/services/bill-scan';
+import { ApiError, appSession, fetchFinishes, fetchProductAliases, fetchProducts, findSaleBills, scanSaleBill, type ProductRecord } from '@/services/api';
+import { assignProduct, blankReviewLine, blockingLines, initialReviewLines, learnedAliasesFrom, linesNeeding, nextOf, rematchUnpicked, reviewLayout, rowAction, toQuickLines, type ReviewLine } from '@/services/bill-scan';
 import { fileSource, storePickedFile } from '@/services/file-storage';
-import { formatMoney } from '@/services/format';
+import { formatDate, formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { isDeviceOnly } from '@/services/runtime-mode';
 import { loadBillScanSettings, scansOnDevice, type BillScanSettings } from '@/services/bill-scan-settings';
-import { scanBillOnDevice } from '@/services/gemini-scan';
+import { findBillsOnDevice, scanBillOnDevice } from '@/services/gemini-scan';
 import { sendScannedBill } from '@/services/scan-handoff';
-import { linesTotalMismatch, type SaleBillScan } from '@invento/shared';
+import { linesTotalMismatch, type AluminiumFinishRecord, type BillsOnPhoto, type SaleBillScan, type ScanBox } from '@invento/shared';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
-type Phase = 'capture' | 'reading' | 'review';
+// capture → finding (are there several bills on the photo?) → choose (only then) → reading → review
+type Phase = 'capture' | 'finding' | 'choose' | 'reading' | 'review';
 
-const PHOTO_STRIP = 110;
-const STATUS_TEXT: Record<ReviewStatus, string> = { ready: 'Matched', check: 'Check this', pick: 'Choose product', fix: 'Fix value', removed: 'Removed' };
+const UNCHECKED_PHOTO = 'Could not check this photo for more than one bill, so the whole photo was read.';
 
 const PRODUCTS_FAILED = 'Could not load your products, so lines can’t be matched to them.';
 
@@ -42,20 +44,14 @@ export default function ScanSaleBillScreen() {
   const { can } = usePermissions();
   const window = useWindowDimensions();
   const [phase, setPhase] = useState<Phase>('capture');
-  // The photo shrinks to a strip while the lines are scrolled, so they get the screen; back at the top it grows again.
-  const [photoSmall, setPhotoSmall] = useState(false);
-  const dragging = useRef(false);
-  const resizedAt = useRef(0);
-  const resizePhoto = (small: boolean) => {
-    if (small === photoSmall) return;
-    // A short list can fit once the photo shrinks and snap back to the top: wait a moment before growing it again.
-    if (!small && Date.now() - resizedAt.current < 500) return;
-    resizedAt.current = Date.now();
-    LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity'));
-    setPhotoSmall(small);
-  };
   const [photo, setPhoto] = useState<string | null>(null);
   const [scan, setScan] = useState<SaleBillScan | null>(null);
+  // The bills found on the photo, kept so another one can be scanned from the same photo.
+  const [found, setFound] = useState<BillsOnPhoto | null>(null);
+  const [finishes, setFinishes] = useState<AluminiumFinishRecord[]>([]);
+  // The line open in the slide-up panel, and finish groups the person opened or closed themselves.
+  const [editing, setEditing] = useState<string | null>(null);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -73,7 +69,9 @@ export default function ScanSaleBillScreen() {
   const attempt = useRef(0);
   const productsLoad = useRef<Promise<ProductRecord[]> | null>(null);
   const list = useRef<ScrollViewInstance>(null);
+  // Where each row and finish group sits in the list, to scroll to a line.
   const rowY = useRef<Record<string, number>>({});
+  const groupY = useRef<Record<string, number>>({});
   const deviceOnly = isDeviceOnly(appSession.current);
   // Profile → Bill scan: read on this phone with Gemini, or on the server.
   const [scanSettings, setScanSettings] = useState<BillScanSettings | null>(null);
@@ -89,6 +87,8 @@ export default function ScanSaleBillScreen() {
     const load = fetchProducts(session);
     productsLoad.current = load;
     load.then((list) => { setProducts(list); setProductsError(''); }).catch(() => setProductsError(PRODUCTS_FAILED));
+    // Without the finishes, aluminium sections are simply listed like any other line.
+    void fetchFinishes(session).then(setFinishes).catch(() => undefined);
   }, []);
 
   const reloadProducts = async () => {
@@ -109,27 +109,55 @@ export default function ScanSaleBillScreen() {
     }
   };
 
-  const read = async (image: string) => {
+  /** Reads the bill on the photo; with `region`, only that part of it (the bill the person chose). */
+  const readBill = async (image: string, region: ScanBox | undefined, id: number, note = '') => {
     const session = appSession.current;
     if (!session) return;
-    const id = ++attempt.current;
-    setPhoto(image); setPhase('reading'); setError(''); setNotice('');
+    setPhase('reading'); setError(''); setNotice(note);
     try {
       const shopProductsLoad = productsLoad.current?.catch(() => products) ?? Promise.resolve(products);
       const settings = scanSettings ?? await loadBillScanSettings();
       const [result, shopProducts] = scansOnDevice(settings)
-        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings, await fetchProductAliases(session).catch(() => [])), list] as const)
-        : await Promise.all([scanSaleBill(session, image), shopProductsLoad]);
+        ? await shopProductsLoad.then(async (list) => [await scanBillOnDevice(image, list, settings, await fetchProductAliases(session).catch(() => []), region), list] as const)
+        : await Promise.all([scanSaleBill(session, image, region), shopProductsLoad]);
       if (id !== attempt.current) return;
       setScan(result);
       setLines(initialReviewLines(result, shopProducts));
       setSelectedId(result.lines[0]?.id ?? null);
+      setEditing(null); setOpenGroups({});
+      rowY.current = {}; groupY.current = {};
       setPhase('review');
     } catch (cause) {
       if (id !== attempt.current) return;
       setError(scanError(cause));
-      setPhase('capture');
+      setPhase(region && found && found.bills.length > 1 ? 'choose' : 'capture');
     }
+  };
+
+  /**
+   * A new photo: first find the bills on it. With more than one, the person
+   * chooses which to scan before anything is read; otherwise it is read whole.
+   */
+  const read = async (image: string) => {
+    const session = appSession.current;
+    if (!session) return;
+    const id = ++attempt.current;
+    setPhoto(image); setFound(null); setPhase('finding'); setError(''); setNotice('');
+    let bills: BillsOnPhoto | null = null;
+    try {
+      const settings = scanSettings ?? await loadBillScanSettings();
+      bills = scansOnDevice(settings) ? await findBillsOnDevice(image, settings) : await findSaleBills(session, image);
+    } catch {
+      // The reading below reports what is wrong (no connection, a bad key); a finder hiccup alone should not stop a scan.
+    }
+    if (id !== attempt.current) return;
+    if (bills && bills.bills.length > 1) { setFound(bills); setPhase('choose'); return; }
+    await readBill(bills?.image.url ?? image, undefined, id, bills ? '' : UNCHECKED_PHOTO);
+  };
+
+  const scanChosen = (region: ScanBox | undefined) => {
+    if (!found) return;
+    void readBill(found.image.url, region, ++attempt.current);
   };
 
   const pickFromGallery = async () => {
@@ -150,17 +178,70 @@ export default function ScanSaleBillScreen() {
 
   const productOf = (line: ReviewLine) => products.find((product) => product.id === line.productId);
   const update = (id: string, change: (line: ReviewLine) => ReviewLine) => setLines((current) => current.map((line) => (line.id === id ? change(line) : line)));
-  const select = (id: string) => {
-    setSelectedId(id);
-    const y = rowY.current[id];
-    if (y !== undefined) list.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+  const numberOf = (line: ReviewLine) => lines.indexOf(line) + 1;
+  const unitOf = (line: ReviewLine) => {
+    const product = productOf(line);
+    return product ? product.sellingOptions?.find((option) => option.id === line.optionId)?.name ?? formatUnitLabel(product.unit) : line.scanned.unit ? formatUnitLabel(line.scanned.unit) : '';
   };
 
   const blocking = blockingLines(lines, products);
   const kept = lines.filter((line) => line.included);
-  const total = kept.reduce((sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.price) || 0), 0);
+  const total = kept.reduce((sum, line) => sum + amountOf(line), 0);
   const mismatch = scan ? linesTotalMismatch(kept.map((line) => ({ quantity: line.quantity, rate: line.price, amount: null })), scan.written.total) : '';
-  const previewLines: PreviewLine[] = lines.map((line, index) => ({ id: line.id, number: index + 1, label: productOf(line)?.name ?? line.scanned.name, box: line.scanned.box, status: reviewStatus(line, productOf(line)) }));
+  const previewLines: PreviewLine[] = lines.map((line, index) => ({ id: line.id, number: index + 1, label: productOf(line)?.name ?? line.scanned.name, box: line.scanned.box, tone: ACTION_TONE[rowAction(line, productOf(line))] }));
+  const layout = reviewLayout(lines, products, finishes);
+  const groupOf = (id: string) => layout.groups.find((group) => group.lines.some((line) => line.id === id));
+  // A finish group starts open only when something inside needs the person.
+  const isOpen = (finishId: string, action: string) => openGroups[finishId] ?? action !== 'done';
+  const needing = linesNeeding([...layout.groups.flatMap((group) => group.lines), ...layout.rest], products);
+
+  /** Shows a line in the list: opens its finish group, scrolls to it and marks it on the photo. */
+  const select = (id: string) => {
+    setSelectedId(id);
+    const group = groupOf(id);
+    const wasOpen = !group || isOpen(group.finishId, group.action);
+    if (group && !wasOpen) setOpenGroups((current) => ({ ...current, [group.finishId]: true }));
+    const scroll = () => {
+      const y = (group ? groupY.current[group.finishId] ?? 0 : 0) + (rowY.current[id] ?? 0);
+      list.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+    };
+    // A group that was closed lays its rows out first.
+    if (wasOpen) scroll(); else setTimeout(scroll, 120);
+  };
+
+  const rowHandlers = (line: ReviewLine) => {
+    const action = rowAction(line, productOf(line));
+    return {
+      action,
+      onOpen: () => { setSelectedId(line.id); if (action === 'undo') return; if (action === 'choose') setPicking(line.id); else setEditing(line.id); },
+      onAction: () => {
+        setSelectedId(line.id);
+        if (action === 'ok') update(line.id, (current) => ({ ...current, confirmed: true }));
+        else if (action === 'choose') setPicking(line.id);
+        else if (action === 'fix') setEditing(line.id);
+        else if (action === 'undo') update(line.id, (current) => ({ ...current, included: true }));
+      },
+      onRemove: () => update(line.id, (current) => ({ ...current, included: false })),
+    };
+  };
+
+  const addMissing = () => {
+    const line = blankReviewLine(`added-${Date.now()}`);
+    setLines((current) => [...current, line]);
+    setSelectedId(line.id);
+    setPicking(line.id);
+  };
+  /** Closing the product list on a line that was just added, with nothing chosen, takes the empty line away again. */
+  const closePicker = () => {
+    const id = picking;
+    setPicking(null);
+    if (id) setLines((current) => current.filter((line) => line.id !== id || line.productId || line.scanned.name || line.scanned.text));
+  };
+  /** After a product is chosen: a line that still needs a quantity or price opens for it. */
+  const productChosen = (id: string, next: ReviewLine, product: ProductRecord) => {
+    setLines((current) => current.map((line) => (line.id === id ? next : line)));
+    if (rowAction(next, product) === 'fix') setEditing(id);
+  };
 
   const continueToBill = () => {
     const session = appSession.current;
@@ -185,7 +266,7 @@ export default function ScanSaleBillScreen() {
         <BackButton onPress={() => router.back()} />
         <View style={styles.fill}>
           <Text style={styles.title}>Scan bill</Text>
-          <Text style={styles.meta}>{phase === 'review' ? 'Check each line, then continue to the bill' : 'Photograph a handwritten sale bill'}</Text>
+          <Text style={styles.meta}>{phase === 'review' ? 'Check the coloured lines, then continue to the bill' : phase === 'choose' ? 'This photo has more than one bill' : 'Photograph a handwritten sale bill'}</Text>
         </View>
       </View>
 
@@ -194,7 +275,7 @@ export default function ScanSaleBillScreen() {
           <View style={styles.card}>
             <Ionicons name="document-text-outline" size={36} color="#176B50" />
             <Text style={styles.bold}>For the best reading</Text>
-            <Text style={styles.body}>• Lay the bill flat in good light{'\n'}• Fill the frame with the bill, straight on{'\n'}• One bill per photo</Text>
+            <Text style={styles.body}>• Lay the bill flat in good light{'\n'}• Fill the frame with the bill, straight on{'\n'}• Several bills on one page are fine: you choose which one to scan</Text>
             <Text style={styles.meta}>{phoneScans ? 'The photo is read on this phone by Google Gemini, with your key.' : 'The photo is read by AI on the Invento server.'} Nothing is saved until you record the sale.</Text>
           </View>
           <View style={styles.actions}>
@@ -207,42 +288,74 @@ export default function ScanSaleBillScreen() {
         </ScrollView>
       ) : null}
 
-      {phase === 'reading' && photo ? (
+      {(phase === 'reading' || phase === 'finding') && photo ? (
         <View style={styles.content}>
           <View style={[styles.reading, { height: Math.min(window.height * 0.5, 420) }]}>
             <StoredImage source={fileSource(photo)} style={StyleSheet.absoluteFill} resizeMode="contain" />
             <View style={styles.readingOverlay}>
               <ActivityIndicator color="#FFFFFF" size="large" />
-              <Text style={styles.readingText}>Reading the bill…</Text>
+              <Text style={styles.readingText}>{phase === 'finding' ? 'Looking for bills on this page…' : 'Reading the bill…'}</Text>
             </View>
           </View>
-          <ActionButton variant="secondary" title="Cancel" onPress={() => { attempt.current++; setPhase('capture'); }} />
+          <ActionButton variant="secondary" title="Cancel" onPress={() => { attempt.current++; setPhase(phase === 'reading' && found && found.bills.length > 1 ? 'choose' : 'capture'); }} />
         </View>
+      ) : null}
+
+      {phase === 'choose' && found && photo ? (
+        <>
+          <BillChooser found={found} uri={photo} onScan={scanChosen} onRetake={() => { setPhase('capture'); setFound(null); }} />
+          {error ? <View style={styles.chooseError}><FormError message={error} /></View> : null}
+        </>
       ) : null}
 
       {phase === 'review' && scan ? (
         <>
           <View style={styles.previewWrap}>
-            <BillScanPreview uri={photo ?? scan.image.url} image={scan.image} lines={previewLines} selectedId={selectedId} onSelect={select} height={photoSmall ? PHOTO_STRIP : Math.min(window.height * 0.34, 320)} />
+            <BillScanPreview
+              uri={photo ?? scan.image.url}
+              image={scan.image}
+              lines={previewLines}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              card={(id, close) => {
+                const line = lines.find((entry) => entry.id === id);
+                if (!line) return null;
+                const product = productOf(line);
+                const row = rowHandlers(line);
+                return (
+                  <View style={[styles.photoCard, { borderLeftColor: row.action === 'done' ? '#22C55E' : row.action === 'ok' ? '#F59E0B' : row.action === 'undo' ? '#9CA3AF' : '#EF4444' }]}>
+                    <View style={styles.row}>
+                      <Text numberOfLines={2} style={[styles.bold, styles.fill]}>{numberOf(line)} · {product?.name ?? `“${line.scanned.name || line.scanned.text}”`}</Text>
+                      <Text style={styles.bold}>{formatMoney(amountOf(line))}</Text>
+                    </View>
+                    <Text style={styles.meta}>{quantityText(line, unitOf(line))}{row.action === 'done' ? ' · read fine' : row.action === 'ok' ? ' · needs a check' : row.action === 'choose' ? ' · no product chosen' : row.action === 'fix' ? ' · a value is missing' : ' · removed'}</Text>
+                    <View style={styles.cardButtons}>
+                      {row.action === 'ok' ? <View style={styles.fill}><ActionButton fullWidth title="OK" onPress={row.onAction} /></View> : null}
+                      {row.action === 'undo' ? <View style={styles.fill}><ActionButton fullWidth title="Undo" onPress={row.onAction} /></View> : null}
+                      {row.action === 'choose' ? <View style={styles.fill}><ActionButton fullWidth title="Choose" onPress={() => { close(); setPicking(line.id); }} /></View> : null}
+                      {row.action !== 'undo' && row.action !== 'choose' ? <View style={styles.fill}><ActionButton fullWidth variant={row.action === 'fix' ? 'primary' : 'secondary'} title={row.action === 'fix' ? 'Fix' : 'Change'} onPress={() => { close(); setEditing(line.id); }} /></View> : null}
+                      <View style={styles.fill}><ActionButton fullWidth variant="secondary" title="Show in list" onPress={() => { close(); select(line.id); }} /></View>
+                    </View>
+                  </View>
+                );
+              }}
+            />
           </View>
-          <ScrollView
-            ref={list}
-            style={styles.fill}
-            contentContainerStyle={styles.content}
-            keyboardShouldPersistTaps="handled"
-            automaticallyAdjustKeyboardInsets
-            scrollEventThrottle={32}
-            onScrollBeginDrag={() => { dragging.current = true; }}
-            onScrollEndDrag={() => { dragging.current = false; }}
-            onMomentumScrollBegin={() => { dragging.current = true; }}
-            onMomentumScrollEnd={() => { dragging.current = false; }}
-            onScroll={(event) => {
-              const y = event.nativeEvent.contentOffset.y;
-              if (y > 24) resizePhoto(true);
-              // Only a person scrolling back up grows it: the list snapping back after the photo shrank must not.
-              else if (y <= 2 && dragging.current) resizePhoto(false);
-            }}
-          >
+          <View style={styles.summary}>
+            <Text style={[styles.meta, styles.fill]}>{kept.length} item{kept.length === 1 ? '' : 's'}</Text>
+            {needing.check.length ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={`${needing.check.length} to check. Go to the next one.`} onPress={() => { const next = nextOf(needing.check, selectedId); if (next) select(next); }} hitSlop={8} style={[styles.chip, styles.chipAmber]}>
+                <Text style={styles.chipAmberText}>{needing.check.length} to check ›</Text>
+              </Pressable>
+            ) : null}
+            {needing.fix.length ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={`${needing.fix.length} to ${needing.choosing ? 'choose' : 'fix'}. Go to the next one.`} onPress={() => { const next = nextOf(needing.fix, selectedId); if (next) select(next); }} hitSlop={8} style={[styles.chip, styles.chipRed]}>
+                <Text style={styles.chipRedText}>{needing.fix.length} to {needing.choosing ? 'choose' : 'fix'} ›</Text>
+              </Pressable>
+            ) : null}
+            {!needing.check.length && !needing.fix.length && kept.length ? <Text style={styles.green}>All checked</Text> : null}
+          </View>
+          <ScrollView ref={list} style={styles.fill} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
             {notice ? <Text style={styles.notice}>{notice}</Text> : null}
             {productsError ? (
               <View style={[styles.warningBox, styles.row]}>
@@ -255,74 +368,60 @@ export default function ScanSaleBillScreen() {
             {scan.warnings.filter((warning) => !warning.startsWith('The lines add up')).map((warning) => <Text key={warning} style={styles.warning}>{warning}</Text>)}
             {mismatch ? <Text style={styles.warning}>{mismatch}</Text> : null}
             {scan.written.customerName || scan.written.date ? (
-              <Text style={styles.meta}>On the bill: {[scan.written.customerName, scan.written.date].filter(Boolean).join(' · ')}</Text>
+              <Text style={styles.meta}>On the bill: {[scan.written.customerName, scan.written.date ? formatDate(scan.written.date) : null].filter(Boolean).join(' · ')}</Text>
             ) : null}
-            {lines.map((line, index) => {
+            {layout.groups.map((group, index) => (
+              <FinishGroupCard
+                key={group.finishId}
+                group={group}
+                index={finishes.findIndex((finish) => finish.id === group.finishId)}
+                open={isOpen(group.finishId, group.action)}
+                onToggle={() => setOpenGroups((current) => ({ ...current, [group.finishId]: !isOpen(group.finishId, group.action) }))}
+                onY={(y) => { groupY.current[group.finishId] = y; }}
+              >
+                {group.lines.map((line) => (
+                  <ReviewRow key={line.id} nested number={numberOf(line)} line={line} name={productOf(line)?.section || productOf(line)?.name || line.scanned.name} unit="kg" selected={selectedId === line.id} onY={(y) => { rowY.current[line.id] = y; }} {...rowHandlers(line)} />
+                ))}
+              </FinishGroupCard>
+            ))}
+            {layout.rest.map((line) => {
               const product = productOf(line);
-              const status = reviewStatus(line, product);
-              const problem = reviewLineError(line, product);
-              const unit = product ? product.sellingOptions?.find((option) => option.id === line.optionId)?.name ?? formatUnitLabel(product.unit) : line.scanned.unit ? formatUnitLabel(line.scanned.unit) : '';
-              return (
-                <Pressable
-                  key={line.id}
-                  onLayout={(event) => { rowY.current[line.id] = event.nativeEvent.layout.y; }}
-                  onPress={() => setSelectedId(line.id)}
-                  accessibilityState={{ selected: selectedId === line.id }}
-                  style={[styles.line, { borderLeftColor: STATUS_COLOR[status] }, selectedId === line.id && styles.lineSelected, !line.included && styles.lineRemoved]}
-                >
-                  <View style={styles.row}>
-                    <View style={[styles.number, { backgroundColor: STATUS_COLOR[status] }]}><Text style={styles.numberText}>{index + 1}</Text></View>
-                    <Text numberOfLines={1} style={[styles.meta, styles.fill]}>“{line.scanned.text || line.scanned.name}”</Text>
-                    <Text style={[styles.status, { color: STATUS_COLOR[status] }]}>{status === 'pick' && product ? 'Confirm product' : STATUS_TEXT[status]}</Text>
-                  </View>
-                  {line.included ? (
-                    <>
-                      <Pressable accessibilityRole="button" accessibilityLabel={product ? `Change product, now ${product.name}` : 'Choose product'} onPress={() => { setSelectedId(line.id); setPicking(line.id); }} style={styles.productButton}>
-                        <Text style={[styles.bold, styles.fill, !product && styles.missing]}>{product ? product.name : `Choose product for “${line.scanned.name}”`}</Text>
-                        <Text style={styles.green}>{product ? 'Change' : 'Choose'}</Text>
-                      </Pressable>
-                      <View style={styles.row}>
-                        <View style={styles.field}>
-                          <Text style={styles.small}>Qty{unit ? ` (${unit})` : ''}</Text>
-                          <TextInput accessibilityLabel={`Quantity, line ${index + 1}`} value={line.quantity} onChangeText={(quantity) => update(line.id, (current) => ({ ...current, quantity, converted: undefined }))} keyboardType="decimal-pad" style={styles.input} />
-                        </View>
-                        <View style={styles.field}>
-                          <Text style={styles.small}>Rate (₹)</Text>
-                          <TextInput accessibilityLabel={`Rate, line ${index + 1}`} value={line.price} onChangeText={(price) => update(line.id, (current) => ({ ...current, price }))} keyboardType="decimal-pad" style={styles.input} />
-                        </View>
-                        <View style={styles.amount}>
-                          <Text style={styles.small}>Amount</Text>
-                          <Text style={styles.bold}>{formatMoney((Number(line.quantity) || 0) * (Number(line.price) || 0))}</Text>
-                        </View>
-                      </View>
-                      {line.converted ? <Text style={styles.meta}>Converted {line.converted}</Text> : null}
-                      {line.scanned.amount && Math.abs(Number(line.scanned.amount) - (Number(line.quantity) || 0) * (Number(line.price) || 0)) > 1 ? <Text style={styles.meta}>Bill says {formatMoney(Number(line.scanned.amount))} for this line.</Text> : null}
-                      {problem && product ? <Text style={styles.error}>{problem}</Text> : null}
-                      <View style={styles.row}>
-                        {product && !problem && (status === 'check' || status === 'pick') ? <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, confirmed: true }))} style={styles.link}><Text style={styles.green}>Looks right</Text></Pressable> : null}
-                        <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, included: false }))} style={styles.link}><Text style={styles.danger}>Remove line</Text></Pressable>
-                      </View>
-                    </>
-                  ) : (
-                    <Pressable accessibilityRole="button" onPress={() => update(line.id, (current) => ({ ...current, included: true }))} style={styles.link}><Text style={styles.green}>Add back</Text></Pressable>
-                  )}
-                </Pressable>
-              );
+              return <ReviewRow key={line.id} number={numberOf(line)} line={line} name={product?.name ?? (line.scanned.name || line.scanned.text ? `Choose for “${line.scanned.name || line.scanned.text}”` : 'Choose product')} unit={unitOf(line)} selected={selectedId === line.id} onY={(y) => { rowY.current[line.id] = y; }} {...rowHandlers(line)} />;
             })}
             {!lines.length ? <Text style={styles.body}>No items were found. Retake the photo closer and in better light.</Text> : null}
-            <Pressable accessibilityRole="button" onPress={() => { setPhase('capture'); setScan(null); setLines([]); setPhotoSmall(false); }} style={styles.link}><Text style={styles.green}>Retake photo</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={addMissing} style={styles.add}><Text style={styles.green}>+ Add missing item</Text></Pressable>
+            <View style={styles.row}>
+              {found && found.bills.length > 1 ? <Pressable accessibilityRole="button" onPress={() => { setPhase('choose'); setScan(null); setLines([]); }} style={[styles.link, styles.fill]}><Text style={styles.green}>Scan another bill on this photo</Text></Pressable> : <View style={styles.fill} />}
+              <Pressable accessibilityRole="button" onPress={() => { setPhase('capture'); setScan(null); setFound(null); setLines([]); }} style={styles.link}><Text style={styles.green}>Retake photo</Text></Pressable>
+            </View>
           </ScrollView>
           <View style={styles.footer}>
             <View style={styles.row}>
-              <Text style={[styles.meta, styles.fill]}>{kept.length} line{kept.length === 1 ? '' : 's'}{scan.written.total ? ` · bill total ${formatMoney(Number(scan.written.total))}` : ''}</Text>
+              <Text style={[styles.meta, styles.fill]}>{kept.length} item{kept.length === 1 ? '' : 's'}{scan.written.total ? ` · bill says ${formatMoney(Number(scan.written.total))}` : ''}</Text>
               <Text style={styles.totalText}>{formatMoney(total)}</Text>
             </View>
-            {blocking.length ? <Text style={styles.error}>{blocking.length} line{blocking.length === 1 ? ' needs' : 's need'} a product or a fix (red).</Text> : null}
+            {blocking.length ? <Text style={styles.error}>{blocking.length} item{blocking.length === 1 ? ' needs' : 's need'} a product or a fix (red).</Text> : null}
             <ActionButton fullWidth title="Continue to bill" disabled={Boolean(blocking.length) || !kept.length} onPress={continueToBill} />
           </View>
         </>
       ) : null}
 
+      {editing && !picking && !creating ? (() => {
+        const line = lines.find((entry) => entry.id === editing);
+        if (!line) return null;
+        return (
+          <LineEditSheet
+            key={`${line.id}/${line.productId ?? ''}`}
+            line={line}
+            product={productOf(line)}
+            number={numberOf(line)}
+            onClose={() => setEditing(null)}
+            onSave={(change) => { update(line.id, (current) => ({ ...current, ...change, converted: change.quantity === current.quantity ? current.converted : undefined, confirmed: true })); setEditing(null); }}
+            onChangeProduct={() => setPicking(line.id)}
+            onRemove={() => { update(line.id, (current) => ({ ...current, included: false })); setEditing(null); }}
+          />
+        );
+      })() : null}
       {picking ? (() => {
         const line = lines.find((entry) => entry.id === picking);
         if (!line) return null;
@@ -331,8 +430,8 @@ export default function ScanSaleBillScreen() {
             line={line}
             products={products}
             canCreate={can('products.create')}
-            onClose={() => setPicking(null)}
-            onPick={(product, optionId) => { update(line.id, (current) => ({ ...assignProduct(current, product, optionId), confirmed: true })); setPicking(null); }}
+            onClose={closePicker}
+            onPick={(product, optionId) => { productChosen(line.id, { ...assignProduct(line, product, optionId), confirmed: true }, product); setPicking(null); }}
             onCreate={() => { setPicking(null); setCreating({ lineId: line.id, name: line.scanned.name }); }}
           />
         );
@@ -346,10 +445,10 @@ export default function ScanSaleBillScreen() {
             name={creating.name}
             products={products}
             canAdjustStock={can('inventory.adjust')}
-            onClose={() => setCreating(null)}
+            onClose={() => { setCreating(null); setLines((current) => current.filter((entry) => entry.id !== line.id || entry.productId || entry.scanned.name || entry.scanned.text)); }}
             onCreated={(product, message) => {
               setProducts((current) => [...current, product]);
-              update(line.id, (current) => ({ ...assignProduct(current, product), confirmed: true }));
+              productChosen(line.id, { ...assignProduct(line, product), confirmed: true }, product);
               setNotice(message);
               setCreating(null);
             }}
@@ -380,20 +479,20 @@ const styles = StyleSheet.create({
   card: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DEE6E1', borderRadius: 14, padding: 16, gap: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 20, paddingHorizontal: 4 },
   previewWrap: { paddingHorizontal: 16 },
+  summary: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4, minHeight: 44 },
+  chip: { height: 28, borderRadius: 14, paddingHorizontal: 11, justifyContent: 'center' },
+  chipAmber: { backgroundColor: '#FFF3D1' },
+  chipAmberText: { color: '#8A5A00', fontWeight: '800', fontSize: 13 },
+  chipRed: { backgroundColor: '#FBE5E2' },
+  chipRedText: { color: '#B42318', fontWeight: '800', fontSize: 13 },
+  listContent: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 20, gap: 6 },
+  add: { minHeight: 46, borderRadius: 10, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#9DB5A9', alignItems: 'center', justifyContent: 'center' },
+  photoCard: { backgroundColor: '#FFFFFF', borderRadius: 14, borderLeftWidth: 6, padding: 12, gap: 4 },
+  cardButtons: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  chooseError: { paddingHorizontal: 16, paddingBottom: 8, backgroundColor: '#FFFFFF' },
   reading: { width: '100%', borderRadius: 12, overflow: 'hidden', backgroundColor: '#111111' },
   readingOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center', gap: 12 },
   readingText: { color: '#FFFFFF', fontWeight: '700', fontSize: 16 },
-  line: { backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#DEE6E1', borderLeftWidth: 5, padding: 12, gap: 8 },
-  lineSelected: { borderColor: '#176B50', backgroundColor: '#F4FAF7' },
-  lineRemoved: { opacity: 0.6 },
-  number: { minWidth: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  numberText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
-  status: { fontWeight: '700', fontSize: 12 },
-  productButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  missing: { color: '#B42318' },
-  field: { flex: 1, minWidth: 80, gap: 4 },
-  amount: { minWidth: 90, alignItems: 'flex-end', gap: 4 },
-  input: { minHeight: 44, borderWidth: 1, borderColor: '#DEE5E1', borderRadius: 8, paddingHorizontal: 10, color: '#111827', backgroundColor: '#FFFFFF' },
   footer: { padding: 16, gap: 8, borderTopWidth: 1, borderTopColor: '#E5EAE7', backgroundColor: '#FFFFFF' },
   totalText: { fontSize: 18, fontWeight: '800', color: '#24332A' },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
@@ -402,9 +501,7 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '700', color: '#24332A' },
   body: { color: '#24332A', lineHeight: 22 },
   meta: { color: '#737B77' },
-  small: { color: '#737B77', fontSize: 12 },
   green: { color: '#176B50', fontWeight: '700' },
-  danger: { color: '#B42318', fontWeight: '700' },
   error: { color: '#B42318' },
   warning: { color: '#8A5A00', backgroundColor: '#FFF7E6', borderRadius: 8, padding: 10 },
   warningBox: { backgroundColor: '#FFF7E6', borderRadius: 8, paddingHorizontal: 10 },

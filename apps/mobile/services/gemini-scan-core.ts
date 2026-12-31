@@ -2,8 +2,9 @@
 // the request, the answer and the error wording. The photo itself is read in
 // gemini-scan.ts.
 import {
-  billRequestText, buildScanProposal, CATALOGUE_LIMIT, GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA, geminiToBillReading, parseGeminiReading,
-  type MatchAlias, type MatchProduct, type SaleBillScan,
+  billRequestText, buildFoundBills, chosenBillNote, buildScanProposal, CATALOGUE_LIMIT, finderRequestText, GEMINI_FINDER_INSTRUCTIONS, GEMINI_FINDER_SCHEMA, GEMINI_READER_INSTRUCTIONS, GEMINI_RESPONSE_SCHEMA,
+  geminiToBillFinding, geminiToBillReading, parseGeminiFinding, parseGeminiReading,
+  type FoundBill, type MatchAlias, type MatchProduct, type SaleBillScan, type ScanBox,
 } from '@invento/shared';
 
 export const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -19,7 +20,7 @@ export function matchProducts(products: ScanProduct[]): { products: MatchProduct
   };
 }
 
-export function geminiRequest(model: string, image: { base64: string; mimeType: string; width: number; height: number }, catalogue: MatchProduct[], prices: Map<string, string>, aliasNames: Map<string, string[]> = new Map()) {
+export function geminiRequest(model: string, image: { base64: string; mimeType: string; width: number; height: number }, catalogue: MatchProduct[], prices: Map<string, string>, aliasNames: Map<string, string[]> = new Map(), region?: ScanBox) {
   return {
     url: `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`,
     body: {
@@ -28,12 +29,44 @@ export function geminiRequest(model: string, image: { base64: string; mimeType: 
         role: 'user',
         parts: [
           { inlineData: { mimeType: image.mimeType, data: image.base64 } },
-          { text: billRequestText(image, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00', aliases: aliasNames.get(product.id) }))) },
+          { text: billRequestText(image, catalogue.map((product) => ({ name: product.name, unit: product.unit, price: prices.get(product.id) ?? '0.00', aliases: aliasNames.get(product.id) }))) + (region ? chosenBillNote(region) : '') },
         ],
       }],
       generationConfig: { responseMimeType: 'application/json', responseJsonSchema: GEMINI_RESPONSE_SCHEMA, temperature: 0, maxOutputTokens: 16000 },
     },
   };
+}
+
+/** The request that only finds the separate bills on a page; no catalogue is sent and no items are read. */
+export function geminiFinderRequest(model: string, image: { base64: string; mimeType: string; width: number; height: number }) {
+  return {
+    url: `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`,
+    body: {
+      systemInstruction: { parts: [{ text: GEMINI_FINDER_INSTRUCTIONS }] },
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: image.mimeType, data: image.base64 } }, { text: finderRequestText(image) }] }],
+      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: GEMINI_FINDER_SCHEMA, temperature: 0, maxOutputTokens: 2000 },
+    },
+  };
+}
+
+type GeminiAnswer = { candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>; promptFeedback?: { blockReason?: string } };
+
+/** The text of Gemini's answer. Throws with a message for the person when it stopped early or was blocked. */
+function answerText(answer: unknown, tooLong: string): string {
+  const response = answer as GeminiAnswer;
+  const candidate = response?.candidates?.[0];
+  if (candidate?.finishReason === 'MAX_TOKENS') throw new Error(tooLong);
+  if (response?.promptFeedback?.blockReason || (candidate?.finishReason && candidate.finishReason !== 'STOP')) throw new Error('This photo could not be read as a bill.');
+  return candidate?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+}
+
+/** Turns Gemini's answer to the finder into the bills to choose from. */
+export function billsFromGemini(answer: unknown, image: { width: number; height: number }, newId: () => string): FoundBill[] {
+  const text = answerText(answer, 'This page has too many bills to tell apart. Photograph one bill.');
+  let finding;
+  try { finding = parseGeminiFinding(JSON.parse(text)); }
+  catch { throw new Error('Could not read the bill. Try a clearer photo.'); }
+  return buildFoundBills({ finding: geminiToBillFinding(finding, image), seen: image, newId });
 }
 
 /** What to tell the person when Gemini answers with an HTTP error. */
@@ -76,11 +109,7 @@ export async function checkGeminiKey(apiKey: string, model: string, fetchImpl: t
 
 /** Turns Gemini's answer into the lines to review. Throws with a message for the person when it can't. */
 export function proposalFromGemini(answer: unknown, input: { products: MatchProduct[]; catalogue: MatchProduct[]; image: SaleBillScan['image']; newId: () => string; aliases?: readonly MatchAlias[] }): SaleBillScan {
-  const response = answer as { candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>; promptFeedback?: { blockReason?: string } };
-  const candidate = response?.candidates?.[0];
-  if (candidate?.finishReason === 'MAX_TOKENS') throw new Error('This bill is too long to read in one photo. Photograph it in parts.');
-  if (response?.promptFeedback?.blockReason || (candidate?.finishReason && candidate.finishReason !== 'STOP')) throw new Error('This photo could not be read as a bill.');
-  const text = candidate?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+  const text = answerText(answer, 'This bill is too long to read in one photo. Photograph it in parts.');
   let reading;
   try { reading = parseGeminiReading(JSON.parse(text)); }
   catch { throw new Error('Could not read the bill. Try a clearer photo.'); }

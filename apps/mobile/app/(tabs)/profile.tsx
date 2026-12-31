@@ -1,13 +1,14 @@
 import { usePermissions, clientRoutePermissions } from '@/services/permissions';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
-import { useState, useSyncExternalStore } from 'react';
-import { useRouter } from 'expo-router';
+import { useCallback, useState, useSyncExternalStore } from 'react';
+import { hasTeam, type MembershipRecord } from '@invento/shared';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ActionButton, AppScreen, ConfirmationDialog, ListCard } from '@/components/invento-ui';
 import { GuestStrip } from '@/components/guest-strip';
 import { VerifyEmailCard } from '@/components/verify-email-card';
-import { appSession, deleteGuestShop, logoutSession, persistSession, updateProfile } from '@/services/api';
+import { accessRequest, appSession, deleteGuestShop, logoutSession, persistSession, updateProfile } from '@/services/api';
 import { phoneError as validatePhone } from '@/services/contact-validation';
 import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
 import { logoutDialog } from '@/services/unsaved-changes';
@@ -26,6 +27,19 @@ export default function ProfileScreen() {
   const [submitError, setSubmitError] = useState('');
   const guest = appSession.current?.mode === 'guest';
   const [confirming, setConfirming] = useState<'logout' | 'delete' | null>(null);
+  // Team and pricing access matter only when someone besides the owner uses the shop.
+  const [members, setMembers] = useState<MembershipRecord[]>([]);
+  const canSeeMembers = !guest && can('members.view');
+  useFocusEffect(useCallback(() => {
+    if (!canSeeMembers) return;
+    let active = true;
+    accessRequest<MembershipRecord[]>('members')
+      .then((result) => { if (active) setMembers(result); })
+      // Offline: both screens need the server anyway.
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [canSeeMembers]));
+  const team = !guest && hasTeam(access, members);
 
   const beginEditing = () => {
     setName(profile?.name ?? '');
@@ -130,7 +144,7 @@ export default function ProfileScreen() {
   return (
     <AppScreen>
       <ScrollView contentContainerStyle={[styles.content, screenStyles.content]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-        <ScreenHeading title="Your account" subtitle="Profile, business and preferences" />
+        <ScreenHeading title="Your account" subtitle="Profile, shop and preferences" />
         <GuestStrip />
         {guest ? null : <VerifyEmailCard />}
 
@@ -179,9 +193,9 @@ export default function ProfileScreen() {
           {submitError ? <Text style={styles.error}>{submitError}</Text> : null}
         </View>
 
-        <ListCard title="Business info">
+        <ListCard title="Your shop">
           <View style={styles.row}>
-            <Text style={styles.label}>Business</Text>
+            <Text style={styles.label}>Shop</Text>
             <Text style={styles.value}>{appSession.current?.businessName ?? 'Selected shop'}</Text>
           </View>
         </ListCard>
@@ -194,8 +208,7 @@ export default function ProfileScreen() {
               { title: 'Purchase history', detail: 'Supplier invoices and replenishment', route: '/(tabs)/purchases' },
               { title: 'People & contacts', detail: 'Customers and suppliers', route: '/people' },
               { title: 'Shop details', detail: 'Address, GSTIN and invoice prefixes', route: '/settings/shop' },
-              ...(guest ? [] : [{ title: 'Team and roles', detail: 'Who can use this shop and what they can do', route: '/settings/access' }]),
-              { title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' },
+              ...(team ? [{ title: 'Team and roles', detail: 'Who can use this shop and what they can do', route: '/settings/access' }, { title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' }] : []),
               ...(Platform.OS === 'android' ? [{ title: 'Google Drive', detail: 'Where the Gallery saves photos and files', route: '/settings/google-drive' }] : []),
               ...(!guest && access?.role === 'OWNER' ? [{ title: 'Backup & restore', detail: 'Download the whole shop as one file, or restore one', route: '/settings/data' }] : []),
               ...(Platform.OS !== 'web' ? [{ title: 'Bill scan', detail: 'Read bills on this phone with your Gemini key', route: '/settings/bill-scan' }] : []),
@@ -205,7 +218,6 @@ export default function ProfileScreen() {
                 <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#737B77', fontSize: 24 }}>›</Text>
               </Pressable>
             ))}
-            {guest ? <Pressable accessibilityRole="button" onPress={() => router.push('/guest/account')} style={styles.row}><View style={{ flex: 1 }}><Text style={styles.value}>Team and roles</Text><Text style={styles.role}>Create an account to add staff and choose what they can do.</Text></View><Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#737B77', fontSize: 24 }}>›</Text></Pressable> : null}
           </ListCard>
           {editing ? (
             <>

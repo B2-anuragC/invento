@@ -1,5 +1,5 @@
-// The unique shop ID (Business.slug) a new shop is created with. The apps fill
-// it in from the business name; the API normalizes whatever it receives the
+// The unique shop ID (Business.slug) a new shop is created with. Nobody types or
+// sees it: the apps make one from the shop name; the API normalizes whatever it receives the
 // same way, so older clients and replayed guest-shop moves keep working.
 
 import { slugify } from './utils/strings.js';
@@ -15,7 +15,16 @@ export function shopIdFrom(value: string): string {
   return slugify(value).slice(0, SHOP_ID_MAX).replace(/^-+|-+$/g, '');
 }
 
-/** True when the name (trimmed) and the ID are both at least 2 characters. */
-export function canCreateShop(input: { name: string; shopId: string }): boolean {
-  return input.name.trim().length >= SHOP_ID_MIN && input.shopId.length >= SHOP_ID_MIN;
+/**
+ * A shop ID nobody has to choose: the name, for whoever reads the database, and
+ * a random ending so it is never taken. A name with no Latin letters gives "shop-…".
+ */
+export function newShopId(name: string): string {
+  const ending = Array.from({ length: 8 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
+  return `${shopIdFrom(shopIdFrom(name).slice(0, SHOP_ID_MAX - 12)) || 'shop'}-${ending}`;
+}
+
+/** True when the shop name (trimmed) is at least 2 characters. */
+export function canCreateShop(name: string): boolean {
+  return name.trim().length >= SHOP_ID_MIN;
 }

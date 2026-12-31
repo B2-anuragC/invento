@@ -6,7 +6,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { Injectable, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { billRequestText, BillReadingSchema, SYSTEM, type BillImage, type BillReading, type CatalogueEntry } from './bill-reading.js';
+import type { z } from 'zod/v4';
+import { billRequestText, BillFindingSchema, BillReadingSchema, finderRequestText, FINDER_SYSTEM, SYSTEM, type BillFinding, type BillImage, type BillReading, type CatalogueEntry } from './bill-reading.js';
 import { GeminiBillReader } from './gemini-bill-reader.js';
 
 export * from './bill-reading.js';
@@ -48,24 +49,34 @@ export class BillReader {
 
   async read(image: BillImage, catalogue: CatalogueEntry[]): Promise<BillReading> {
     if (this.provider === 'gemini') return this.geminiReader.read(image, catalogue);
+    return this.ask(image, SYSTEM, billRequestText(image, catalogue), BillReadingSchema, 16000, 'This bill is too long to read in one photo. Photograph it in parts.');
+  }
+
+  /** Finds the separate bills on a page, so the person chooses one before anything is read. */
+  async find(image: BillImage): Promise<BillFinding> {
+    if (this.provider === 'gemini') return this.geminiReader.find(image);
+    return this.ask(image, FINDER_SYSTEM, finderRequestText(image), BillFindingSchema, 2000, 'This page has too many bills to tell apart. Photograph one bill.');
+  }
+
+  private async ask<T>(image: BillImage, system: string, text: string, schema: z.ZodType<T>, maxTokens: number, tooLong: string): Promise<T> {
     const client = this.anthropic();
     const model = this.config.get<string>('ANTHROPIC_MODEL')?.trim() || DEFAULT_SCAN_MODEL;
     let response;
     try {
       response = await client.beta.messages.parse({
         model,
-        max_tokens: 16000,
+        max_tokens: maxTokens,
         betas: ['server-side-fallback-2026-07-01'],
         fallbacks: 'default',
         thinking: { type: 'adaptive' },
-        system: SYSTEM,
-        output_config: { effort: 'medium', format: betaZodOutputFormat(BillReadingSchema) },
+        system,
+        output_config: { effort: 'medium', format: betaZodOutputFormat(schema) },
         messages: [
           {
             role: 'user',
             content: [
               { type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data.toString('base64') } },
-              { type: 'text', text: billRequestText(image, catalogue) },
+              { type: 'text', text },
             ],
           },
         ],
@@ -86,8 +97,8 @@ export class BillReader {
       throw error;
     }
     if (response.stop_reason === 'refusal') throw new UnprocessableEntityException('This photo could not be read as a bill.');
-    if (response.stop_reason === 'max_tokens') throw new UnprocessableEntityException('This bill is too long to read in one photo. Photograph it in parts.');
+    if (response.stop_reason === 'max_tokens') throw new UnprocessableEntityException(tooLong);
     if (!response.parsed_output) throw new UnprocessableEntityException('Could not read the bill. Try a clearer photo.');
-    return response.parsed_output;
+    return response.parsed_output as T;
   }
 }

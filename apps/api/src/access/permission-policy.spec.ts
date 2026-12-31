@@ -29,6 +29,7 @@ describe('Permission policy completeness and default denial', () => {
     expect(operationPermission('ImportsController', 'importPurchases')).toBe('purchases.create');
     expect(operationPermission('ImportsController', 'other')).toBeNull();
     expect(operationPermission('SaleScansController', 'scan')).toBe('sales.create');
+    expect(operationPermission('SaleScansController', 'bills')).toBe('sales.create');
     expect(operationPermission('SaleScansController', 'other')).toBeNull();
   });
 

@@ -17,10 +17,11 @@ describe('mobile uses the shared account and shop rules', () => {
     expect(registerError).toBe(shared.registerError);
   });
 
-  it('builds shop IDs with the shared helper', () => {
+  it('makes shop IDs with the shared helper and never asks for one', () => {
     const setup = source('app/business/setup.tsx');
     expect(setup).not.toMatch(/function toSlug/);
-    expect(setup).toMatch(/shopIdFrom/);
+    expect(setup).toMatch(/newShopId/);
+    expect(setup + source('app/settings/data.tsx')).not.toMatch(/shop ID/i);
     expect(setup).toMatch(/canCreateShop/);
   });
 

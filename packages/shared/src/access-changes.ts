@@ -131,3 +131,12 @@ export function roleDeletion(
     },
   };
 }
+
+/**
+ * True when someone besides the owner is linked to the shop, active or not. A
+ * shop with only its owner has no use for the team and price-visibility screens.
+ */
+export function hasTeam(access: { role: string; userId: string } | null | undefined, members: readonly { user: { id: string } }[] | null | undefined): boolean {
+  if (!access) return false;
+  return access.role !== 'OWNER' || !!members?.some((member) => member.user.id !== access.userId);
+}

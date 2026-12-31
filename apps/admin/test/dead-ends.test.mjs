@@ -1,19 +1,9 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { SHOP_ID_RULE_MESSAGE } from "@invento/shared";
-import { shopIdHint } from "../src/registration.ts";
 import { restoreFailure } from "../src/restore-retry.ts";
 import { addMemberError } from "../src/access-errors.ts";
 import { remainingRecords } from "../src/import-retry.ts";
 import { api, clearSession, confirmEmailVerification, loadAccount, login, sendEmailVerification } from "../src/api.ts";
-
-test("a shop name with no Latin letters asks for a shop ID", () => {
-  assert.equal(shopIdHint("", ""), "");
-  assert.equal(shopIdHint("Shree Hardware", "shree-hardware"), "");
-  assert.ok(shopIdHint("श्री हार्डवेयर", "").startsWith(SHOP_ID_RULE_MESSAGE));
-  assert.ok(shopIdHint("श्री", "a").startsWith(SHOP_ID_RULE_MESSAGE));
-  assert.equal(shopIdHint("श्री", "shree"), "");
-});
 
 test("a lost upload means choosing the file again; a full shop means a new shop", () => {
   assert.deepEqual(restoreFailure({ message: "This upload has expired. Choose the backup file again.", status: 404 }), {

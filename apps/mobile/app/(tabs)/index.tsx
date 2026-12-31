@@ -6,6 +6,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 
 import { AppScreen, appColors } from '@/components/invento-ui';
 import { HeaderIconButton, ListHeader, StatStrip, screenStyles } from '@/components/screen-heading';
+import { AluminiumCard } from '@/components/aluminium-card';
 import { GuestStrip } from '@/components/guest-strip';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
 import { lowStockText, purchasesSummary, topProductDays, type LowStockRow, type TopProductRow } from '@/services/dashboard-summary';
@@ -115,6 +116,8 @@ export default function DashboardScreen() {
           { label: `Today's sales · ${plural(summary?.saleCount ?? 0, 'sale')}`, value: loading ? '—' : formatMoney(summary?.todaySales), onPress: can('sales.view') ? () => router.push('/(tabs)/sales') : undefined, accessibilityLabel: `Today's sales: ${loading ? 'loading' : `${formatMoney(summary?.todaySales)}, ${plural(summary?.saleCount ?? 0, 'sale')}`}. View sales` },
           { label: `Today's purchases${purchases?.detail ? ` · ${purchases.detail}` : ''}`, value: loading || !purchases ? '—' : purchases.value, tone: 'amber', onPress: can('purchases.view') ? () => router.push('/(tabs)/purchases') : undefined, accessibilityLabel: purchases ? `Today's purchases: ${purchases.value}, ${purchases.detail}. View purchases` : "Today's purchases" },
         ]} />
+
+        {can('inventory.view') && can('products.view') ? <AluminiumCard reload={sync.syncing} /> : null}
 
         {!loading && lowStock.length > 0 ? (
           <>
