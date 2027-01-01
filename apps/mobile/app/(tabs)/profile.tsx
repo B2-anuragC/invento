@@ -27,7 +27,8 @@ export default function ProfileScreen() {
   const [submitError, setSubmitError] = useState('');
   const guest = appSession.current?.mode === 'guest';
   const [confirming, setConfirming] = useState<'logout' | 'delete' | null>(null);
-  // Team and pricing access matter only when someone besides the owner uses the shop.
+  // Pricing access matters only when someone besides the owner uses the shop. "Team and
+  // roles" always shows to whoever may add people, or the first person could never be added.
   const [members, setMembers] = useState<MembershipRecord[]>([]);
   const canSeeMembers = !guest && can('members.view');
   useFocusEffect(useCallback(() => {
@@ -40,6 +41,7 @@ export default function ProfileScreen() {
     return () => { active = false; };
   }, [canSeeMembers]));
   const team = !guest && hasTeam(access, members);
+  const canAddPeople = !guest && can('members.invite');
 
   const beginEditing = () => {
     setName(profile?.name ?? '');
@@ -208,7 +210,8 @@ export default function ProfileScreen() {
               { title: 'Purchase history', detail: 'Supplier invoices and replenishment', route: '/(tabs)/purchases' },
               { title: 'People & contacts', detail: 'Customers and suppliers', route: '/people' },
               { title: 'Shop details', detail: 'Address, GSTIN and invoice prefixes', route: '/settings/shop' },
-              ...(team ? [{ title: 'Team and roles', detail: 'Who can use this shop and what they can do', route: '/settings/access' }, { title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' }] : []),
+              ...(team || canAddPeople ? [{ title: 'Team and roles', detail: team ? 'Who can use this shop and what they can do' : 'Add staff and choose what they can see', route: '/settings/access' }] : []),
+              ...(team ? [{ title: 'Pricing access', detail: 'Control price visibility', route: '/settings/pricing' }] : []),
               ...(Platform.OS === 'android' ? [{ title: 'Google Drive', detail: 'Where the Gallery saves photos and files', route: '/settings/google-drive' }] : []),
               ...(!guest && access?.role === 'OWNER' ? [{ title: 'Backup & restore', detail: 'Download the whole shop as one file, or restore one', route: '/settings/data' }] : []),
               ...(Platform.OS !== 'web' ? [{ title: 'Bill scan', detail: 'API keys and usage for reading bills on this phone', route: '/settings/bill-scan' }] : []),
