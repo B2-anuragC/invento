@@ -7,6 +7,9 @@ const durableRows = vi.hoisted(() => new Map<string, string>());
 const storageFault = vi.hoisted(() => ({ fail: false }));
 vi.mock('./offline-storage', async () => { const store = (await import('./test-support/memory-storage')).memoryStorage(durable, {}, durableRows); return { ...store, writeOfflineRows: async (...args: Parameters<typeof store.writeOfflineRows>) => { if (storageFault.fail) throw new Error('Storage full'); return store.writeOfflineRows(...args); } }; });
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
+// This phone's own purchase-price switch: on, unless a test turns it off.
+const phone = vi.hoisted(() => ({ showsCosts: true }));
+vi.mock('./cost-visibility', () => ({ costsShownOnDevice: async () => phone.showsCosts }));
 
 describe('Offline catalog synchronization', () => {
   const session = { user: { id: 'user-offline' }, businessId: 'business-offline' } as AppSession;
@@ -107,6 +110,19 @@ describe('Offline catalog synchronization', () => {
     await expect(api.saveOfflineCatalog(session, 'customers', { name: 'Denied' })).rejects.toThrow('permission');
     expect(await api.hasOfflineBusiness({ ...session, businessId: 'other' })).toBe(false);
     expect(await api.offlineCommands(session)).toHaveLength(0);
+  });
+  it('hides purchase costs until they are switched on for this phone, whatever the role allows', async () => {
+    snapshot.products = [{ id: 'product', businessId: session.businessId, name: 'Product', purchasePrice: '99', sellingPrice: '100', unit: 'KG', status: 'ACTIVE', revision: 1, updatedAt: '' }] as never;
+    phone.showsCosts = false;
+    try {
+      const hidden = await api.offlineView(session);
+      expect(hidden.products[0]).not.toHaveProperty('purchasePrice');
+      expect(hidden.access.permissions).not.toContain('pricing.view');
+      phone.showsCosts = true;
+      const shown = await api.offlineView(session);
+      expect(shown.products[0]).toHaveProperty('purchasePrice', '99');
+      expect(shown.access.permissions).toContain('pricing.view');
+    } finally { phone.showsCosts = true; }
   });
   it('refreshes current permissions and removes cached cost fields without replaying writes', async () => {
     snapshot.products = [{ id: 'product', businessId: session.businessId, name: 'Product', purchasePrice: '99', sellingPrice: '100', unit: 'KG', status: 'ACTIVE', revision: 1, updatedAt: '' }] as never;

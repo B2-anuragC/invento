@@ -12,6 +12,7 @@ import { formatMoney, formatQuantity } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { stockValue } from '@/services/stock-value';
 import { receiveStockNotice } from '@/services/stock-adjustment';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 type StockItem = {
   id: string;
@@ -135,7 +136,7 @@ export default function InventoryScreen() {
             items={[
               { label: 'Products', value: loading || error ? '—' : String(products.length) },
               { label: outOfStockCount ? `Reorder · ${outOfStockCount} out` : 'Reorder', value: loading || error ? '—' : String(reorderCount), tone: 'amber' },
-              ...(value.atCost !== null ? [{ label: 'Value at cost', value: loading || error ? '—' : formatMoney(value.atCost), tone: 'blue' as const }] : []),
+              { label: 'Value at cost', value: loading || error ? '—' : value.atCost === null ? HIDDEN_COST : formatMoney(value.atCost), tone: 'blue' },
               { label: 'At selling price', value: loading || error ? '—' : formatMoney(value.atSellingPrice), tone: 'blue' },
             ]}
             note={loading || error ? null : 'Stock values are before GST.'}

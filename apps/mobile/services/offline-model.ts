@@ -87,10 +87,7 @@ export function projectOffline(state: OfflineState): OfflineSnapshot {
       view[command.entity as CatalogEntity] = view[command.entity as CatalogEntity].filter((entry) => entry.id !== command.entityId).concat(record);
     }
   }
-  if (!view.access.permissions?.includes('pricing.view')) {
-    view.purchases = view.purchases.map((record) => { const { total: _total, subtotal: _subtotal, taxTotal: _tax, amountPaid: _paid, payments: _payments, attachment: _attachment, ...visible } = record; return { ...visible, items: record.items.map((item) => { const { purchasePrice: _price, lineTotal: _line, taxAmount: _amount, ...rest } = item; return rest; }) }; });
-    view.products = view.products.map((record) => { const { purchasePrice: _price, ...visible } = record as ProductRecord & LocalRecord; return visible as LocalRecord; });
-  }
+  if (!view.access.permissions?.includes('pricing.view')) return withoutCosts(view);
   return view;
 }
 export const isTransactionCommand = (command: OfflineCommand) => command.entity === 'sale' || command.entity === 'purchase';
@@ -190,4 +187,38 @@ export function accessChanged(previous: OfflineSnapshot['access'], next: Offline
   const a = [...(previous.permissions ?? [])].sort().join(',');
   const b = [...(next.permissions ?? [])].sort().join(',');
   return a !== b || previous.membersCanViewPurchasePrice !== next.membersCanViewPurchasePrice || previous.role !== next.role;
+}
+
+const dropped = <T extends object>(record: T, keys: readonly string[]): T => {
+  const copy = { ...record } as Record<string, unknown>;
+  for (const key of keys) delete copy[key];
+  return copy as T;
+};
+const costless = <T extends { product?: unknown }>(record: T): T =>
+  record.product && typeof record.product === 'object' && 'purchasePrice' in record.product ? { ...record, product: dropped(record.product, ['purchasePrice']) } : record;
+
+/**
+ * The shop's copy without anything that tells what goods cost: the same fields
+ * the server leaves out for a person who may not see purchase prices, also
+ * where a product is carried inside a bill line or a stock record.
+ */
+export function withoutCosts(view: OfflineSnapshot): OfflineSnapshot {
+  const permissions = (view.access.permissions as readonly string[] | undefined)?.filter((permission) => permission !== 'pricing.view');
+  return {
+    ...view,
+    access: { ...view.access, ...(permissions ? { permissions } : {}) } as OfflineSnapshot['access'],
+    products: view.products.map((record) => dropped(record, ['purchasePrice'])),
+    purchases: view.purchases.map((record) => {
+      const visible = dropped(record, ['total', 'subtotal', 'taxTotal', 'amountPaid', 'payments', 'attachment', 'returnedTotal', 'netTotal']) as typeof record & { returns?: ({ items?: object[] } & object)[] };
+      return {
+        ...visible,
+        items: (record.items ?? []).map((item) => costless(dropped(item, ['purchasePrice', 'lineTotal', 'taxAmount']))),
+        ...(visible.returns ? { returns: visible.returns.map((note) => ({ ...dropped(note, ['subtotal', 'taxTotal', 'total', 'refundAmount', 'refundMethod']), ...(note.items ? { items: note.items.map((line) => dropped(line, ['lineTotal', 'taxAmount'])) } : {}) })) } : {}),
+      } as typeof record;
+    }),
+    // Records with nothing to hide are passed on as they are, not copied.
+    sales: view.sales.map((record) => (record.items?.some((item) => costless(item) !== item) ? { ...record, items: record.items.map(costless) } : record)),
+    inventory: view.inventory.map(costless),
+    inventoryActivity: view.inventoryActivity.map(costless),
+  };
 }

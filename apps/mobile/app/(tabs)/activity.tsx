@@ -18,6 +18,7 @@ import { activeFilterChips, activeFilterCount, filterButtonLabels } from '@/serv
 import { appSession, fetchSales, fetchPurchases, type SaleRecord, type PurchaseRecord } from '@/services/api';
 import { formatDate, formatMoney as money, plural } from '@/services/format';
 import { transactionNumber } from '@/services/transaction-labels';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 export default function ActivityScreen() {
   const router = useRouter();
@@ -80,7 +81,7 @@ export default function ActivityScreen() {
     { key: 'range', value: range.kind, defaultValue: 'all', label: rangeText },
   ]);
   const filterLabels = filterButtonLabels(activeFilterCount({ status, range: range.kind }, { status: 'All statuses', range: 'all' }));
-  const purchaseTotal = purchaseHidden ? 'Restricted' : money(purchaseRecords.reduce((sum, record) => sum + countedAmount(record), 0));
+  const purchaseTotal = purchaseHidden ? HIDDEN_COST : money(purchaseRecords.reduce((sum, record) => sum + countedAmount(record), 0));
   return <AppScreen><StickyBarList
     header={<View>
       <ListHeader title="Activity" back />
@@ -97,7 +98,7 @@ export default function ActivityScreen() {
       if (entry.type === 'day') return <Text accessibilityRole="header" style={styles.section}>Transactions · {formatDate(entry.day)}</Text>;
       const record = entry.item;
       const number = transactionNumber(record.kind === 'Sale' ? 'sale' : 'purchase', { id: record.id, documentNumber: record.documentNumber, invoiceNumber: record.kind === 'Sale' ? record.invoice : null });
-      const amount = record.total == null ? 'Restricted price' : money(netAmount(record) ?? 0);
+      const amount = record.total == null ? HIDDEN_COST : money(netAmount(record) ?? 0);
       const balance = paymentBalance(record);
       return <Pressable accessibilityRole="button" accessibilityLabel={`${record.kind} ${number}, ${record.name}, ${amount}${record.status === 'CANCELLED' ? ', cancelled' : ''}`} onPress={() => router.push(record.kind === 'Sale' ? `/sale/${record.id}` : `/purchase/${record.id}`)} style={styles.card}>
         <View style={styles.row}><Ionicons name={record.kind === 'Sale' ? 'arrow-up-outline' : 'arrow-down-outline'} size={24} color="#176B50" /><View style={{ flex: 1 }}><Text style={styles.name}>{record.name}</Text><Text style={styles.meta}>{record.kind} · {number}</Text></View><Ionicons name="chevron-forward" size={20} color="#176B50" /></View>

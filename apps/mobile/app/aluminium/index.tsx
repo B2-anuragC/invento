@@ -16,6 +16,7 @@ import { appSession, createFinish, createProduct, fetchAluminiumAccount, fetchFi
 import { indiaDate } from '@/services/dashboard-summary';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 const money = /^\d{0,10}(?:\.\d{0,2})?$/;
 const kg = /^\d{0,9}(?:\.\d{0,3})?$/;
@@ -103,7 +104,7 @@ export default function AluminiumScreen() {
           <StatStrip items={[
             { label: 'Kg in stock', value: formatQuantity(Number(now.total.stock.kg), 'KG') },
             { label: 'Pieces', value: String(now.total.stock.pieces) },
-            ...(now.total.valueAtCost !== null ? [{ label: 'Value at cost', value: formatMoney(Number(now.total.valueAtCost)), tone: 'blue' as const }] : []),
+            { label: 'Value at cost', value: now.total.valueAtCost === null ? HIDDEN_COST : formatMoney(Number(now.total.valueAtCost)), tone: 'blue' as const },
             { label: 'At selling rate', value: formatMoney(Number(now.total.valueAtSelling)), tone: 'blue' as const },
           ]} note="All finishes, now. Values are before GST." />
           <ChipRow label="Period of the kg account" options={[{ kind: 'now' as const, label: 'Stock now' }, ...activityRangeOptions.filter((option) => option.kind !== 'all')].map((option) => ({ key: option.kind, label: option.label, selected: kind === option.kind, onPress: () => setKind(option.kind as RangeKind) }))} />
@@ -153,11 +154,11 @@ function FinishCard({ finish, range, open, onToggle, onRate, onSection }: { fini
       </View>
       {range ? <>
         {lines.filter(([label, value]) => always.has(label) || Number(value.kg) || value.pieces).map(([label, value]) => <Line key={label} label={label} value={amount(value)} strong={label === 'Closing'} />)}
-        {finish.purchaseAmount !== null ? <Line label="Purchases, less returns" value={formatMoney(Number(finish.purchaseAmount))} /> : null}
+        <Line label="Purchases, less returns" value={finish.purchaseAmount === null ? HIDDEN_COST : formatMoney(Number(finish.purchaseAmount))} />
         {finish.saleAmount !== null ? <Line label="Sales, less returns" value={formatMoney(Number(finish.saleAmount))} /> : null}
       </> : <>
         <Text style={styles.big}>{amount(finish.stock)}</Text>
-        {finish.valueAtCost !== null ? <Line label="Value at cost" value={formatMoney(Number(finish.valueAtCost))} /> : null}
+        <Line label="Value at cost" value={finish.valueAtCost === null ? HIDDEN_COST : formatMoney(Number(finish.valueAtCost))} />
         <Line label="Value at selling rate" value={formatMoney(Number(finish.valueAtSelling))} />
       </>}
       {finish.sections.length ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${open ? 'Hide' : 'Show'} ${finish.name} sections`} onPress={onToggle} style={styles.row}>

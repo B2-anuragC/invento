@@ -40,6 +40,7 @@ import {
   type ProductRecord,
   type SupplierRecord,
 } from '@/services/api';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 type RouteParams = { supplierId?: string | string[] };
 const paramValue = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
@@ -490,7 +491,7 @@ export default function CreatePurchaseScreen() {
                       </View>
                       <View style={styles.priceFact}>
                         <Text style={styles.factLabel}>BUY / {formatUnitLabel(product.unit)}</Text>
-                        <Text style={styles.priceValue}>{product.purchasePrice == null ? 'Hidden' : formatMoney(Number(product.purchasePrice))}</Text>
+                        <Text style={styles.priceValue}>{product.purchasePrice == null ? HIDDEN_COST : formatMoney(Number(product.purchasePrice))}</Text>
                       </View>
                     </View>
                     {selected ? <Text style={styles.addedText}>{product.finishId && !quantity ? 'Added · enter kg and pieces next' : `Added · ${formatQuantity(quantity, product.unit)}`}</Text> : null}

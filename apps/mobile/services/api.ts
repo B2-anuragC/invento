@@ -8,6 +8,8 @@ import { deleteOfflineState, readOfflineState, writeOfflineState } from './offli
 import type { OfflineSnapshot } from './offline-model';
 import { planAdjustment, planBillEdit, planBillReturn, planBusinessDetails, planCancel, planPayment, planPricingAccess, type PlannedAction } from './offline-actions';
 import { SERVER_CHECK_TIMEOUT_MS, serverIsUp } from './sync-schedule';
+import { costsShownOnDevice, setCostsShownOnDevice } from './cost-visibility';
+import { accountWithoutCosts, permissionsOnDevice } from './cost-visibility-core';
 import { configureFileStorage, resolveUploadPayload, localizeLegacyUploads, resolveLocalFile, whileMovingFiles } from './file-storage';
 import type { BillsOnPhoto, LearnedAlias, ProductAliasRecord, SaleBillScan, ScanBox } from '@invento/shared';
 import { createSessionLoader } from './session-loader';
@@ -88,6 +90,8 @@ export type ProductRecord = {
   sku: string;
   barcode?: string | null;
   category?: string | null;
+  /** The kind within the category, e.g. One way under Glass. */
+  subcategory?: string | null;
   unit: string;
   piecesPerUnit?: number | null;
   sellingOptions?: SellingOption[];
@@ -113,13 +117,15 @@ export type ProductInput = {
   sku: string;
   barcode?: string;
   category?: string;
+  subcategory?: string;
   unit: string;
   piecesPerUnit?: number | null;
   sellingOptions?: SellingOption[];
   gstRate?: string;
   /** Digits only; an empty string clears the code. */
   hsnCode?: string;
-  purchasePrice: string;
+  /** Left out when the purchase price is hidden on this phone: the saved one stays. */
+  purchasePrice?: string;
   sellingPrice: string;
   minimumStock: string;
   /** Null makes an aluminium section a plain product again. */
@@ -667,6 +673,8 @@ export async function logoutSession(session: AppSession): Promise<void> {
     });
   } finally {
     appSession.current = null;
+    // The next person to sign in on this phone starts with purchase prices hidden.
+    await setCostsShownOnDevice(false).catch(() => undefined);
     await clearPersistedSession();
   }
 }
@@ -784,9 +792,17 @@ export async function fetchProduct(session: AppSession, productId: string): Prom
   return request<ProductRecord>(`/products/${encodeURIComponent(productId)}`, { method: 'GET' }, session);
 }
 
+/** A product just saved on the phone, as this person may see it: the saved copy still carries its purchase price. */
+async function savedProduct(session: AppSession, saving: Promise<unknown>): Promise<ProductRecord> {
+  const product = await saving as ProductRecord;
+  if ((await fetchEffectiveAccess(session)).permissions.includes('pricing.view')) return product;
+  const { purchasePrice: _hidden, ...visible } = product;
+  return visible;
+}
+
 export async function createProduct(session: AppSession, input: ProductInput): Promise<ProductRecord> {
   await assertClientPermission(session, 'products.create');
-  if (nativeOffline) return await saveOfflineCatalog(session, 'products', { ...input }) as ProductRecord;
+  if (nativeOffline) return savedProduct(session, saveOfflineCatalog(session, 'products', { ...input }));
   return request<ProductRecord>('/products', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -800,7 +816,7 @@ export async function updateProduct(
 ): Promise<ProductRecord> {
   if (input.status === 'INACTIVE') await assertClientPermission(session, 'products.delete');
   await assertClientPermission(session, 'products.update');
-  if (nativeOffline) return await saveOfflineCatalog(session, 'products', { ...input }, productId) as ProductRecord;
+  if (nativeOffline) return savedProduct(session, saveOfflineCatalog(session, 'products', { ...input }, productId));
   return request<ProductRecord>(`/products/${encodeURIComponent(productId)}`, {
     method: 'PATCH',
     body: JSON.stringify(input),
@@ -809,7 +825,7 @@ export async function updateProduct(
 
 export async function deactivateProduct(session: AppSession, productId: string): Promise<ProductRecord> {
   await assertClientPermission(session, 'products.delete');
-  if (nativeOffline) return await saveOfflineCatalog(session, 'products', { status: 'INACTIVE' }, productId) as ProductRecord;
+  if (nativeOffline) return savedProduct(session, saveOfflineCatalog(session, 'products', { status: 'INACTIVE' }, productId));
   return request<ProductRecord>(`/products/${encodeURIComponent(productId)}`, { method: 'DELETE' }, session);
 }
 
@@ -871,7 +887,8 @@ export async function updateFinish(session: AppSession, id: string, input: { nam
 /** The kg account for a range of India days. The phone holds only recent stock history, so it comes from the server. */
 export async function fetchAluminiumAccount(session: AppSession, range: { from: string; to: string }): Promise<AluminiumAccount> {
   await assertClientPermission(session, 'inventory.view');
-  return aluminiumRequest<AluminiumAccount>(session, `/aluminium/account?from=${range.from}&to=${range.to}`, { method: 'GET' }, 'The kg account');
+  const account = await aluminiumRequest<AluminiumAccount>(session, `/aluminium/account?from=${range.from}&to=${range.to}`, { method: 'GET' }, 'The kg account');
+  return (await costsShownOnDevice()) ? account : accountWithoutCosts(account);
 }
 
 export async function recordOpeningStock(
@@ -1348,6 +1365,12 @@ configureFileStorage(request, () => appSession.current, API_BASE_URL, async () =
 
 // Access management always uses the shared server identity and selected business.
 export async function fetchEffectiveAccess(session: AppSession): Promise<EffectiveAccess> {
+  const access = await grantedAccess(session);
+  // A phone shows purchase costs only once they are switched on for it: see cost-visibility-core.ts.
+  return { ...access, permissions: permissionsOnDevice(access.permissions, await costsShownOnDevice()) };
+}
+/** What the person's role allows, before this phone's own purchase-price switch. */
+export async function grantedAccess(session: AppSession): Promise<EffectiveAccess> {
   // A device-only shop has one person, its owner, with every permission.
   if (isDeviceOnly(session)) return { userId: session.user.id, businessId: session.businessId, role: 'OWNER', permissions: [...DEFAULT_ROLE_PERMISSIONS.OWNER], platformAccess: false };
   const live = () => request<EffectiveAccess>(`/businesses/${encodeURIComponent(session.businessId)}/access/me`, {}, session);

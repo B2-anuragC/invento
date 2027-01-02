@@ -32,6 +32,7 @@ import { FormError } from '@/components/form-error';
 import { formatDate, formatMoney, plural } from '@/services/format';
 import { paymentMethodsSummary } from '@/services/payment-methods';
 import { transactionTitle } from '@/services/transaction-labels';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 type Contact = CustomerRecord | SupplierRecord;
 
@@ -257,7 +258,7 @@ export default function ContactDetailsScreen() {
           </View>
           <StatStrip
             items={[
-              { label: !purchaseTotalsHidden && unknownPayments ? 'To pay · known' : 'To pay', value: purchaseTotalsHidden ? 'Restricted' : formatMoney(outstanding), tone: 'amber' },
+              { label: !purchaseTotalsHidden && unknownPayments ? 'To pay · known' : 'To pay', value: purchaseTotalsHidden ? HIDDEN_COST : formatMoney(outstanding), tone: 'amber' },
               { label: 'Saved purchases', value: String(purchases.length), tone: 'blue' },
               { label: 'Latest purchase', value: latestPurchase ? formatDate(latestPurchase.purchaseDate) : 'None' },
             ]}
@@ -270,7 +271,7 @@ export default function ContactDetailsScreen() {
               <View style={customerStyles.between}><Text style={customerStyles.name}>{transactionTitle('purchase', purchase)}</Text><Text style={customerStyles.badge}>Saved</Text></View>
               <Text style={customerStyles.meta}>Purchase · {formatDate(purchase.purchaseDate)} · {plural(purchase.items.length, 'item')}</Text>
               <View style={customerStyles.between}><Text style={customerStyles.meta}>Supplier invoice</Text><Text style={customerStyles.name}>{purchase.invoiceNumber || 'Not provided'}</Text></View>
-              <View style={customerStyles.between}><Text style={customerStyles.meta}>Purchase total</Text><Text style={customerStyles.link}>{purchase.total == null ? 'Restricted price' : formatMoney(Number(purchase.total))}</Text></View>
+              <View style={customerStyles.between}><Text style={customerStyles.meta}>Purchase total</Text><Text style={customerStyles.link}>{purchase.total == null ? HIDDEN_COST : formatMoney(Number(purchase.total))}</Text></View>
               <View style={customerStyles.between}><Text style={customerStyles.meta}>To pay</Text><Text style={customerStyles.link}>{paymentBalance(purchase) == null ? 'Not confirmed' : formatMoney(paymentBalance(purchase)!)}</Text></View>{purchase.dueDate ? <Text style={[customerStyles.meta, isOverdue(purchase) && { color: '#A74737' }]}>Due {purchase.dueDate.slice(0, 10)} · {isOverdue(purchase) ? 'Overdue' : 'Not overdue'}</Text> : null}
               {can('purchases.payments') && purchase.total != null && paymentBalance(purchase) !== 0 ? <Pressable accessibilityRole="button" onPress={(event) => { event.stopPropagation(); setPaymentTarget(purchase); }} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={customerStyles.link}>Record payment</Text></Pressable> : null}
               <View style={customerStyles.divider} />
@@ -360,7 +361,7 @@ export default function ContactDetailsScreen() {
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.metric}>
-                <Text style={styles.metricValue}>{purchaseTotalsHidden ? 'Hidden' : formatMoney(total)}</Text>
+                <Text style={styles.metricValue}>{purchaseTotalsHidden ? HIDDEN_COST : formatMoney(total)}</Text>
                 <Text style={styles.metricLabel}>{contactKind === 'customers' ? 'Total value' : 'Spend recorded'}</Text>
               </View>
             </View>
@@ -384,7 +385,7 @@ export default function ContactDetailsScreen() {
                   <Text style={styles.historyTitle}>{transactionTitle('purchase', purchase)}</Text>
                   <Text style={styles.historyMeta}>{formatDate(purchase.purchaseDate)} · {purchase.items.length} items</Text>
                 </View>
-                <Text style={styles.purchaseAmount}>{purchase.total == null ? 'Restricted' : formatMoney(Number(purchase.total))} ›</Text>
+                <Text style={styles.purchaseAmount}>{purchase.total == null ? HIDDEN_COST : formatMoney(Number(purchase.total))} ›</Text>
               </Pressable>
             ))}
             {canEdit ? (

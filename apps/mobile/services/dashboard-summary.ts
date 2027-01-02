@@ -1,3 +1,4 @@
+import { HIDDEN_COST } from './cost-visibility-core';
 import { formatMoney, formatQuantity, plural } from './format';
 import { countedAmount, moneyValue } from './transaction-accounting';
 
@@ -86,5 +87,5 @@ export function lowStockText(row: Pick<LowStockRow, 'quantity' | 'minimumStock' 
  */
 export function purchasesSummary(summary: { todayPurchases: string | number | null; purchaseCount: number }): { value: string; detail: string } {
   const count = plural(summary.purchaseCount, 'purchase');
-  return summary.todayPurchases == null ? { value: count, detail: 'Amounts hidden for your role' } : { value: formatMoney(summary.todayPurchases), detail: count };
+  return summary.todayPurchases == null ? { value: HIDDEN_COST, detail: count } : { value: formatMoney(summary.todayPurchases), detail: count };
 }

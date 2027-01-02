@@ -11,6 +11,7 @@ import { ScreenHeading, screenStyles } from '@/components/screen-heading';
 import { appSession, fetchPricingAccess, fetchProduct, fetchPurchase, type PurchaseRecord } from '@/services/api';
 import { formatDateTime, formatMoney as money } from '@/services/format';
 import { transactionTitle } from '@/services/transaction-labels';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 
 export default function PurchaseDetailsScreen() {
@@ -36,7 +37,7 @@ export default function PurchaseDetailsScreen() {
       setLoading(false);
       return;
     }
-    void fetchPricingAccess(session).then((access) => { if (active) setCanRecordPayment(!!access.permissions?.includes('purchases.payments')); }).catch(() => { if (active) setCanRecordPayment(false); });
+    void fetchPricingAccess(session).then((access) => { if (active) setCanRecordPayment(!!access.permissions?.includes('purchases.payments') && !!access.permissions?.includes('pricing.view')); }).catch(() => { if (active) setCanRecordPayment(false); });
     fetchPurchase(session, id).then(async (record) => {
       const missingIds = [...new Set(record.items.filter((item) => !item.product?.name).map((item) => item.productId))];
       const products = await Promise.all(missingIds.map(async (productId) => {
@@ -76,12 +77,12 @@ export default function PurchaseDetailsScreen() {
                   <View style={styles.copy}>
                     <Text style={styles.name}>{item.product?.name ?? 'Product unavailable'}</Text>
                     {item.product?.sku ? <Text style={styles.meta}>{item.product.sku}</Text> : null}
-                    <Text style={styles.meta}>{Number(item.quantity).toLocaleString('en-IN', { maximumFractionDigits: 3 })} {item.product ? formatUnitLabel(item.product.unit) : 'units'} × {item.purchasePrice == null ? 'Restricted price' : money(Number(item.purchasePrice))}</Text>
+                    <Text style={styles.meta}>{Number(item.quantity).toLocaleString('en-IN', { maximumFractionDigits: 3 })} {item.product ? formatUnitLabel(item.product.unit) : 'units'} × {item.purchasePrice == null ? HIDDEN_COST : money(Number(item.purchasePrice))}</Text>
                   </View>
-                  <Text style={styles.amount}>{item.purchasePrice == null ? 'Restricted' : money(Number(item.quantity) * Number(item.purchasePrice))}</Text>
+                  <Text style={styles.amount}>{item.purchasePrice == null ? HIDDEN_COST : money(Number(item.quantity) * Number(item.purchasePrice))}</Text>
                 </View>
               ))}
-              <View style={styles.total}><Text style={styles.name}>Purchase total</Text><Text style={styles.amount}>{purchase.total == null ? 'Restricted' : money(Number(purchase.total))}</Text></View>
+              <View style={styles.total}><Text style={styles.name}>Purchase total</Text><Text style={styles.amount}>{purchase.total == null ? HIDDEN_COST : money(Number(purchase.total))}</Text></View>
             </ListCard>
             <ActionButton title="New purchase" onPress={() => router.push(`/purchase/create?supplierId=${encodeURIComponent(purchase.supplier.id)}`)} />
           </View>

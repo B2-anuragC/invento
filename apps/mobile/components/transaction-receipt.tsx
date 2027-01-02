@@ -29,6 +29,7 @@ import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
 import { Pressable, ScrollView, Share, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@/components/ui/icon';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 export type ReceiptData = {
   syncState?: 'pending' | 'conflict';
@@ -125,8 +126,10 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
   const returnedTotal = Number(data.returnedTotal ?? 0);
   const returnBill = (source: ReceiptData): ReturnBill => ({ id: source.id, kind: source.kind, status: source.status, syncState: source.syncState, total: source.total, netTotal: source.netTotal, returnedTotal: source.returnedTotal, amountPaid: source.amountPaid, returns: source.returns, items: source.items.map((item) => ({ id: item.id, name: item.name, quantity: item.quantity, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount, returnedQuantity: item.returnedQuantity, pieceCount: item.pieceCount, returnedPieceCount: item.returnedPieceCount })) });
   // Returns need a connection, like cancelling; a bill with returns can no longer be cancelled.
-  const mayReturn = canReturnBill(returnBill(data), can(data.kind === 'sale' ? 'sales.return' : 'purchases.return'));
-  const mayCancel = can(data.kind === 'sale' ? 'sales.cancel' : 'purchases.cancel') && data.syncState !== 'conflict' && !cancelled && !notes.length && !(returnedTotal > 0);
+  // A purchase whose amounts are hidden (by role, or on this phone) is not changed from here: every such change shows what was paid.
+  const costsOk = data.kind === 'sale' || can('pricing.view');
+  const mayReturn = canReturnBill(returnBill(data), costsOk && can(data.kind === 'sale' ? 'sales.return' : 'purchases.return'));
+  const mayCancel = costsOk && can(data.kind === 'sale' ? 'sales.cancel' : 'purchases.cancel') && data.syncState !== 'conflict' && !cancelled && !notes.length && !(returnedTotal > 0);
   // Editing items needs a connection; purchases also need cost prices to be visible.
   const mayEdit = canEditBill({ id: data.id, status: data.status, syncState: data.syncState, total: data.total, returnedTotal: data.returnedTotal, returns: data.returns }, can(data.kind === 'sale' ? 'sales.edit' : 'purchases.edit') && (data.kind === 'sale' || can('pricing.view')));
   const edited = editedSummary(data);
@@ -165,7 +168,7 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
     }
   };
   const viewedNote = noteId ? notes.find((note) => note.id === noteId) : undefined;
-  const total = data.total == null ? 'Restricted price' : money(Number(data.total));
+  const total = data.total == null ? HIDDEN_COST : money(Number(data.total));
   const shareActions = receiptShareActions({ kind: data.kind, documentName: heading, contact: data.contact, phone: data.contactPhone, canSharePdf, canShareText: Platform.OS !== 'web' || (typeof navigator !== 'undefined' && typeof navigator.share === 'function') });
   const share = async (via: 'whatsapp' | 'text') => {
     setError('');
@@ -209,7 +212,7 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
           <View style={styles.row}>
             <Text style={[styles.bold, styles.productName]}>{item.name}</Text>
             <Text style={styles.bold}>
-              {item.price == null ? 'Restricted' : money(Number(item.lineTotal ?? (item.quantity * item.price).toFixed(2)))}
+              {item.price == null ? HIDDEN_COST : money(Number(item.lineTotal ?? (item.quantity * item.price).toFixed(2)))}
             </Text>
           </View>
           <Text style={styles.meta}>

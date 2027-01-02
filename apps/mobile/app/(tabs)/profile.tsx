@@ -3,19 +3,50 @@ import { ScreenHeading, screenStyles } from '@/components/screen-heading';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { hasTeam, type MembershipRecord } from '@invento/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { ActionButton, AppScreen, ConfirmationDialog, ListCard } from '@/components/invento-ui';
 import { GuestStrip } from '@/components/guest-strip';
 import { VerifyEmailCard } from '@/components/verify-email-card';
-import { accessRequest, appSession, deleteGuestShop, logoutSession, persistSession, updateProfile } from '@/services/api';
+import { accessRequest, appSession, deleteGuestShop, grantedAccess, logoutSession, persistSession, updateProfile } from '@/services/api';
+import { setCostsShownOnDevice, useCostsShownOnDevice } from '@/services/cost-visibility';
+import { COST_PERMISSION } from '@/services/cost-visibility-core';
+import { confirmWithDeviceLock } from '@/services/device-unlock';
 import { phoneError as validatePhone } from '@/services/contact-validation';
 import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
 import { logoutDialog } from '@/services/unsaved-changes';
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { can, access } = usePermissions();
+  const { can, access, refresh } = usePermissions();
+  // Purchase prices are off on every phone until switched on here, which asks for the phone's lock.
+  const costsShown = useCostsShownOnDevice();
+  const [mayShowCosts, setMayShowCosts] = useState(false);
+  const [costBusy, setCostBusy] = useState(false);
+  const [costError, setCostError] = useState('');
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    const session = appSession.current;
+    if (session?.businessId) grantedAccess(session).then((granted) => { if (active) setMayShowCosts(granted.permissions.includes(COST_PERMISSION)); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []));
+  const changeCostsShown = async (next: boolean) => {
+    if (costBusy) return;
+    setCostBusy(true);
+    setCostError('');
+    try {
+      if (next) {
+        const unlocked = await confirmWithDeviceLock('Show purchase prices on this phone');
+        if (!unlocked.ok) { if (unlocked.message) setCostError(unlocked.message); return; }
+      }
+      await setCostsShownOnDevice(next);
+      refresh();
+    } catch {
+      setCostError('Could not change this setting. Try again.');
+    } finally {
+      setCostBusy(false);
+    }
+  };
   const [loggingOut, setLoggingOut] = useState(false);
   const [profile, setProfile] = useState(() => appSession.current?.user ?? null);
   const [name, setName] = useState(() => appSession.current?.user.name ?? '');
@@ -222,6 +253,18 @@ export default function ProfileScreen() {
               </Pressable>
             ))}
           </ListCard>
+          {mayShowCosts ? (
+            <ListCard title="Purchase prices">
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.value}>Show purchase prices on this phone</Text>
+                  <Text style={styles.role}>{costsShown ? 'Purchase prices, purchase bill amounts and stock value at cost are visible on this phone.' : 'Hidden: they show as -- on this phone. Switching on asks for the phone’s fingerprint, face or screen lock, if it has one.'}</Text>
+                </View>
+                <Switch accessibilityLabel="Show purchase prices on this phone" value={costsShown} disabled={costBusy} onValueChange={(next) => void changeCostsShown(next)} />
+              </View>
+              {costError ? <Text accessibilityRole="alert" style={styles.error}>{costError}</Text> : null}
+            </ListCard>
+          ) : null}
           {editing ? (
             <>
               <ActionButton title={saving ? 'Saving…' : 'Save changes'} onPress={() => void handleSaveProfile()} disabled={saving} />

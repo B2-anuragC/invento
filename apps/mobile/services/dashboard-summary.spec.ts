@@ -70,6 +70,6 @@ describe('Overview top products', () => {
 describe('Overview purchases', () => {
   it('shows the amount only to members who can see purchase prices', () => {
     expect(purchasesSummary({ todayPurchases: '2360', purchaseCount: 2 })).toEqual({ value: '₹2,360.00', detail: '2 purchases' });
-    expect(purchasesSummary({ todayPurchases: null, purchaseCount: 1 })).toEqual({ value: '1 purchase', detail: 'Amounts hidden for your role' });
+    expect(purchasesSummary({ todayPurchases: null, purchaseCount: 1 })).toEqual({ value: '--', detail: '1 purchase' });
   });
 });

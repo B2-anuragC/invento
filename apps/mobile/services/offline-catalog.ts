@@ -3,10 +3,11 @@ import { sectionFields } from './aluminium';
 import { UNIT_LOCKED_MESSAGE } from './product-unit-lock';
 import { randomUUID } from 'expo-crypto';
 import { readOfflineRows, readOfflineState, writeOfflineRows } from './offline-storage';
-import { acknowledgeCommand, accessChanged, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
+import { acknowledgeCommand, accessChanged, withoutCosts, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
 import { buildOfflineTransaction, productSignature, type TransactionKind, type TransactionRecord } from './offline-transactions';
 import type { PlannedAction } from './offline-actions';
 import { SERVER_WAKING_MESSAGE, serverAnswers } from './sync-schedule';
+import { costsShownOnDevice } from './cost-visibility';
 import type { AppSession, CreateSaleInput, CreatePurchaseInput, InventoryRecord, ProductRecord, SaleRecord, PurchaseRecord } from './api';
 
 type Transport = <T>(path: string, options: RequestInit, session: AppSession) => Promise<T>;
@@ -196,11 +197,18 @@ export async function cachedAccess(session: AppSession): Promise<EffectiveAccess
 
 /** The view of each saved state, worked out once: screens read it many times between saves. */
 const views = new WeakMap<OfflineState, OfflineSnapshot>();
+const costlessViews = new WeakMap<OfflineSnapshot, OfflineSnapshot>();
 export async function offlineView(session: AppSession) {
   const state = await ensure(session);
   if (state.accessBlocked) throw new Error('Business access was revoked. Reconnect to restore access. Your pending work is retained.');
   let projected = views.get(state);
   if (!projected) { projected = projectOffline(state); views.set(state, projected); }
+  // Purchase costs stay out unless the role allows them and this phone has them switched on.
+  if (!(projected.access.permissions as readonly string[] | undefined)?.includes('pricing.view') || !(await costsShownOnDevice())) {
+    let hidden = costlessViews.get(projected);
+    if (!hidden) { hidden = withoutCosts(projected); costlessViews.set(projected, hidden); }
+    projected = hidden;
+  }
   // Each caller gets its own lists (it may sort or filter them); the records are shared and read-only.
   const view: OfflineSnapshot = { ...projected };
   for (const key of ['sales', 'purchases', 'products', 'customers', 'suppliers', 'inventory', 'inventoryActivity', 'productAliases'] as const) {
@@ -209,15 +217,6 @@ export async function offlineView(session: AppSession) {
   const can = (p: string) => (state.snapshot.access.permissions as readonly string[] | undefined)?.includes(p);
   for (const [entity, permission] of Object.entries({ products: 'products.view', customers: 'customers.view', suppliers: 'suppliers.view', sales: 'sales.view', purchases: 'purchases.view', inventory: 'inventory.view', inventoryActivity: 'inventory.view' })) {
     if (!can(permission)) (view as unknown as Record<string, unknown>)[entity] = [];
-  }
-  if (!can('pricing.view')) {
-    view.products = view.products.map(record => { const product = { ...record } as Record<string, unknown>; delete product.purchasePrice; return product as LocalRecord; });
-    view.purchases = view.purchases.map(record => {
-      const visible = { ...record } as unknown as Record<string, unknown>;
-      for (const key of ['total', 'subtotal', 'taxTotal', 'amountPaid', 'attachment', 'payments']) delete visible[key];
-      visible.items = record.items.map(item => { const line = { ...item } as Record<string, unknown>; for (const key of ['purchasePrice', 'lineTotal', 'taxAmount']) delete line[key]; return line; });
-      return visible as unknown as PurchaseRecord;
-    });
   }
   return view;
 }

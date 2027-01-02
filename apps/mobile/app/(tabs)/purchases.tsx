@@ -11,6 +11,7 @@ import { formatDateTime, formatMoney } from '@/services/format';
 import { transactionSearchText, transactionTitle } from '@/services/transaction-labels';
 import { countedAmount, netAmount } from '@/services/transaction-accounting';
 import { returnSummary } from '@/services/bill-returns';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 
 export default function PurchasesScreen() {
@@ -83,7 +84,7 @@ export default function PurchasesScreen() {
           <ListHeader title="Purchases" actions={<HeaderIconButton permission="purchases.create" variant="primary" icon="add" text="Add purchase" label="Add purchase" onPress={() => router.push('/purchase/create')} />} />
           <StatStrip
             items={[
-              { label: restrictedPrice ? 'Total · restricted' : hasPending ? 'Total · incl. pending' : 'Total value', value: loading || error ? '—' : restrictedPrice ? 'Hidden' : formatMoney(totalPurchases), tone: 'amber' },
+              { label: restrictedPrice ? 'Total · hidden' : hasPending ? 'Total · incl. pending' : 'Total value', value: loading || error ? '—' : restrictedPrice ? HIDDEN_COST : formatMoney(totalPurchases), tone: 'amber' },
               { label: 'Purchases', value: loading || error ? '—' : String(purchases.length), tone: 'blue' },
               { label: 'Suppliers', value: loading || error ? '—' : String(supplierCount), tone: 'blue' },
             ]}
@@ -110,7 +111,7 @@ export default function PurchasesScreen() {
         renderItem={(purchase, { index, count }) => {
           const title = transactionTitle('purchase', purchase);
           const supplier = purchase.supplier?.name ?? 'Supplier';
-          const amount = purchase.total == null ? 'Restricted' : formatMoney(netAmount(purchase) ?? 0);
+          const amount = purchase.total == null ? HIDDEN_COST : formatMoney(netAmount(purchase) ?? 0);
           const returned = returnSummary(purchase);
           return (
             <View style={cardCellStyle(index, count)}>

@@ -47,6 +47,7 @@
         }
       ],
       "expo-sqlite",
+      "expo-local-authentication",
       [
         "expo-image-picker",
         {
