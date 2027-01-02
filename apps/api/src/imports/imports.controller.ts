@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { BusinessAccessInterceptor, BusinessPermissionGuard } from '../access/business-permission.guard.js';
 import { AccessTokenGuard } from '../auth/auth.guard.js';
-import { ImportBillsDto, ImportProductsDto } from './dto/import.dto.js';
+import { ImportBillsDto, ImportProductsDto, ImportSectionsDto } from './dto/import.dto.js';
 import { ImportsService } from './imports.service.js';
 
 /** Bulk import from a spreadsheet. A dry run checks the records; a real run saves each one on its own. */
@@ -20,6 +20,12 @@ export class ImportsController {
   @HttpCode(200)
   importProducts(@Req() req: Request, @Body() dto: ImportProductsDto) {
     return this.imports.importProducts(req.user.id, this.businessId(req), dto.dryRun, dto.records);
+  }
+
+  @Post('aluminium-sections')
+  @HttpCode(200)
+  importSections(@Req() req: Request, @Body() dto: ImportSectionsDto) {
+    return this.imports.importSections(req.user.id, this.businessId(req), dto.dryRun, dto.records);
   }
 
   @Post('sales')

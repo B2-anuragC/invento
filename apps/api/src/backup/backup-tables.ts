@@ -71,6 +71,17 @@ export const TABLE_SPECS: TableSpec[] = [
     ],
   },
   {
+    table: 'purchaseItemSections',
+    model: 'purchaseItemSection',
+    columns: columns(Prisma.PurchaseItemSectionScalarFieldEnum),
+    hasId: true,
+    where: (businessId) => ({ purchaseItem: { purchase: { businessId } } }),
+    refs: [
+      { field: 'purchaseItemId', table: 'purchaseItems' },
+      { field: 'productId', table: 'products' },
+    ],
+  },
+  {
     table: 'purchaseReturns',
     model: 'purchaseReturn',
     columns: columns(Prisma.PurchaseReturnScalarFieldEnum),
@@ -87,6 +98,17 @@ export const TABLE_SPECS: TableSpec[] = [
     refs: [
       { field: 'returnId', table: 'purchaseReturns' },
       { field: 'purchaseItemId', table: 'purchaseItems' },
+      { field: 'productId', table: 'products' },
+    ],
+  },
+  {
+    table: 'purchaseReturnItemSections',
+    model: 'purchaseReturnItemSection',
+    columns: columns(Prisma.PurchaseReturnItemSectionScalarFieldEnum),
+    hasId: true,
+    where: (businessId) => ({ returnItem: { purchaseReturn: { businessId } } }),
+    refs: [
+      { field: 'returnItemId', table: 'purchaseReturnItems' },
       { field: 'productId', table: 'products' },
     ],
   },
@@ -110,6 +132,17 @@ export const TABLE_SPECS: TableSpec[] = [
     ],
   },
   {
+    table: 'saleItemSections',
+    model: 'saleItemSection',
+    columns: columns(Prisma.SaleItemSectionScalarFieldEnum),
+    hasId: true,
+    where: (businessId) => ({ saleItem: { sale: { businessId } } }),
+    refs: [
+      { field: 'saleItemId', table: 'saleItems' },
+      { field: 'productId', table: 'products' },
+    ],
+  },
+  {
     table: 'saleReturns',
     model: 'saleReturn',
     columns: columns(Prisma.SaleReturnScalarFieldEnum),
@@ -126,6 +159,17 @@ export const TABLE_SPECS: TableSpec[] = [
     refs: [
       { field: 'returnId', table: 'saleReturns' },
       { field: 'saleItemId', table: 'saleItems' },
+      { field: 'productId', table: 'products' },
+    ],
+  },
+  {
+    table: 'saleReturnItemSections',
+    model: 'saleReturnItemSection',
+    columns: columns(Prisma.SaleReturnItemSectionScalarFieldEnum),
+    hasId: true,
+    where: (businessId) => ({ returnItem: { saleReturn: { businessId } } }),
+    refs: [
+      { field: 'returnItemId', table: 'saleReturnItems' },
       { field: 'productId', table: 'products' },
     ],
   },

@@ -63,6 +63,7 @@ export function operationPermission(
       (
         {
           importProducts: 'products.create',
+          importSections: 'products.create',
           importSales: 'sales.create',
           importPurchases: 'purchases.create',
         } as Record<string, Permission>

@@ -154,7 +154,8 @@ describe('SalesService', () => {
     })).rejects.toThrow('Not enough stock of b: 2 left.');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(txClient.sale.create).toHaveBeenCalledTimes(1);
-    expect(txClient.saleItem.create).toHaveBeenCalledTimes(1);
+    // Every stock movement is checked before the first line is written.
+    expect(txClient.saleItem.create).not.toHaveBeenCalled();
     expect(txClient.inventoryTransaction.create).toHaveBeenCalledTimes(1);
     expect(store.sales).toEqual({});
     expect(store.saleItems).toEqual([]);

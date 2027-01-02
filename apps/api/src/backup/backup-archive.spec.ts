@@ -86,6 +86,34 @@ describe('readBackup', () => {
     expect(backup.warnings).toEqual([]);
   });
 
+  it('turns a version 2 shop into kg per finish and sections in feet (BAK-01b)', async () => {
+    const entries = backupEntries();
+    const manifest = JSON.parse(String(entries[ENTRY.manifest]));
+    const at = '2026-12-31T00:00:00.000Z';
+    const put = (table: Parameters<typeof ENTRY.table>[0], rows: object[]) => {
+      const text = rows.map((row) => JSON.stringify(row)).join('\n');
+      entries[ENTRY.table(table)] = text;
+      manifest.sha256[ENTRY.table(table)] = createHash('sha256').update(text).digest('hex');
+      manifest.counts[table] = rows.length;
+    };
+    const section = (id: string, name: string, gstRate: string) => ({ id, name, sku: id.toUpperCase(), unit: 'KG', gstRate, purchasePrice: '240', sellingPrice: '280', minimumStock: '5', finishId: 'f1', section: name, usesFinishRate: true, status: 'ACTIVE', createdAt: at, updatedAt: at });
+    const old = String(entries[ENTRY.table('products')]).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const oldStock = String(entries[ENTRY.table('inventories')]).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    put('aluminiumFinishes', [{ id: 'f1', name: 'Silver', sellingRate: '280', sortOrder: 0, status: 'ACTIVE', revision: 1, createdAt: at, updatedAt: at }]);
+    put('products', [...old, section('s1', 'Rail', '0'), section('s2', 'Top', '18')]);
+    put('inventories', [...oldStock, { id: 'i1', productId: 's1', quantity: '40.5', pieceCount: 6, createdAt: at, updatedAt: at }, { id: 'i2', productId: 's2', quantity: '10', pieceCount: null, createdAt: at, updatedAt: at }]);
+    put('inventoryTransactions', [{ id: 't1', productId: 's1', type: 'SALE', quantity: '-3.5', balanceAfter: '40.5', pieceCount: -1, pieceBalanceAfter: 6, createdByUserId: 'u1', createdAt: at }]);
+    entries[ENTRY.manifest] = JSON.stringify({ ...manifest, version: 2 });
+    const { tables, warnings } = await readBackup(await zipFile(entries), BIG);
+    expect(warnings).toEqual([]);
+    const own = tables.products.find((product) => product.finishId === 'f1' && !product.section)!;
+    expect(own).toMatchObject({ name: 'Aluminium Silver', unit: 'KG', gstRate: '18.00', purchasePrice: '240.00', sellingPrice: '280', usesFinishRate: true });
+    const stock = (id: unknown) => tables.inventories.find((row) => row.productId === id)?.quantity;
+    expect([stock(own.id), stock('s1'), stock('s2')]).toEqual(['50.500', '96', '0']);
+    expect(tables.inventoryTransactions.find((row) => row.id === 't1')).toMatchObject({ quantity: '-16', balanceAfter: '96', pieceCount: null });
+    expect(tables.products.find((product) => product.id === 's1')).toMatchObject({ unit: 'FOOT', pieceLengthFeet: '16', usesFinishRate: false });
+  });
+
   it('refuses a file that is not a zip, or a zip that is not a backup (BAK-02)', async () => {
     const notZip = join(dir, 'x.zip');
     await writeFile(notZip, 'hello');

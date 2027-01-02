@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, Prisma, ProductStatus, type AluminiumFinish } from '@prisma/client';
-import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, indiaDayOf, isManualStockMovement, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord } from '@invento/shared';
+import { aluminiumAccount, aluminiumNameKey, billAccountMovements, cleanAluminiumName, finishNameError, finishRateError, finishStockId, finishStockName, finishStockSku, indiaDayOf, isManualStockMovement, type AluminiumAccount, type AluminiumFinishChange, type AluminiumFinishRecord } from '@invento/shared';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { money } from '../activity/activity-summary.js';
 import { requireBusinessPermission } from '../auth/business-access.js';
@@ -35,13 +35,26 @@ export class AluminiumService {
       if (repeated) return repeated;
       this.assertNameFree(existing, name);
       const finish = await tx.aluminiumFinish.create({ data: { id: input.id, businessId, name, sellingRate: input.sellingRate, sortOrder: input.sortOrder ?? existing.reduce((last, entry) => Math.max(last, entry.sortOrder + 1), 0) } });
+      await this.createStockProduct(tx, businessId, finish);
       await recordActivity(tx, () => ({ businessId, actorId: userId, action: 'FINISH_CREATED', entityType: 'product', entityId: finish.id, summary: `${name} · ${money(finish.sellingRate)} per kg` }));
       return finish;
     });
     return toFinishRecord(created);
   }
 
-  /** Changes a finish. A new rate becomes the price of every section that follows it; bills already made keep theirs. */
+  /**
+   * The finish's own KG product, with a stock row so it can be billed straight away: it holds the finish's
+   * weighed stock, rate, cost, GST and HSN. Its id follows from the finish (finishStockId).
+   */
+  private async createStockProduct(tx: Prisma.TransactionClient, businessId: string, finish: AluminiumFinish) {
+    const id = finishStockId(finish.id);
+    if (await tx.product.findUnique({ where: { id }, select: { id: true } })) return;
+    const taken = new Set((await tx.product.findMany({ where: { businessId, sku: { startsWith: 'ALU-KG-' } }, select: { sku: true } })).map((product) => product.sku));
+    await tx.product.create({ data: { id, businessId, name: finishStockName(finish.name), sku: finishStockSku(finish.name, taken), category: 'Aluminium', unit: 'KG', purchasePrice: 0, sellingPrice: finish.sellingRate, minimumStock: 0, finishId: finish.id, usesFinishRate: true, status: finish.status } });
+    await tx.inventory.create({ data: { businessId, productId: id, quantity: 0 } });
+  }
+
+  /** Changes a finish. A new rate becomes the price of its KG product; bills already made keep theirs. */
   async updateFinish(userId: string, businessId: string, id: string, input: { name?: string; sellingRate?: string; status?: 'ACTIVE' | 'INACTIVE' }): Promise<AluminiumFinishChange> {
     await requireBusinessPermission(this.prisma, userId, businessId, 'pricing.manage');
     const invalid = (input.name === undefined ? '' : finishNameError(input.name)) || (input.sellingRate === undefined ? '' : finishRateError(input.sellingRate));
@@ -55,10 +68,13 @@ export class AluminiumService {
       const before = existing.find((finish) => finish.id === id)!;
       const name = input.name === undefined ? before.name : cleanAluminiumName(input.name);
       this.assertNameFree(existing.filter((finish) => finish.id !== id), name);
-      if (input.status === 'INACTIVE' && (await tx.product.count({ where: { businessId, finishId: id, status: ProductStatus.ACTIVE } })) > 0) {
+      if (input.status === 'INACTIVE' && (await tx.product.count({ where: { businessId, finishId: id, section: { not: null }, status: ProductStatus.ACTIVE } })) > 0) {
         throw new ConflictException(`${before.name} still has active sections. Deactivate them first.`);
       }
       const after = await tx.aluminiumFinish.update({ where: { id }, data: { name, sellingRate: input.sellingRate, status: input.status, revision: { increment: 1 } } });
+      // Its KG product carries the same name and status.
+      const own = await tx.product.findFirst({ where: { businessId, finishId: id, section: null }, select: { id: true, name: true, status: true } });
+      if (own && (own.name !== finishStockName(after.name) || own.status !== after.status)) await tx.product.update({ where: { id: own.id }, data: { name: finishStockName(after.name), status: after.status, revision: { increment: 1 } } });
       const following = input.sellingRate === undefined
         ? []
         : (await tx.product.findMany({ where: { businessId, finishId: id, usesFinishRate: true, sellingPrice: { not: after.sellingRate } }, select: { id: true } })).map((product) => product.id);
@@ -68,7 +84,6 @@ export class AluminiumService {
       const changes = [
         before.name !== after.name ? `renamed to ${after.name}` : '',
         before.sellingRate.equals(after.sellingRate) ? '' : `${money(before.sellingRate)} → ${money(after.sellingRate)} per kg`,
-        repriced.length ? `${repriced.length} ${repriced.length === 1 ? 'section' : 'sections'}` : '',
         before.status !== after.status ? (after.status === 'ACTIVE' ? 'reactivated' : 'deactivated') : '',
       ].filter(Boolean);
       await recordActivity(tx, () => (changes.length ? { businessId, actorId: userId, action: 'FINISH_UPDATED', entityType: 'product', entityId: id, summary: [before.name, ...changes].join(' · ') } : null));
@@ -76,7 +91,7 @@ export class AluminiumService {
     });
   }
 
-  /** The kg account (see aluminiumAccount in @invento/shared), read at one moment so it agrees with stock. */
+  /** The account per finish (see aluminiumAccount in @invento/shared), read at one moment so it agrees with stock. */
   async account(userId: string, businessId: string, range: { from: string; to: string }): Promise<AluminiumAccount> {
     const { permissions } = await requireBusinessPermission(this.prisma, userId, businessId, 'inventory.view');
     if (!isDay(range.from) || !isDay(range.to)) throw new BadRequestException('Choose valid dates.');
@@ -85,24 +100,26 @@ export class AluminiumService {
     return this.prisma.$transaction(async (tx) => {
       const products = await tx.product.findMany({ where: { businessId, finishId: { not: null } }, include: { inventory: true } });
       const productId = { in: products.map((product) => product.id) };
-      const itemsOf = { where: { productId } };
+      // Bills are made on a finish's KG product; its lines carry the sections.
+      const finishProductId = { in: products.filter((product) => !product.section).map((product) => product.id) };
+      const line = { productId: true, quantity: true, lineTotal: true, sections: { select: { productId: true, stockFeet: true } } } as const;
       const recent = (date: 'saleDate' | 'purchaseDate') => ({ OR: [{ [date]: { gte: since } }, { returns: { some: { returnDate: { gte: since } } } }] });
       const finishes = await tx.aluminiumFinish.findMany({ where: { businessId } });
-      const sales = products.length ? await tx.sale.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId } }, ...recent('saleDate') }, select: { status: true, saleDate: true, items: itemsOf, returns: { select: { returnDate: true, items: itemsOf } } } }) : [];
-      const purchases = products.length ? await tx.purchase.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId } }, ...recent('purchaseDate') }, select: { status: true, purchaseDate: true, items: itemsOf, returns: { select: { returnDate: true, items: itemsOf } } } }) : [];
+      const sales = products.length ? await tx.sale.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId: finishProductId } }, ...recent('saleDate') }, select: { status: true, saleDate: true, items: { where: { productId: finishProductId }, select: { ...line, id: true, unitsPerOption: true, stockQuantity: true, discountAmount: true } }, returns: { select: { returnDate: true, items: { where: { productId: finishProductId }, select: { ...line, stockQuantity: true, discountAmount: true } } } } } }) : [];
+      const purchases = products.length ? await tx.purchase.findMany({ where: { businessId, status: 'COMPLETED', items: { some: { productId: finishProductId } }, ...recent('purchaseDate') }, select: { status: true, purchaseDate: true, items: { where: { productId: finishProductId }, select: { ...line, id: true } }, returns: { select: { returnDate: true, items: { where: { productId: finishProductId }, select: line } } } } }) : [];
       const manual = await tx.inventoryTransaction.findMany({
         where: { businessId, productId, createdAt: { gte: since }, type: { notIn: [InventoryTransactionType.SALE, InventoryTransactionType.PURCHASE] } },
-        select: { productId: true, type: true, note: true, quantity: true, pieceCount: true, createdAt: true },
+        select: { productId: true, type: true, note: true, quantity: true, createdAt: true },
       });
       return aluminiumAccount({
         ...range,
         finishes: finishes.map(toFinishRecord),
-        products: products.map((product) => ({ ...product, sellingPrice: product.sellingPrice.toFixed(2), purchasePrice: product.purchasePrice.toFixed(2) })),
-        stock: products.flatMap(({ inventory }) => (inventory ? [{ productId: inventory.productId, quantity: inventory.quantity.toFixed(3), pieceCount: inventory.pieceCount }] : [])),
+        products: products.map((product) => ({ id: product.id, name: product.name, section: product.section, finishId: product.finishId, status: product.status, sellingPrice: product.sellingPrice.toFixed(2), purchasePrice: product.purchasePrice.toFixed(2), pieceLengthFeet: product.pieceLengthFeet?.toString() ?? null })),
+        stock: products.flatMap(({ inventory }) => (inventory ? [{ productId: inventory.productId, quantity: inventory.quantity.toFixed(3) }] : [])),
         movements: [
           ...sales.flatMap(({ saleDate, ...bill }) => billAccountMovements('sale', { ...bill, date: saleDate })),
           ...purchases.flatMap(({ purchaseDate, ...bill }) => billAccountMovements('purchase', { ...bill, date: purchaseDate })),
-          ...manual.filter((row) => isManualStockMovement(row.type, row.note)).map((row) => ({ productId: row.productId, day: indiaDayOf(row.createdAt), kind: 'adjusted' as const, kg: row.quantity.toFixed(3), pieces: row.pieceCount })),
+          ...manual.filter((row) => isManualStockMovement(row.type, row.note)).map((row) => ({ productId: row.productId, day: indiaDayOf(row.createdAt), kind: 'adjusted' as const, quantity: row.quantity.toFixed(3) })),
         ],
         access: { cost: permissions.includes('pricing.view'), sales: permissions.includes('sales.view') },
       });

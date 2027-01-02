@@ -1,3 +1,4 @@
+import { assertNoSectionLines } from './bill-sections.js';
 import { actionTime } from './document-numbers.js';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { InventoryTransactionType, PaymentMethod, Prisma } from '@prisma/client';
@@ -29,9 +30,10 @@ export async function cancelTransaction(prisma: PrismaService, inventory: Invent
     const returns = kind === 'sale' ? await tx.saleReturn.count({ where: { saleId: id } }) : await tx.purchaseReturn.count({ where: { purchaseId: id } });
     if (returns > 0) throw new ConflictException('This bill has returns, so it cannot be cancelled. Return the remaining items instead.');
 
+    await assertNoSectionLines(tx, kind, id);
     // The stock the bill holds (its own movements and those of its item edits), put back in product order (stock lock order).
     const effect = await readBillStockEffect(tx, kind, businessId, id);
-    for (const productId of [...new Set([...effect.stock.keys(), ...effect.pieces.keys()])].sort((a, b) => a.localeCompare(b))) {
+    for (const productId of [...effect.keys()].sort((a, b) => a.localeCompare(b))) {
       const product = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { piecesPerUnit: true } });
       try {
         await inventory.applyMovement(
@@ -40,8 +42,7 @@ export async function cancelTransaction(prisma: PrismaService, inventory: Invent
             productId,
             type: kind === 'sale' ? InventoryTransactionType.RETURN_IN : InventoryTransactionType.RETURN_OUT,
             // Ledger quantities are in stored units: pieces for grouped products.
-            quantity: (effect.stock.get(productId) ?? new Prisma.Decimal(0)).toFixed(),
-            pieceDelta: effect.pieces.has(productId) ? (kind === 'sale' ? 1 : -1) * effect.pieces.get(productId)! : undefined,
+            quantity: effect.get(productId)!.toFixed(),
             unit: product.piecesPerUnit ? 'PIECE' : undefined,
             note: `Cancelled ${kind} ${id}`,
             userId,

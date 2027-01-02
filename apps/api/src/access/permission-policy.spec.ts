@@ -25,6 +25,7 @@ import { SaleScansController } from '../sale-scans/sale-scans.controller.js';
 describe('Permission policy completeness and default denial', () => {
   it('lets bulk imports use the matching create permission (IMP-01)', () => {
     expect(operationPermission('ImportsController', 'importProducts')).toBe('products.create');
+    expect(operationPermission('ImportsController', 'importSections')).toBe('products.create');
     expect(operationPermission('ImportsController', 'importSales')).toBe('sales.create');
     expect(operationPermission('ImportsController', 'importPurchases')).toBe('purchases.create');
     expect(operationPermission('ImportsController', 'other')).toBeNull();

@@ -80,9 +80,9 @@ function createFakeEnvironment(
         }),
       },
       purchaseItem: {
-        createMany: vi.fn(async ({ data }: { data: unknown[] }) => {
-          store.purchaseItems.push(...data);
-          return { count: data.length };
+        create: vi.fn(async ({ data }: { data: unknown }) => {
+          store.purchaseItems.push(data);
+          return data;
         }),
       },
     };

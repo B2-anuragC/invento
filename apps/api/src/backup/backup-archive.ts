@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { BadRequestException } from '@nestjs/common';
 import yauzl from 'yauzl';
-import { BACKUP_FORMAT, BACKUP_TABLES, BACKUP_VERSION, type BackupBusiness, type BackupManifest, type BackupTable } from '@invento/shared';
+import { BACKUP_FORMAT, BACKUP_TABLES, BACKUP_VERSION, DEFAULT_PIECE_LENGTH_FEET, finishStockId, finishStockName, finishStockSku, SECTION_UNIT, type BackupBusiness, type BackupManifest, type BackupTable } from '@invento/shared';
 import { TABLE_SPECS, type TableSpec } from './backup-tables.js';
 
 export type Row = Record<string, unknown>;
@@ -152,6 +152,28 @@ function parseLines(data: Buffer, what: string): Row[] {
 const UPGRADES: Record<number, (backup: ParsedBackup) => void> = {
   // 1 → 2: aluminium finishes and piece counts were added. A missing table reads as empty and missing columns as null, so nothing needs rewriting.
   1: () => undefined,
+  // 2 → 3: aluminium is weighed per finish. As in the migration aluminium_per_finish: each finish gets its own KG product
+  // with the kg of its sections, and a section's stock becomes feet (pieces × 16). Bills stay as they were.
+  2: ({ tables, manifest: { counts } }) => {
+    for (const finish of tables.aluminiumFinishes) {
+      // The rows added here are not in the file, so its own counts must allow for them.
+      if (counts.products !== undefined) counts.products += 1;
+      if (counts.inventories !== undefined) counts.inventories += 1;
+      const sections = tables.products.filter((product) => product.finishId === finish.id && product.section);
+      const ids = new Set(sections.map((product) => product.id));
+      const stock = tables.inventories.filter((row) => ids.has(row.productId));
+      const highest = (key: string) => sections.reduce((most, product) => Math.max(most, Number(product[key] ?? 0)), 0).toFixed(2);
+      const id = finishStockId(String(finish.id));
+      const name = String(finish.name);
+      const sku = finishStockSku(name, new Set(tables.products.map((product) => String(product.sku))));
+      const at = { createdAt: finish.createdAt, updatedAt: finish.updatedAt };
+      tables.products.push({ id, name: finishStockName(name), sku, category: 'Aluminium', unit: 'KG', gstRate: highest('gstRate'), hsnCode: sections.find((product) => product.hsnCode)?.hsnCode ?? null, purchasePrice: highest('purchasePrice'), sellingPrice: finish.sellingRate, minimumStock: '0', images: [], sellingOptions: [], revision: 1, finishId: finish.id, usesFinishRate: true, status: finish.status, ...at });
+      tables.inventories.push({ id: `inv_${id}`, productId: id, quantity: stock.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0).toFixed(3), ...at });
+      for (const row of stock) Object.assign(row, { quantity: String(Number(row.pieceCount ?? 0) * DEFAULT_PIECE_LENGTH_FEET), pieceCount: null });
+      for (const row of tables.inventoryTransactions.filter((entry) => ids.has(entry.productId))) Object.assign(row, { quantity: String(Number(row.pieceCount ?? 0) * DEFAULT_PIECE_LENGTH_FEET), balanceAfter: String(Number(row.pieceBalanceAfter ?? 0) * DEFAULT_PIECE_LENGTH_FEET), pieceCount: null, pieceBalanceAfter: null });
+      for (const product of sections) Object.assign(product, { unit: SECTION_UNIT, pieceLengthFeet: String(DEFAULT_PIECE_LENGTH_FEET), usesFinishRate: false, minimumStock: '0' });
+    }
+  },
 };
 
 function checkManifest(value: unknown): BackupManifest {
@@ -337,6 +359,8 @@ export function remapRecords(tables: Record<BackupTable, Row[]>, context: RemapC
         const value = source[list.field];
         if (Array.isArray(value)) row[list.field] = value.flatMap((v) => maps.get(list.table)!.get(v) ?? []);
       }
+      if (spec.table === 'purchaseItems' && Array.isArray(source.bundles))
+        row.bundles = (source.bundles as { sections?: { productId: string }[] }[]).map((bundle) => ({ ...bundle, sections: (bundle.sections ?? []).map((entry) => ({ ...entry, productId: maps.get('products')!.get(entry.productId) ?? entry.productId })) }));
       // Settings lines name the shop itself; others name a record of the backup.
       if (spec.table === 'activityLogs' && typeof source.entityId === 'string') row.entityId = source.entityType === 'settings' ? context.businessId : (anyId.get(source.entityId) ?? source.entityId);
       if (spec.table === 'customers' && source.isWalkIn === true && context.walkInId) {
@@ -351,7 +375,7 @@ export function remapRecords(tables: Record<BackupTable, Row[]>, context: RemapC
   return { tables: out, walkIn, ids: anyId };
 }
 
-/** Item and return-item tables have no businessId column: they belong to the shop through their bill. */
+/** Item, return-item and their section tables have no businessId column: they belong to the shop through their bill. */
 function ownsBusinessColumn(spec: TableSpec) {
-  return !['purchaseItems', 'purchaseReturnItems', 'saleItems', 'saleReturnItems'].includes(spec.table);
+  return !/^(?:sale|purchase)(?:Return)?Item(?:s|Sections)$/.test(spec.table);
 }

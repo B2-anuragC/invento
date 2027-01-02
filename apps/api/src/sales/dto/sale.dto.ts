@@ -1,6 +1,7 @@
+import { WithSectionsDto } from '../../common/dto/line-section.dto.js';
 import { ListPageDto } from '../../common/dto/list-page.dto.js';
 import { TransactionFinanceDto } from '../../common/dto/transaction-finance.dto.js';
-import { DISCOUNT_AMOUNT_RULE_MESSAGE, DISCOUNT_PERCENT_RULE_MESSAGE, PIECE_COUNT_MAX } from '@invento/shared';
+import { DISCOUNT_AMOUNT_RULE_MESSAGE, DISCOUNT_PERCENT_RULE_MESSAGE } from '@invento/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { PaymentMethod } from '@prisma/client';
@@ -9,8 +10,7 @@ import { ArrayMaxSize, ArrayMinSize, IsBoolean, IsInt, Max, Min, IsIn, IsArray, 
 const quantityOptions = { decimal_digits: '0,3', force_decimal: false };
 const decimalOptions = { decimal_digits: '0,2', force_decimal: false };
 
-export class SaleItemDto {
-  @ApiPropertyOptional({ description: 'Aluminium sections: pieces (lengths); 0 for a cut piece. Missing: not recorded.' }) @ValidateIf((_o, v) => v !== undefined) @IsInt() @Min(0) @Max(PIECE_COUNT_MAX) pieceCount?: number;
+export class SaleItemDto extends WithSectionsDto {
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(64) sellingOptionId?: string;
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsIn(['PIECE', 'KG', 'GRAM', 'LITRE', 'MILLILITRE', 'METRE', 'SQUARE_FOOT', 'FOOT', 'PACK', 'BOX', 'DOZEN', 'OTHER']) unit?: string;
   @ApiProperty() @IsString() productId!: string;

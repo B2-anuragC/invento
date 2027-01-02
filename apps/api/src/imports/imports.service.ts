@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { HttpException, Injectable } from '@nestjs/common';
 import { CustomerStatus, PaymentMethod, Prisma, ProductStatus, SupplierStatus } from '@prisma/client';
-import { aluminiumNameKey, isAluminiumSection, noOpeningStockMessage, type BillImportRecord, type ImportRecordResult, type ImportResponse, type ProductImportRecord } from '@invento/shared';
+import { aluminiumNameKey, isAluminium, isFinishStock, noOpeningStockMessage, sectionFeet, sectionProduct, type BillImportLine, type BillImportRecord, type BillImportSection, type ImportRecordResult, type ImportResponse, type ProductImportRecord, type SectionImportRecord } from '@invento/shared';
 import { requireBusinessPermission } from '../auth/business-access.js';
 import { inTransaction, recordActivity } from '../activity/activity-log.js';
 import { assertNotFutureDated } from '../common/document-numbers.js';
@@ -11,11 +11,16 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ProductsService } from '../products/products.service.js';
 import { PurchasesService } from '../purchases/purchases.service.js';
 import { SalesService } from '../sales/sales.service.js';
+import type { BundleInput, SectionInput } from '../common/bill-sections.js';
 import { SuppliersService } from '../suppliers/suppliers.service.js';
 
 type BillKind = 'sale' | 'purchase';
 type Party = { id: string; name: string; phone: string | null; status: string };
-type ImportProduct = { id: string; sku: string; name: string; status: ProductStatus; sellingPrice: Prisma.Decimal; purchasePrice: Prisma.Decimal; piecesPerUnit: number | null; finishId: string | null; inventory: { quantity: Prisma.Decimal } | null };
+type ImportProduct = { id: string; sku: string; name: string; status: ProductStatus; sellingPrice: Prisma.Decimal; purchasePrice: Prisma.Decimal; piecesPerUnit: number | null; finishId: string | null; section: string | null; inventory: { quantity: Prisma.Decimal } | null };
+
+type ImportItem = { product: ImportProduct; quantity: string; price: string; row: number; sections?: SectionInput[]; bundles?: BundleInput[] };
+/** The shop's aluminium by name: each finish's KG product, and its sections. */
+type AluminiumByName = { finishes: Map<string, { name: string; product: ImportProduct; sections: Map<string, { id: string; status: ProductStatus }> }> };
 
 /** The message of an error thrown by a create, as a person should read it. */
 export function errorMessage(error: unknown): string {
@@ -30,14 +35,19 @@ export function errorMessage(error: unknown): string {
   throw error;
 }
 
+/** A section row as it counts in a bill's fingerprint. */
+const sectionContent = (row: BillImportSection) => [aluminiumNameKey(row.section), row.pieces ?? 0, row.feet ?? '', row.lengthFeet ?? ''];
+
 /** The same bill content always gets the same request id, so importing a file twice adds each bill once. */
 export function importRequestId(kind: BillKind, bill: BillImportRecord): string {
-  const content = JSON.stringify([kind, bill.billRef.trim().toLowerCase(), bill.date, (bill.party ?? '').trim().toLowerCase(), bill.lines.map((l) => [l.sku.toUpperCase(), l.quantity, l.price ?? '', ...(l.pieces === undefined ? [] : [l.pieces])])]);
+  const content = JSON.stringify([kind, bill.billRef.trim().toLowerCase(), bill.date, (bill.party ?? '').trim().toLowerCase(), bill.lines.map((l) => (l.sku ? [l.sku.toUpperCase(), l.quantity, l.price ?? ''] : [aluminiumNameKey(l.finish ?? ''), l.quantity, l.price ?? '', (l.sections ?? []).map(sectionContent), ...(l.bundles ? [l.bundles.map((bundle) => [bundle.kg, bundle.sections.map(sectionContent)])] : [])]))]);
   return `imp_${createHash('sha256').update(content).digest('hex').slice(0, 40)}`;
 }
 
 const nameKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 const phoneKey = (phone: string | null | undefined) => (phone ?? '').replace(/\D/g, '').slice(-10);
+
+const importProductSelect = { id: true, sku: true, name: true, status: true, sellingPrice: true, purchasePrice: true, piecesPerUnit: true, finishId: true, section: true, inventory: { select: { quantity: true } } } as const;
 
 @Injectable()
 export class ImportsService {
@@ -61,8 +71,6 @@ export class ImportsService {
     });
     const bySku = new Map(existing.map((p) => [p.sku, p]));
     const byBarcode = new Map(existing.flatMap((p) => (p.barcode ? [[p.barcode, p] as const] : [])));
-    const finishes = new Map(records.some((r) => r.finish) ? (await this.prisma.aluminiumFinish.findMany({ where: { businessId, status: ProductStatus.ACTIVE } })).map((f) => [aluminiumNameKey(f.name), f] as const) : []);
-    const seenSection = new Set<string>();
     const seenSku = new Set<string>();
     const seenBarcode = new Set<string>();
 
@@ -88,19 +96,6 @@ export class ImportsService {
         result('error', 'Opening stock needs the permission to adjust stock. Leave the column blank.');
         continue;
       }
-      const finish = record.finish ? finishes.get(aluminiumNameKey(record.finish)) : undefined;
-      if (record.finish && !finish) {
-        result('error', `No finish called ${record.finish}. Add it on the Aluminium screen first.`);
-        continue;
-      }
-      if (finish) {
-        const key = `${finish.id}|${aluminiumNameKey(record.section ?? '')}`;
-        if (seenSection.has(key)) {
-          result('error', `${record.section} in ${finish.name} appears more than once in this import.`);
-          continue;
-        }
-        seenSection.add(key);
-      }
       seenSku.add(sku);
       if (barcode) seenBarcode.add(barcode);
       if (dryRun) {
@@ -123,10 +118,8 @@ export class ImportsService {
             gstRate: record.gstRate,
             hsnCode: record.hsnCode,
             piecesPerUnit: record.piecesPerUnit,
-            // A price equal to the finish's rate follows it; any other price is this section's own.
-            ...(finish ? { finishId: finish.id, section: record.section, usesFinishRate: finish.sellingRate.equals(record.sellingPrice) } : {}),
           });
-          if (record.openingStock !== undefined) await inventory.recordOpeningStock({ businessId, userId, productId: product.id, quantity: record.openingStock, pieceCount: record.openingPieces, note: 'Imported' }, tx);
+          if (record.openingStock !== undefined) await inventory.recordOpeningStock({ businessId, userId, productId: product.id, quantity: record.openingStock, note: 'Imported' }, tx);
           return product;
         });
         result('created', undefined, created.id);
@@ -139,12 +132,66 @@ export class ImportsService {
     return { dryRun, results };
   }
 
+  /** Adds aluminium sections, one product per section and finish, each with its full length and opening pieces and feet. */
+  async importSections(userId: string, businessId: string, dryRun: boolean, records: SectionImportRecord[]): Promise<ImportResponse> {
+    const access = await requireBusinessPermission(this.prisma, userId, businessId, 'products.create');
+    const canStock = access.permissions.includes('inventory.adjust');
+    const finishes = new Map((await this.prisma.aluminiumFinish.findMany({ where: { businessId, status: ProductStatus.ACTIVE } })).map((finish) => [aluminiumNameKey(finish.name), finish]));
+    const existing = new Map((await this.prisma.product.findMany({ where: { businessId, finishId: { not: null }, section: { not: null } }, select: { id: true, finishId: true, section: true } })).map((product) => [`${product.finishId}|${aluminiumNameKey(product.section!)}`, product.id]));
+    const taken = new Set((await this.prisma.product.findMany({ where: { businessId }, select: { sku: true } })).map((product) => product.sku));
+
+    const results: ImportRecordResult[] = [];
+    for (const record of records) {
+      const label = `${record.section} ${record.finish}`;
+      const result = (status: ImportRecordResult['status'], message?: string, id?: string) => results.push({ rows: [record.row], status, label, ...(id ? { id } : {}), ...(message ? { message } : {}) });
+      const finish = finishes.get(aluminiumNameKey(record.finish));
+      if (!finish) {
+        result('error', `No finish called ${record.finish}. Add it on the Aluminium page first.`);
+        continue;
+      }
+      const key = `${finish.id}|${aluminiumNameKey(record.section)}`;
+      const found = existing.get(key);
+      if (found !== undefined) {
+        result('exists', `${record.section} in ${finish.name} is already there.`, found);
+        continue;
+      }
+      const draft = sectionProduct(record.section, finish, record.lengthFeet, taken);
+      const feet = sectionFeet(record.openingPieces ?? 0, record.openingFeet ?? 0, draft.pieceLengthFeet);
+      if (feet > 0 && !canStock) {
+        result('error', 'Opening pieces and feet need the permission to adjust stock. Leave them blank.');
+        continue;
+      }
+      if (dryRun) {
+        existing.set(key, '');
+        taken.add(draft.sku);
+        result('ok');
+        continue;
+      }
+      try {
+        const created = await inTransaction(this.prisma, async (tx) => {
+          const inventory = new InventoryService(tx as PrismaService);
+          const product = await new ProductsService(tx as PrismaService, inventory).create(userId, businessId, draft);
+          if (canStock) await inventory.recordOpeningStock({ businessId, userId, productId: product.id, quantity: String(feet), note: 'Imported' }, tx);
+          return product;
+        });
+        existing.set(key, created.id);
+        taken.add(draft.sku);
+        result('created', undefined, created.id);
+      } catch (error) {
+        result('error', errorMessage(error));
+      }
+    }
+    if (!dryRun) await this.logImport(userId, businessId, 'PRODUCTS_IMPORTED', 'product', 'aluminium sections', results);
+    return { dryRun, results };
+  }
+
   async importBills(kind: BillKind, userId: string, businessId: string, dryRun: boolean, records: BillImportRecord[]): Promise<ImportResponse> {
     const access = await requireBusinessPermission(this.prisma, userId, businessId, kind === 'sale' ? 'sales.create' : 'purchases.create');
     const canAddParty = access.permissions.includes(kind === 'sale' ? 'customers.create' : 'suppliers.create');
     const partyNoun = kind === 'sale' ? 'Customer' : 'Supplier';
 
     const products = await this.loadProducts(businessId, records);
+    const aluminium = await this.loadAluminium(businessId, records);
     const parties = await this.loadParties(kind, businessId, records);
     const walkIn = kind === 'sale' ? await this.prisma.customer.findFirst({ where: { businessId, isWalkIn: true }, select: { id: true, status: true } }) : null;
     const shop = await this.prisma.business.findUniqueOrThrow({ where: { id: businessId }, select: { gstin: true } });
@@ -180,13 +227,20 @@ export class ImportsService {
 
       // Products
       const lineErrors: string[] = [];
-      const items: { product: ImportProduct; quantity: string; pieceCount?: number; price: string; row: number }[] = [];
+      const items: ImportItem[] = [];
       for (const line of bill.lines) {
-        const product = products.get(line.sku.trim().toUpperCase());
+        const price = (product: ImportProduct) => line.price ?? (kind === 'sale' ? product.sellingPrice : product.purchasePrice).toFixed(2);
+        if (line.finish !== undefined) {
+          const item = this.aluminiumItem(aluminium, line, lineErrors, kind === 'purchase');
+          if (item) items.push({ ...item, price: price(item.product) });
+          continue;
+        }
+        const product = products.get((line.sku ?? '').trim().toUpperCase());
         if (!product) lineErrors.push(`Row ${line.row}: no product with SKU ${line.sku}.`);
+        else if (isAluminium(product)) lineErrors.push(`Row ${line.row}: ${product.name} is aluminium. Use the aluminium ${kind === 'sale' ? 'sales' : 'purchases'} file for it.`);
         else if (product.status !== ProductStatus.ACTIVE) lineErrors.push(`Row ${line.row}: ${product.name} is inactive.`);
         else if (!product.inventory) lineErrors.push(`Row ${line.row}: ${noOpeningStockMessage(product.name)}`);
-        else items.push({ product, quantity: line.quantity, ...(isAluminiumSection(product) && line.pieces !== undefined ? { pieceCount: line.pieces } : {}), row: line.row, price: line.price ?? (kind === 'sale' ? product.sellingPrice : product.purchasePrice).toFixed(2) });
+        else items.push({ product, quantity: line.quantity, row: line.row, price: price(product) });
       }
       if (new Set(items.map((i) => i.product.id)).size !== items.length) lineErrors.push('The same product is on two lines of this bill.');
       if (lineErrors.length) {
@@ -269,7 +323,7 @@ export class ImportsService {
                 chargeGst: bill.chargeGst ?? !!shop.gstin,
                 discountAmount: bill.discountAmount,
                 discountPercent: bill.discountPercent,
-                items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity, pieceCount: i.pieceCount, sellingPrice: i.price })),
+                items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity, sections: i.sections, sellingPrice: i.price })),
               })
             : await this.purchases.create(userId, businessId, {
                 ...common,
@@ -277,7 +331,7 @@ export class ImportsService {
                 purchaseDate: bill.date,
                 paymentMethod: bill.paymentMethod as PaymentMethod | undefined,
                 chargeGst: bill.chargeGst ?? true,
-                items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity, pieceCount: i.pieceCount, purchasePrice: i.price })),
+                items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity, sections: i.sections, bundles: i.bundles, purchasePrice: i.price })),
               });
         done('created', addParty ? `${partyNoun} ${bill.party!.trim()} was added.` : undefined, created.id);
       } catch (error) {
@@ -304,7 +358,7 @@ export class ImportsService {
   }
 
   /** Takes each line's stock from the running balance; a message when there is not enough. */
-  private takeStock(stock: Map<string, Prisma.Decimal>, items: { product: ImportProduct; quantity: string; row: number }[]): string | null {
+  private takeStock(stock: Map<string, Prisma.Decimal>, items: ImportItem[]): string | null {
     const next = new Map(stock);
     for (const item of items) {
       const have = next.get(item.product.id) ?? item.product.inventory!.quantity;
@@ -320,12 +374,41 @@ export class ImportsService {
   }
 
   private async loadProducts(businessId: string, records: BillImportRecord[]) {
-    const skus = [...new Set(records.flatMap((bill) => bill.lines.map((l) => l.sku.trim().toUpperCase())))];
-    const rows = await this.prisma.product.findMany({
-      where: { businessId, sku: { in: skus } },
-      select: { id: true, sku: true, name: true, status: true, sellingPrice: true, purchasePrice: true, piecesPerUnit: true, finishId: true, inventory: { select: { quantity: true } } },
-    });
+    const skus = [...new Set(records.flatMap((bill) => bill.lines.flatMap((l) => (l.sku ? [l.sku.trim().toUpperCase()] : []))))];
+    const rows = await this.prisma.product.findMany({ where: { businessId, sku: { in: skus } }, select: importProductSelect });
     return new Map<string, ImportProduct>(rows.map((p) => [p.sku, p]));
+  }
+
+  /** The shop's finishes and sections by name, read only when a bill has an aluminium line. */
+  private async loadAluminium(businessId: string, records: BillImportRecord[]): Promise<AluminiumByName> {
+    const finishes: AluminiumByName['finishes'] = new Map();
+    if (!records.some((bill) => bill.lines.some((line) => line.finish !== undefined))) return { finishes };
+    const names = new Map((await this.prisma.aluminiumFinish.findMany({ where: { businessId } })).map((finish) => [finish.id, finish.name]));
+    const rows: ImportProduct[] = await this.prisma.product.findMany({ where: { businessId, finishId: { not: null } }, select: importProductSelect });
+    for (const product of rows) if (isFinishStock(product)) finishes.set(aluminiumNameKey(names.get(product.finishId!)!), { name: names.get(product.finishId!)!, product, sections: new Map() });
+    for (const product of rows) if (product.section) finishes.get(aluminiumNameKey(names.get(product.finishId!)!))?.sections.set(aluminiumNameKey(product.section), { id: product.id, status: product.status });
+    return { finishes };
+  }
+
+  /** An aluminium line with its finish and sections found by name; adds what is wrong to `errors` and returns null. */
+  private aluminiumItem(aluminium: AluminiumByName, line: BillImportLine, errors: string[], buying: boolean): Omit<ImportItem, 'price'> | null {
+    const finish = aluminium.finishes.get(aluminiumNameKey(line.finish!));
+    if (!finish) {
+      errors.push(`Row ${line.row}: no finish called ${line.finish}. Add it on the Aluminium page first.`);
+      return null;
+    }
+    const before = errors.length;
+    if (finish.product.status !== ProductStatus.ACTIVE) errors.push(`Row ${line.row}: ${finish.name} is inactive.`);
+    if (line.bundles && !buying) errors.push(`Row ${line.row}: only a purchase can have bundles.`);
+    const find = (rows: readonly BillImportSection[]) => rows.flatMap((row): SectionInput[] => {
+      const section = finish.sections.get(aluminiumNameKey(row.section));
+      if (!section) errors.push(`Row ${row.row}: no section called ${row.section} in ${finish.name}. Import it with the sections file first.`);
+      else if (section.status !== ProductStatus.ACTIVE) errors.push(`Row ${row.row}: ${row.section} in ${finish.name} is inactive.`);
+      else return [{ productId: section.id, pieces: row.pieces, feet: row.feet, lengthFeet: row.lengthFeet }];
+      return [];
+    });
+    const sections = line.bundles ? { bundles: line.bundles.map((bundle) => ({ kg: bundle.kg, sections: find(bundle.sections) })) } : { sections: find(line.sections ?? []) };
+    return errors.length > before ? null : { product: finish.product, quantity: line.quantity, row: line.row, ...sections };
   }
 
   private async loadParties(kind: BillKind, businessId: string, records: BillImportRecord[]) {

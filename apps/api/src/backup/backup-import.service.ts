@@ -18,7 +18,7 @@ const MB = 1024 * 1024;
 export const UPLOAD_TTL_MS = 60 * 60 * 1000;
 const CHUNK = 500;
 /** Nullable JSON columns: Prisma needs DbNull, not null, to store SQL NULL in them. */
-const NULLABLE_JSON: Partial<Record<BackupTable, string[]>> = { purchases: ['attachment'] };
+const NULLABLE_JSON: Partial<Record<BackupTable, string[]>> = { purchases: ['attachment'], purchaseItems: ['bundles'] };
 const WALK_IN_FIELDS = ['name', 'contactName', 'phone', 'email', 'address', 'gstin', 'status', 'imageOriginal', 'imageThumbnail', 'createdAt'];
 
 export const backupLimits = () => {

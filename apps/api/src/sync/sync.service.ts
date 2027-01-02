@@ -34,7 +34,8 @@ import {
 import { OpeningStockDto } from '../inventory/dto/inventory.dto.js';
 import { globalValidationPipe } from '../common/pipes/validation.pipe.js';
 import { SyncCommandDto } from './sync.dto.js';
-import { billReturnsInclude, withReturns } from '../common/returns.js';
+import { billReturnsInclude, withReturns, returnItemsSelect } from '../common/returns.js';
+import { sectionsInclude } from '../common/bill-sections.js';
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -103,7 +104,8 @@ export class SyncService {
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
-                returnItems: { select: { quantity: true, pieceCount: true } },
+                ...returnItemsSelect,
+                ...sectionsInclude,
               },
             },
             ...billReturnsInclude,
@@ -118,7 +120,8 @@ export class SyncService {
             items: {
               include: {
                 product: { select: { name: true, sku: true, unit: true } },
-                returnItems: { select: { quantity: true, pieceCount: true } },
+                ...returnItemsSelect,
+                ...sectionsInclude,
               },
             },
             ...billReturnsInclude,

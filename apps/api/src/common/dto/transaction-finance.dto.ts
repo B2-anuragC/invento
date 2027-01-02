@@ -1,7 +1,7 @@
+import { WithSectionsDto } from './line-section.dto.js';
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsDateString, IsDecimal, IsEnum, IsInt, Max, Min, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from 'class-validator';
-import { PIECE_COUNT_MAX } from '@invento/shared';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsDateString, IsDecimal, IsEnum, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from 'class-validator';
 import { PaymentMethod } from '@prisma/client';
 export class TransactionFinanceDto {
   @ApiPropertyOptional({ description: 'Reject a queued transaction if server item rates change its total.' })
@@ -27,8 +27,7 @@ export class RecordPaymentDto {
   @ApiPropertyOptional({ description: 'When the money was received or paid; defaults to now. Not before the bill date or in the future.' }) @ValidateIf((_o, v) => v !== undefined) @IsDateString({ strict: true }) paidAt?: string;
 }
 
-export class ReturnItemDto {
-  @ApiPropertyOptional({ description: 'Aluminium sections: pieces (lengths); 0 for a cut piece. Missing: not recorded.' }) @ValidateIf((_o, v) => v !== undefined) @IsInt() @Min(0) @Max(PIECE_COUNT_MAX) pieceCount?: number;
+export class ReturnItemDto extends WithSectionsDto {
   @ApiProperty({ description: 'The bill line (sale item or purchase item) being returned.' }) @IsString() @MaxLength(64) itemId!: string;
   @ApiProperty({ example: '2', description: 'Quantity returned, in the line\'s unit; at most what was sold or bought less earlier returns.' }) @IsDecimal({ decimal_digits: '0,3', force_decimal: false }) @Matches(/^\d{1,9}(?:\.\d{1,3})?$/) quantity!: string;
 }
