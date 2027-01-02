@@ -138,6 +138,28 @@ purchase totals and unit-cost details. `OWNER` and `ADMIN` continue to see those
 values, including dashboard purchase aggregates and purchase-history rows.
 Updating this setting requires an active manager membership.
 
+## Aluminium
+
+Aluminium is weighed per finish, never per section.
+
+- Each `AluminiumFinish` has one finish product: unit `KG`, `finishId` set, `section`
+  null (a partial unique index allows one per finish). It holds the finish's kg
+  stock, rate, cost, GST and HSN. Aluminium bill lines point at it, so money,
+  returns and GST work as for any other product.
+- A section is a product with both `finishId` and `section`. Its unit is `FOOT`,
+  `Inventory.quantity` is its total feet and `pieceLengthFeet` (16 unless set) is a
+  full length. Screens show pieces and leftover feet. It has no price or weight.
+- The sections on a line are in `sale_item_sections`, `purchase_item_sections`,
+  `sale_return_item_sections` and `purchase_return_item_sections`: pieces, cut
+  feet, the piece length used and the feet moved in stock (`stockFeet`).
+- `purchase_items.bundles` (JSON, nullable) keeps a purchase line that came in more
+  than one bundle: each bundle's kg and the sections in it. The line's quantity and
+  its section rows are the bundles' totals, and only those move stock. Null when the
+  line was weighed as one.
+- A section's stock may go below zero (the person is warned); a finish's kg may not.
+- Bills made before this have one kg line per section. They can be viewed, but not
+  edited, returned or cancelled. The `pieceCount` columns are no longer written.
+
 ## Quantity
 
 Use:

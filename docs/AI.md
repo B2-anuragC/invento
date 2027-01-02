@@ -55,6 +55,8 @@ See [features/bill-scan/task.md](features/bill-scan/task.md).
 - The app shows the photo with a box over each line (green / amber / red by
   confidence), lets the person fix lines, pick or create products, then opens
   the quick sale pre-filled, with the photo attached. The person saves the sale.
+- For aluminium it reads one weight per finish and, for each section, the pieces
+  and cut feet. Pieces and feet are never taken as a weight.
 - `POST /sale-scans/bills` finds the separate bills on a photo (a box, name,
   date, total and item count for each) without reading any items. The app
   calls it first; when a page holds more than one bill, the person chooses one

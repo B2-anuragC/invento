@@ -44,6 +44,16 @@
 - Current stock
 - Stock history
 
+### Aluminium
+
+- Finishes (Silver, Color, …), each with its own rate and kg stock
+- Sections per finish, each with a full length, stocked in pieces and cut feet
+- Bills: one weight and amount per finish; its sections are only named, with pieces and/or feet
+- Purchases can list each bundle with its weight and sections; the bundles add up to the line
+- Kg account per finish for a period
+- Own imports on the web: sections, purchases and sales
+- Excel import templates with each column's rule as a comment on its heading
+
 ### Suppliers
 
 - CRUD
