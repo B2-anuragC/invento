@@ -17,6 +17,9 @@ export type SaleScanLine = {
   unit: string | null;
   rate: string | null;
   amount: string | null;
+  /** Full pieces and cut feet written for an aluminium section; missing from an older server. */
+  pieces?: number | null;
+  feet?: string | null;
   box: ScanBox | null;
   /** How sure the reader is of the text (0–1). */
   readConfidence: number;

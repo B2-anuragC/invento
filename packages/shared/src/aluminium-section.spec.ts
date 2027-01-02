@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { addSection, finishSetup, newSectionError, type NewSection, type SectionProductInput } from './aluminium-section.js';
 
 const finishes = [{ id: 's', name: 'Silver', sellingRate: '280.00' }, { id: 'c', name: 'Color', sellingRate: '320.00' }];
-const input = (extra: Partial<NewSection> = {}): NewSection => ({ section: ' 3  Track Top ', finishes: { s: { kg: '100', pieces: '25' }, c: { kg: '', pieces: '' } }, purchasePrice: '250', gstRate: '18', hsnCode: '7604', ...extra });
+const input = (extra: Partial<NewSection> = {}): NewSection => ({ section: ' 3  Track Top ', lengthFeet: '', finishes: { s: { pieces: '25', feet: '5' }, c: { pieces: '', feet: '' } }, ...extra });
 const existing = { id: 'x', sku: '3-TRACK-TOP-SILVER', status: 'INACTIVE', finishId: 's', section: '3 track top' };
 
 describe('adding a section', () => {
@@ -11,16 +11,17 @@ describe('adding a section', () => {
     expect(newSectionError(input(), finishes, [])).toBe('');
     expect(newSectionError(input({ section: ' ' }), finishes, [])).toMatch('section name');
     expect(newSectionError(input({ finishes: {} }), finishes, [])).toBe('Choose at least one finish.');
-    expect(newSectionError(input({ finishes: { c: { kg: '1', pieces: '1.5' } } }), finishes, [])).toBe('Color: Enter pieces as a whole number.');
+    expect(newSectionError(input({ finishes: { c: { pieces: '1.5', feet: '' } } }), finishes, [])).toBe('Color: Enter pieces as a whole number.');
+    expect(newSectionError(input({ lengthFeet: '0' }), finishes, [])).toMatch('full length');
     expect(newSectionError(input(), finishes, [existing])).toBe('3 Track Top in Silver already exists, but it is inactive. Reactivate it instead.');
   });
 
-  it('makes one product per finish, following its rate, with a free SKU', async () => {
+  it('makes one product per finish, stocked in feet, with a free SKU', async () => {
     const create = vi.fn(async (product: SectionProductInput) => ({ ...product, id: product.finishId }));
     const open = vi.fn(async () => ({}) as never);
     const result = await addSection(input(), finishes, [{ ...existing, section: 'Other' }], { create, open });
-    expect(create.mock.calls.map(([product]) => [product.name, product.sku, product.sellingPrice, product.usesFinishRate])).toEqual([['3 Track Top Silver', '3-TRACK-TOP-SILVER-2', '280.00', true], ['3 Track Top Color', '3-TRACK-TOP-COLOR', '320.00', true]]);
-    expect(open.mock.calls).toEqual([['s', '100', 25], ['c', '0', 0]]);
+    expect(create.mock.calls.map(([product]) => [product.name, product.sku, product.unit, product.pieceLengthFeet, product.usesFinishRate])).toEqual([['3 Track Top Silver', '3-TRACK-TOP-SILVER-2', 'FOOT', '16', false], ['3 Track Top Color', '3-TRACK-TOP-COLOR', 'FOOT', '16', false]]);
+    expect(open.mock.calls).toEqual([['s', '405'], ['c', '0']]);
     expect(result).toMatchObject({ addedFinishIds: ['s', 'c'], problems: [] });
   });
 

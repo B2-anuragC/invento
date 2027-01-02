@@ -4,7 +4,7 @@
 
 export const BACKUP_FORMAT = 'invento-shop-backup';
 /** Raised whenever the file layout changes; the server upgrades older files and refuses newer ones. */
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 export const BACKUP_MIME_TYPE = 'application/zip';
 
 /** The record tables in a backup, in the order they are restored (parents first). */
@@ -18,12 +18,16 @@ export const BACKUP_TABLES = [
   'customers',
   'purchases',
   'purchaseItems',
+  'purchaseItemSections',
   'purchaseReturns',
   'purchaseReturnItems',
+  'purchaseReturnItemSections',
   'sales',
   'saleItems',
+  'saleItemSections',
   'saleReturns',
   'saleReturnItems',
+  'saleReturnItemSections',
   'transactionPayments',
   'productAliases',
   'activityLogs',

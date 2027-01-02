@@ -98,20 +98,17 @@ describe('stock refusals', () => {
 });
 
 describe('aluminium sections', () => {
-  const section = { productId: 'p', unit: 'KG', currentStock: '91.7', currentPieces: 23, reason: 'COUNT_CORRECTION' as const };
-  it('counts kg and pieces that drifted apart in one adjustment', () => {
-    const plan = planStockAdjustment({ ...section, mode: 'count', quantity: '92', pieces: '21' });
-    expect(plan).toMatchObject({ ok: true, change: 0.3, pieces: { before: 23, after: 21, change: -2 }, request: { type: 'ADJUSTMENT_IN', quantity: '0.3', pieceDelta: -2, expectedQuantity: '91.7', expectedPieceCount: 23, note: 'Counted 92 kg, 21 pcs' } });
+  const base = { productId: 'p', unit: 'FOOT', currentStock: '160', quantity: '', reason: 'COUNT_CORRECTION' as const };
+  const section = (pieces: string, feet: string) => ({ lengthFeet: '16', pieces, feet });
+  it('counts pieces and cut feet as one change in feet', () => {
+    expect(planStockAdjustment({ ...base, mode: 'count', section: section('7', '11') })).toMatchObject({ ok: true, after: 123, change: -37, request: { type: 'ADJUSTMENT_OUT', quantity: '37', expectedQuantity: '160', note: 'Counted 7 pcs + 11 ft' } });
+    expect(planStockAdjustment({ ...base, mode: 'add', section: section('', '5.5') })).toMatchObject({ ok: true, request: { type: 'ADJUSTMENT_IN', quantity: '5.5' } });
+    expect(planStockAdjustment({ ...base, mode: 'count', section: section('10', '') }).ok).toBe(false);
+    expect(planStockAdjustment({ ...base, mode: 'count', section: section('', '') })).toEqual({ ok: false, error: 'Enter the pieces and feet counted.' });
+    expect(planStockAdjustment({ ...base, mode: 'remove', section: section('1.5', '') }).ok).toBe(false);
   });
-  it('counts pieces alone, also for the first time', () => {
-    expect(planStockAdjustment({ ...section, mode: 'count', quantity: '', pieces: '22' })).toMatchObject({ ok: true, change: 0, request: { type: 'ADJUSTMENT_OUT', quantity: '0', pieceDelta: -1 } });
-    expect(planStockAdjustment({ ...section, currentPieces: null, mode: 'count', quantity: '', pieces: '0' })).toMatchObject({ ok: true, request: { quantity: '0', pieceDelta: 0, expectedPieceCount: 0 } });
-    expect(planStockAdjustment({ ...section, mode: 'count', quantity: '91.7', pieces: '23' }).ok).toBe(false);
-  });
-  it('never removes more than there is, and leaves pieces alone when blank', () => {
-    expect(planStockAdjustment({ ...section, mode: 'remove', quantity: '1', pieces: '24' })).toMatchObject({ ok: false });
-    expect(planStockAdjustment({ ...section, mode: 'remove', quantity: '92', pieces: '1' })).toMatchObject({ ok: false });
-    const plan = planStockAdjustment({ ...section, mode: 'remove', quantity: '1', pieces: '' });
-    expect(plan.ok && plan.request.pieceDelta).toBeUndefined();
+  it('may go below zero, and is set right by a count', () => {
+    expect(planStockAdjustment({ ...base, mode: 'remove', section: section('11', '') })).toMatchObject({ ok: true, after: -16 });
+    expect(planStockAdjustment({ ...base, currentStock: '-16', mode: 'count', section: section('2', '') })).toMatchObject({ ok: true, after: 32, request: { type: 'ADJUSTMENT_IN', quantity: '48', expectedQuantity: '-16' } });
   });
 });

@@ -16,6 +16,9 @@ export type BillReadingLine = {
   unit: ScanUnit | null;
   rate: number | null;
   amount: number | null;
+  /** Full pieces and cut feet of an aluminium section; null for every other item. */
+  pieces?: number | null;
+  feet?: number | null;
   box: { x: number; y: number; width: number; height: number };
   readConfidence: number;
   catalogIndex: number | null;
@@ -45,9 +48,15 @@ For every item line on the bill, in order from top to bottom:
 - name: the item name, cleaned up, in the script it was written in.
 - quantity, unit, rate (price per unit in rupees), amount (line total in rupees) as written; null when absent or unreadable. Do not invent values: if only two of quantity, rate and amount are written, you may compute the third only when the arithmetic is unambiguous.
 - unit: one of the given codes. kg/kilo → KG, g/gm → GRAM, l/ltr → LITRE, ml → MILLILITRE, pc/pcs/nos/piece → PIECE, dz/darjan → DOZEN, pkt/packet → PACK, m/mtr → METRE, ft → FOOT, sq ft → SQUARE_FOOT, box/peti → BOX. Null when no unit is written.
+- pieces, feet: only for an aluminium section (see below); null for every other item.
 - box: the tight bounding box of the whole line in absolute pixels of the image you see, origin at the top left: x, y of the top-left corner, then width and height.
 - readConfidence: 0 to 1, how sure you are that you read this line's name and numbers correctly. Be honest: smudged or ambiguous handwriting should score below 0.7.
 - catalogIndex: the index of the shop product this item most likely is, from the catalogue in the request, considering translations, local names, abbreviations and the names the shop also writes for each product; null when nothing fits. catalogConfidence: 0 to 1 for that pick, null when catalogIndex is null.
+
+Aluminium profiles (sections such as "3 track top", "2 track bottom", "interlock", "handle") are weighed together: a bill writes one weight and rate for a colour or finish (e.g. "Silver 82.5 kg @285") and lists the sections sold under it. When the catalogue has such products:
+- Return the weight as its own line, with quantity in KG, its rate and amount, and the catalogue product of that finish sold by KG. Do this even when only the finish name is written beside the weight. pieces and feet are null.
+- Return each section as its own line, with pieces = the number of full pieces (pcs/nos) and feet = the length of the cut piece in feet (ft). "8 pcs + 5 ft" is pieces 8, feet 5; "6 ft" is pieces null, feet 6; "12" or "12 pc" beside a section name is pieces 12, feet null. Its quantity, unit, rate and amount are null, unless that section has a weight of its own written in kg: then quantity is that weight and unit is KG. Never give a number of pieces as a weight.
+- A section belongs to the finish it is written under: choose the catalogue section of that finish.
 
 Skip headings, the shop name, column titles, subtotal, discount, tax and grand-total lines; they are not items.
 written: the bill date as YYYY-MM-DD if written (else null), the customer name if written (else null), and the grand total written on the bill in rupees (else null).
@@ -134,12 +143,14 @@ export const GEMINI_RESPONSE_SCHEMA = {
           unit: { anyOf: [{ type: 'string', enum: [...SCAN_UNITS] }, { type: 'null' }] },
           rate: nullable('number'),
           amount: nullable('number'),
+          pieces: nullable('integer'),
+          feet: nullable('number'),
           box_2d: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
           readConfidence: { type: 'number' },
           catalogIndex: nullable('integer'),
           catalogConfidence: nullable('number'),
         },
-        required: ['text', 'name', 'quantity', 'unit', 'rate', 'amount', 'box_2d', 'readConfidence', 'catalogIndex', 'catalogConfidence'],
+        required: ['text', 'name', 'quantity', 'unit', 'rate', 'amount', 'pieces', 'feet', 'box_2d', 'readConfidence', 'catalogIndex', 'catalogConfidence'],
       },
     },
     written: {
@@ -169,6 +180,7 @@ export function parseGeminiReading(value: unknown): GeminiReading {
     const box = line.box_2d;
     if (typeof line.text !== 'string' || typeof line.name !== 'string') fail(`line ${index + 1} text`);
     if (!isNumberOrNull(line.quantity) || !isNumberOrNull(line.rate) || !isNumberOrNull(line.amount)) fail(`line ${index + 1} numbers`);
+    if (!isNumberOrNull(line.pieces ?? null) || !isNumberOrNull(line.feet ?? null)) fail(`line ${index + 1} pieces`);
     if (line.unit !== null && !(SCAN_UNITS as readonly unknown[]).includes(line.unit)) fail(`line ${index + 1} unit`);
     if (!Array.isArray(box) || box.length !== 4 || !box.every((part) => typeof part === 'number' && Number.isFinite(part))) fail(`line ${index + 1} box`);
     if (typeof line.readConfidence !== 'number' || !isNumberOrNull(line.catalogConfidence)) fail(`line ${index + 1} confidence`);
@@ -348,7 +360,10 @@ export function buildScanProposal(input: {
       const read = Math.min(1, Math.max(0, line.readConfidence));
       const matched = matchLine({ name: line.name || line.text, unit: line.unit, readConfidence: read, catalogIndex: line.catalogIndex, catalogConfidence: line.catalogConfidence }, products, catalogue, aliases);
       // A line missing its quantity or price can't be sure, however well it matched.
-      const complete = quantity !== null && (rate !== null || amount !== null);
+      const pieces = line.pieces != null && Number.isInteger(line.pieces) && line.pieces > 0 ? line.pieces : null;
+      const feet = line.feet != null && line.feet > 0 ? decimal(line.feet, 2) : null;
+      // An aluminium section has no weight or price of its own.
+      const complete = pieces !== null || feet !== null || (quantity !== null && (rate !== null || amount !== null));
       return {
         id: newId(),
         text: line.text.trim().slice(0, 300),
@@ -357,6 +372,8 @@ export function buildScanProposal(input: {
         unit: line.unit,
         rate,
         amount,
+        pieces,
+        feet,
         box: normaliseBox(line.box, seen),
         readConfidence: Math.round(read * 1000) / 1000,
         confidence: complete ? matched.confidence : Math.min(matched.confidence, 0.69),

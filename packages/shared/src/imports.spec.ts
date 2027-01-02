@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  IMPORT_COLUMNS,
+  IMPORT_COLUMNS, IMPORT_TYPES,
   importColumnRule,
   importHeaderLabel,
   importHeaderMap,
-  importTemplateCsv,
+  importTemplateRows,
   mapImportRows,
   missingImportColumns,
   parseImportBoolean,
@@ -70,7 +70,7 @@ describe('product rows', () => {
     const { records, errors } = mapImportRows('products', [{ ...row, Subcategory: 'One way' }]);
     expect(records).toEqual([]);
     expect(errors).toEqual([expect.objectContaining({ row: 2, message: 'Give the category this subcategory belongs to.' })]);
-    expect(importTemplateCsv('products').split('\n')[0]).toContain('Category (optional),Subcategory (optional)');
+    expect(importTemplateRows('products')[0].join(',')).toContain('Category (optional),Subcategory (optional)');
   });
 
   it('reports bad cells and duplicate SKUs, and skips blank rows (SH-IMP-06)', () => {
@@ -148,8 +148,8 @@ describe('csv output', () => {
   });
 
   it('builds a template with every column, optional ones marked so (SH-IMP-11)', () => {
-    const [header] = importTemplateCsv('purchases').split('\r\n');
-    const labels = header.split(',');
+    const [labels, example] = importTemplateRows('purchases');
+    expect(example).toHaveLength(labels.length);
     expect(labels).toEqual(IMPORT_COLUMNS.purchases.map(importHeaderLabel));
     expect(labels).toContain('Supplier');
     expect(labels).toContain('Supplier GSTIN (optional)');
@@ -158,14 +158,14 @@ describe('csv output', () => {
 });
 
 describe('the template as an import file', () => {
-  const templateRows = (type: 'products' | 'sales' | 'purchases') => {
+  const templateRows = (type: (typeof IMPORT_TYPES)[number]) => {
     const columns = IMPORT_COLUMNS[type];
     const row = (cell: (c: (typeof columns)[number]) => string) => Object.fromEntries(columns.map((c) => [importHeaderLabel(c), cell(c)]));
-    return { headers: columns.map(importHeaderLabel), rules: row(importColumnRule), example: row((c) => c.example) };
+    return { headers: columns.map(importHeaderLabel), example: row((c) => c.example) };
   };
 
   it('reads headers marked (optional) as the plain column (SH-IMP-12)', () => {
-    for (const type of ['products', 'sales', 'purchases'] as const) {
+    for (const type of IMPORT_TYPES) {
       const { headers } = templateRows(type);
       expect(missingImportColumns(type, headers)).toEqual([]);
       expect(importHeaderMap(type, headers)).toEqual(Object.fromEntries(IMPORT_COLUMNS[type].map((c) => [importHeaderLabel(c), c.key])));
@@ -174,41 +174,22 @@ describe('the template as an import file', () => {
     expect(missingImportColumns('products', ['Name', 'Unit', 'Purchase price', 'Selling price'])).toEqual(['SKU']);
   });
 
-  it('says in every cell of the rules row whether the column is needed and what goes in it (SH-IMP-13)', () => {
-    for (const type of ['products', 'sales', 'purchases'] as const) {
+  it('has a rule for every column: whether it is needed and what goes in it (SH-IMP-13)', () => {
+    for (const type of IMPORT_TYPES) {
       for (const column of IMPORT_COLUMNS[type]) {
         const rule = importColumnRule(column);
-        expect(rule.startsWith(column.required ? 'Rule: Required. ' : 'Rule: Optional. ')).toBe(true);
-        expect(rule.length).toBeGreaterThan('Rule: Required. '.length);
+        expect(rule.startsWith(column.required ? 'Required. ' : 'Optional. ')).toBe(true);
+        expect(rule.length).toBeGreaterThan('Required. '.length);
       }
-      expect(importTemplateCsv(type).split('\r\n')[1]).toContain('Rule: Required.');
     }
   });
 
-  it('skips the rules row and keeps the row numbers of the rows after it (SH-IMP-14)', () => {
-    const { rules, example } = templateRows('products');
-    const ok = mapImportRows('products', [rules, example]);
-    expect(ok.errors).toEqual([]);
-    expect(ok.rowCount).toBe(1);
-    expect(ok.records).toHaveLength(1);
-    expect(ok.records[0]).toMatchObject({ row: 3, sku: 'RICE-001' });
-
-    const bad = mapImportRows('products', [rules, { ...example, [importHeaderLabel(IMPORT_COLUMNS.products[0])]: '' }]);
-    expect(bad.errors.map((e) => e.row)).toEqual([3]);
-
-    for (const type of ['sales', 'purchases'] as const) {
-      const bills = templateRows(type);
-      const read = mapImportRows(type, [bills.rules, bills.example]);
+  it('imports its own example row without errors (SH-IMP-14)', () => {
+    for (const type of IMPORT_TYPES) {
+      const read = mapImportRows(type, [templateRows(type).example]);
       expect(read.errors).toEqual([]);
       expect(read.records).toHaveLength(1);
     }
-  });
-
-  it('still reads a row where only some cells start like a rule (SH-IMP-15)', () => {
-    const { example } = templateRows('products');
-    const { records, errors } = mapImportRows('products', [{ ...example, Name: 'Rule: steel 12 inch' }]);
-    expect(errors).toEqual([]);
-    expect(records[0]).toMatchObject({ name: 'Rule: steel 12 inch' });
   });
 });
 
@@ -229,5 +210,49 @@ describe('party details and due date on a bill', () => {
     expect(fields([line({ 'Supplier email': 'not-an-email' })])).toEqual(['Supplier email']);
     expect(fields([line({ 'Due date': '01/01/2026' })])).toEqual(['Due date']);
     expect(fields([{ 'Bill ref': 'S-1', Date: '15/01/2026', SKU: 'a1', Quantity: '1', 'Customer address': '12 Ring Road' }], 'sales')).toEqual(['Customer address']);
+  });
+});
+
+describe('aluminium files', () => {
+  const row = (extra: Record<string, unknown>) => ({ 'Bill ref': 'P-1', Date: '15/01/2026', Supplier: 'Jindal', ...extra });
+  it('puts the rows of one finish under one line weighed together (SH-IMP-18)', () => {
+    const { records, errors } = mapImportRows('aluminium-purchases', [
+      row({ Finish: 'Silver', 'Total kg': '82.5', 'Rate per kg': '240', Section: '3 Track Top', Pieces: '12' }),
+      row({ Finish: 'silver', Section: 'Interlock', Pieces: '8', 'Cut feet': '5', 'Length (ft)': '12 ft' }),
+      row({ Finish: 'Color', 'Total kg': '10', Section: 'Interlock', 'Cut feet': '6' }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(records).toHaveLength(1);
+    expect(records[0].lines).toEqual([
+      { row: 2, finish: 'Silver', quantity: '82.5', price: '240', sections: [{ row: 2, section: '3 Track Top', pieces: 12 }, { row: 3, section: 'Interlock', pieces: 8, feet: '5', lengthFeet: '12' }] },
+      { row: 4, finish: 'Color', quantity: '10', sections: [{ row: 4, section: 'Interlock', feet: '6' }] },
+    ]);
+  });
+  it('needs the kg of a finish once, and refuses two different weights (SH-IMP-19)', () => {
+    expect(mapImportRows('aluminium-purchases', [row({ Finish: 'Silver', Section: 'Top', Pieces: '1' })]).errors.length).toBeGreaterThan(0);
+    expect(mapImportRows('aluminium-purchases', [row({ Finish: 'Silver', 'Total kg': '5', Section: 'Top', Pieces: '1' }), row({ Finish: 'Silver', 'Total kg': '7', Section: 'Rail', Pieces: '1' })]).errors.length).toBeGreaterThan(0);
+  });
+  it('adds up bundles, each weighed on its first row, with a section in several of them (SH-IMP-21)', () => {
+    const { records, errors } = mapImportRows('aluminium-purchases', [
+      row({ Finish: 'Silver', Bundle: '1', 'Total kg': '27.5', 'Rate per kg': '240', Section: 'Top', Pieces: '12' }),
+      row({ Finish: 'Silver', Bundle: '2', 'Total kg': '30.1', Section: 'Top', Pieces: '10' }),
+      row({ Finish: 'Silver', Bundle: '2', Section: 'Rail', Pieces: '4' }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(records[0].lines).toEqual([{ row: 2, finish: 'Silver', quantity: '57.6', price: '240', bundles: [
+      { row: 2, name: '1', kg: '27.5', sections: [{ row: 2, section: 'Top', pieces: 12 }] },
+      { row: 3, name: '2', kg: '30.1', sections: [{ row: 3, section: 'Top', pieces: 10 }, { row: 4, section: 'Rail', pieces: 4 }] },
+    ] }]);
+    const columns = (...rows: Record<string, string>[]) => mapImportRows('aluminium-purchases', rows.map((entry) => row({ Finish: 'Silver', Section: 'Top', ...entry }))).errors.filter((entry) => entry.column).map((entry) => `${entry.row} ${entry.column}`);
+    expect(columns({ Bundle: '1', 'Total kg': '5' }, { Bundle: '2' })).toEqual(['3 Total kg']);
+    expect(columns({ Bundle: '1', 'Total kg': '5' }, { Section: 'Rail' })).toContain('3 Bundle');
+    expect(columns({ 'Total kg': '5' }, { Bundle: '1', 'Total kg': '5', Section: 'Rail' })).toContain('3 Bundle');
+    expect(columns({ Bundle: '1', 'Total kg': '5' }, { Bundle: '1' })).toEqual(['3 Section']);
+  });
+  it('reads a section in a finish with its length and opening stock (SH-IMP-20)', () => {
+    const { records, errors } = mapImportRows('aluminium-sections', [{ Section: '3 Track Top', Finish: 'Silver', 'Length (ft)': '12', 'Opening pieces': '40', 'Opening cut feet': '5.5' }]);
+    expect(errors).toEqual([]);
+    expect(records[0]).toEqual({ row: 2, section: '3 Track Top', finish: 'Silver', lengthFeet: '12', openingPieces: 40, openingFeet: '5.5' });
+    expect(mapImportRows('aluminium-sections', [{ Section: 'Top', Finish: 'Silver' }, { Section: 'top', Finish: 'SILVER' }]).errors).toHaveLength(1);
   });
 });

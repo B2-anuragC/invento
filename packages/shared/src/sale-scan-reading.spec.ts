@@ -50,6 +50,16 @@ describe('buildScanProposal', () => {
     expect(scan.warnings).toEqual([]);
   });
 
+  it('is sure of an aluminium section that has only pieces and feet, and never makes them a quantity', () => {
+    const top: MatchProduct = { id: 'top', name: '3 Track Top Silver', sku: 'TT-S', unit: 'FOOT', sellingOptions: [] };
+    const line = { ...geminiLine([100, 50, 200, 950]), text: '3 track top 8 pcs + 5 ft', name: '3 Track Top Silver', quantity: null, unit: null, rate: null, amount: null, pieces: 8, feet: 5 };
+    const answer = parseGeminiReading({ isSaleBill: true, lines: [line], written });
+    const [read] = buildScanProposal({ reading: geminiToBillReading(answer, image), products: [top], catalogue: [top], image, seen: image, newId }).lines;
+    expect(read).toMatchObject({ quantity: null, pieces: 8, feet: '5', match: { productId: 'top' } });
+    expect(read.confidence).toBeGreaterThan(0.85);
+    expect(() => parseGeminiReading({ isSaleBill: true, lines: [{ ...line, pieces: 'eight' }], written })).toThrow(/line 1 pieces/);
+  });
+
   it('refuses a photo that is not a sale bill', () => {
     expect(() => buildScanProposal({ reading: { isSaleBill: false, lines: [], written }, products: [], catalogue: [], image, seen: image, newId })).toThrow(NOT_A_SALE_BILL_MESSAGE);
   });

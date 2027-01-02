@@ -1,10 +1,14 @@
-import { pieceCountError } from './aluminium.js';
+import { aluminiumNameKey, bundlesKg, feetError, feetText, pieceCountError, pieceLengthError, SECTION_NAME_MAX } from './aluminium.js';
 import { GSTIN_RULE_MESSAGE, isValidGstin, normalizeGstin } from './gstin.js';
 import { isValidPhone } from './utils/phone.js';
 
 /** Bulk import from a spreadsheet: column layouts and row mapping shared by the web panel and the API. */
-export type ImportType = 'products' | 'sales' | 'purchases';
-export const IMPORT_TYPES: readonly ImportType[] = ['products', 'sales', 'purchases'];
+export type ImportType = 'products' | 'sales' | 'purchases' | 'aluminium-sections' | 'aluminium-sales' | 'aluminium-purchases';
+export const IMPORT_TYPES: readonly ImportType[] = ['products', 'sales', 'purchases', 'aluminium-sections', 'aluminium-sales', 'aluminium-purchases'];
+/** Aluminium is weighed per finish and its sections are only named, so its sections, sales and purchases have files of their own. */
+export type BillImportType = Exclude<ImportType, 'products' | 'aluminium-sections'>;
+const isSaleType = (type: ImportType) => type === 'sales' || type === 'aluminium-sales';
+const isAluminiumBill = (type: ImportType) => type === 'aluminium-sales' || type === 'aluminium-purchases';
 
 /** Most records one import request carries; the web panel sends bigger files in chunks. */
 export const IMPORT_MAX_PRODUCTS = 1000;
@@ -16,7 +20,7 @@ export type ImportColumn = { key: string; label: string; aliases: string[]; requ
 
 const col = (key: string, label: string, example: string, aliases: string[] = [], extra: Partial<ImportColumn> = {}): ImportColumn => ({ key, label, example, aliases, ...extra });
 
-const billColumns = (party: 'Customer' | 'Supplier', priceLabel: string, partyRequired: boolean): ImportColumn[] => [
+const billColumns = (party: 'Customer' | 'Supplier', partyRequired: boolean, lineColumns: ImportColumn[]): ImportColumn[] => [
   col('billRef', 'Bill ref', 'INV-001', ['bill', 'bill no', 'bill number', 'invoice', 'invoice no', 'invoice number', 'reference', 'ref'], { required: true, hint: 'Rows with the same bill ref become one bill.' }),
   col('date', 'Date', '15/01/2026', ['bill date', 'invoice date', party === 'Customer' ? 'sale date' : 'purchase date'], { required: true, hint: 'dd/mm/yyyy or yyyy-mm-dd.' }),
   col('party', party, party === 'Customer' ? 'Ravi Traders' : 'Sharma Wholesale', [party === 'Customer' ? 'customer name' : 'supplier name', party === 'Customer' ? 'party' : 'vendor', 'party name'], { required: partyRequired, hint: party === 'Customer' ? 'Blank: walk-in customer. A new name is added as a customer.' : 'A new name is added as a supplier.' }),
@@ -24,16 +28,31 @@ const billColumns = (party: 'Customer' | 'Supplier', priceLabel: string, partyRe
   col('partyAddress', `${party} address`, '', [party === 'Customer' ? 'customer addr' : 'supplier addr', 'address'], { hint: `Saved only when this ${party.toLowerCase()} is new.` }),
   col('partyGstin', `${party} GSTIN`, '', ['gstin', 'gst no', 'gst number', party === 'Customer' ? 'customer gst' : 'supplier gst'], { hint: `15 characters. Saved only when this ${party.toLowerCase()} is new.` }),
   col('partyEmail', `${party} email`, '', ['email', 'e-mail', 'mail'], { hint: `Saved only when this ${party.toLowerCase()} is new.` }),
-  col('sku', 'SKU', 'RICE-001', ['item code', 'product code', 'code'], { required: true, hint: 'Must match a product that already has stock set up.' }),
-  col('quantity', 'Quantity', '2', ['qty'], { required: true, hint: 'More than 0, up to 3 decimals. In the unit the product is stocked in.' }),
-  col('pieces', 'Pieces', '', ['pcs'], { hint: 'Aluminium sections: number of lengths. Ignored for other products.' }),
-  col('price', priceLabel, party === 'Customer' ? '55.00' : '45.00', ['price', 'rate', 'unit price'], { hint: "Before GST. Blank: the product's price." }),
+  ...lineColumns,
   col('paymentMethod', 'Payment method', 'Cash', ['payment', 'payment mode', 'mode'], { hint: 'Cash, UPI, Card, Bank transfer or Other.' }),
   col('amountPaid', 'Amount paid', '', ['paid', 'paid amount'], { hint: 'Blank: paid in full. 0: fully on credit.' }),
   col('dueDate', 'Due date', '', ['due', 'due on', 'payment due', 'credit till'], { hint: 'For a bill not paid in full: dd/mm/yyyy or yyyy-mm-dd, on or after the bill date.' }),
   ...(party === 'Customer' ? [col('discount', 'Discount', '', ['bill discount'], { hint: 'Rupees, or a percentage like 10%.' })] : []),
   col('chargeGst', 'Charge GST', 'Yes', ['gst', 'with gst'], { hint: party === 'Customer' ? 'Yes or No. Blank: Yes when the shop has a GSTIN.' : 'Whether the supplier charged GST: Yes or No. Blank: Yes.' }),
   col('note', 'Note', '', ['notes', 'remarks', 'remark'], { hint: 'Up to 500 characters. Printed on the bill.' }),
+];
+
+/** An ordinary line: one product by its SKU. */
+const productLine = (priceLabel: string, price: string): ImportColumn[] => [
+  col('sku', 'SKU', 'RICE-001', ['item code', 'product code', 'code'], { required: true, hint: 'Must match a product that already has stock set up. Aluminium has its own file.' }),
+  col('quantity', 'Quantity', '2', ['qty'], { required: true, hint: 'More than 0, up to 3 decimals. In the unit the product is stocked in.' }),
+  col('price', priceLabel, price, ['price', 'rate', 'unit price'], { hint: "Before GST. Blank: the product's price." }),
+];
+/** An aluminium line: one row per section; the rows of one finish are weighed together and make one line. */
+const aluminiumLine = (buying: boolean): ImportColumn[] => [
+  col('finish', 'Finish', 'Silver', ['aluminium finish', 'colour', 'color'], { required: true, hint: 'A finish on your Aluminium page, e.g. Silver. Rows of one bill with the same finish make one line.' }),
+  ...(buying ? [col('bundle', 'Bundle', '1', ['bundle no', 'bundle number', 'bundle name', 'lot'], { hint: 'When the supplier weighed each bundle: its number or name. Rows with the same bundle are in one bundle, and the same section may be in several. Blank: the finish was weighed as one. Fill it on every row of a finish or on none.' })] : []),
+  col('kg', 'Total kg', '82.5', ['kg', 'weight', 'quantity', 'qty', 'total weight', ...(buying ? ['bundle kg', 'bundle weight'] : [])], { hint: buying ? 'The weight, on the first row of each bundle; the bundles of a finish are added up. Without bundles: on the first row of each finish, the weight of all its sections together. Leave it empty on the other rows.' : 'Needed on the first row of each finish: the weight of all its sections together. Leave it empty on the other rows.' }),
+  col('price', 'Rate per kg', buying ? '240.00' : '285.00', ['rate', 'price', buying ? 'purchase price' : 'selling price'], { hint: `Before GST, on the first row of each finish. Blank: ${buying ? 'the purchase price saved for the finish' : "the finish's rate"}.` }),
+  col('section', 'Section', '3 Track Top', ['section name', 'profile'], { required: true, hint: 'The profile name as on your Aluminium page. Add new sections with the sections file first.' }),
+  col('pieces', 'Pieces', '12', ['pcs', 'full pieces'], { hint: 'Number of full lengths. Whole number.' }),
+  col('feet', 'Cut feet', '', ['feet', 'ft', 'cut ft'], { hint: 'Cut length in feet beside the full pieces, e.g. 5.5.' }),
+  ...(buying ? [col('lengthFeet', 'Length (ft)', '16', ['length', 'full length', 'length ft', 'piece length', 'full length (ft)'], { hint: "Full length of one piece in feet on this bill. Blank: the section's own length." })] : []),
 ];
 
 export const IMPORT_COLUMNS: Record<ImportType, ImportColumn[]> = {
@@ -46,17 +65,23 @@ export const IMPORT_COLUMNS: Record<ImportType, ImportColumn[]> = {
     col('minimumStock', 'Minimum stock', '5', ['min stock', 'reorder level', 'low stock'], { hint: 'Low-stock alert level. Blank: 0.' }),
     col('barcode', 'Barcode', '', ['ean', 'upc'], { hint: 'Up to 100 characters. No two products may share one.' }),
     col('category', 'Category', 'Grocery', ['group'], { hint: 'Any name, e.g. Glass or Hardware. Up to 100 characters.' }),
-    col('subcategory', 'Subcategory', '', ['sub category', 'sub-category'], { hint: 'The kind within the category, e.g. One way under Glass. Needs a category. Leave empty for aluminium sections.' }),
+    col('subcategory', 'Subcategory', '', ['sub category', 'sub-category'], { hint: 'The kind within the category, e.g. One way under Glass. Needs a category.' }),
     col('gstRate', 'GST rate', '5', ['gst', 'gst %', 'tax rate', 'tax'], { hint: 'A percentage from 0 to 100, without the % sign. Blank: 0.' }),
     col('hsnCode', 'HSN code', '1006', ['hsn', 'hsn/sac'], { hint: '4, 6 or 8 digits.' }),
     col('piecesPerUnit', 'Pieces per unit', '', ['pieces per box', 'pack size'], { hint: 'For Box or Pack: pieces in one.' }),
-    col('finish', 'Finish', '', ['aluminium finish'], { hint: 'Aluminium sections: Silver, Color, Wooden or another finish you set up.' }),
-    col('section', 'Section', '', ['section name', 'profile'], { hint: 'Aluminium sections: the profile name, e.g. 3 Track Top.' }),
-    col('openingPieces', 'Opening pieces', '', ['opening pcs'], { hint: 'Aluminium sections: lengths in stock.' }),
     col('openingStock', 'Opening stock', '20', ['stock', 'quantity', 'qty', 'current stock'], { hint: 'Blank: set stock up later.' }),
   ],
-  sales: billColumns('Customer', 'Selling price', false),
-  purchases: billColumns('Supplier', 'Purchase price', true),
+  sales: billColumns('Customer', false, productLine('Selling price', '55.00')),
+  purchases: billColumns('Supplier', true, productLine('Purchase price', '45.00')),
+  'aluminium-sections': [
+    col('section', 'Section', '3 Track Top', ['section name', 'profile', 'name'], { required: true, hint: 'The profile name, up to 80 characters. One row for each finish it comes in.' }),
+    col('finish', 'Finish', 'Silver', ['aluminium finish', 'colour', 'color'], { required: true, hint: 'A finish already on your Aluminium page, e.g. Silver, Color or Wooden.' }),
+    col('lengthFeet', 'Length (ft)', '16', ['length', 'full length', 'length ft', 'piece length', 'full length (ft)'], { hint: 'Full length of one piece in feet. Blank: 16.' }),
+    col('openingPieces', 'Opening pieces', '40', ['pieces', 'pcs', 'opening pcs'], { hint: 'Full pieces in stock now. Whole number. Blank: 0.' }),
+    col('openingFeet', 'Opening cut feet', '', ['cut feet', 'feet', 'opening feet'], { hint: 'Cut lengths in stock beside the full pieces, in feet. Blank: 0. The weight in kg is entered per finish on the Aluminium page.' }),
+  ],
+  'aluminium-sales': billColumns('Customer', false, aluminiumLine(false)),
+  'aluminium-purchases': billColumns('Supplier', true, aluminiumLine(true)),
 };
 
 export type ImportError = { row: number; column?: string; message: string };
@@ -76,13 +101,17 @@ export type ProductImportRecord = {
   hsnCode?: string;
   piecesPerUnit?: number;
   openingStock?: string;
-  /** Aluminium sections: the finish by name, the section, and lengths in opening stock. */
-  finish?: string;
-  section?: string;
-  openingPieces?: number;
 };
 
-export type BillImportLine = { row: number; sku: string; quantity: string; price?: string; pieces?: number };
+/** A row of the aluminium sections file: one section in one finish. */
+export type SectionImportRecord = { row: number; section: string; finish: string; lengthFeet?: string; openingPieces?: number; openingFeet?: string };
+
+/** A section named under an aluminium line, by its name. */
+export type BillImportSection = { row: number; section: string; pieces?: number; feet?: string; lengthFeet?: string };
+/** A bundle under an aluminium purchase line; `row` is its first row. */
+export type BillImportBundle = { row: number; name: string; kg: string; sections: BillImportSection[] };
+/** A line has either a SKU, or a finish (by name) with its sections, loose or in bundles; an aluminium quantity is the total kg. */
+export type BillImportLine = { row: number; sku?: string; finish?: string; quantity: string; price?: string; sections?: BillImportSection[]; bundles?: BillImportBundle[] };
 export type ImportPaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'OTHER';
 export type BillImportRecord = {
   rows: number[];
@@ -107,9 +136,9 @@ export type BillImportRecord = {
   lines: BillImportLine[];
 };
 
-export type ImportRecord = ProductImportRecord | BillImportRecord;
+export type ImportRecord = ProductImportRecord | SectionImportRecord | BillImportRecord;
 export type ImportMapResult<T extends ImportType> = {
-  records: T extends 'products' ? ProductImportRecord[] : BillImportRecord[];
+  records: T extends 'products' ? ProductImportRecord[] : T extends 'aluminium-sections' ? SectionImportRecord[] : BillImportRecord[];
   errors: ImportError[];
   /** Data rows read, blank rows left out. */
   rowCount: number;
@@ -279,8 +308,6 @@ function readers(type: ImportType, rows: Cells[], firstRow: number, errors: Impo
     const values: Record<string, unknown> = {};
     for (const [header, value] of Object.entries(cells)) if (map[header]) values[map[header]] = value;
     if (Object.values(values).every((v) => text(v) === '')) return;
-    // The template's guidance row, left in the file.
-    if (isRuleRow(Object.values(values))) return;
     const row = firstRow + index;
     out.push({
       row,
@@ -355,19 +382,6 @@ function mapProducts(rows: Cells[], firstRow: number) {
       piecesPerUnit = Number(r.get('piecesPerUnit'));
       if (!Number.isInteger(piecesPerUnit) || piecesPerUnit < 1 || piecesPerUnit > 100000) r.error('piecesPerUnit', 'Pieces per unit must be a whole number from 1 to 100000.');
     }
-    const finish = r.get('finish');
-    const section = r.get('section');
-    if (finish && !section) r.error('section', 'Section is required when a finish is given.');
-    if (section && !finish) r.error('finish', 'Finish is required when a section is given.');
-    if (section.length > 80) r.error('section', 'Section can be at most 80 characters.');
-    if (finish && unit && unit !== 'KG') r.error('unit', 'An aluminium section is stocked in kg.');
-    let openingPieces: number | undefined;
-    if (r.get('openingPieces')) {
-      openingPieces = Number(r.get('openingPieces'));
-      if (pieceCountError(r.get('openingPieces'))) r.error('openingPieces', 'Opening pieces must be a whole number.');
-      else if (!finish) r.error('openingPieces', 'Opening pieces are only for aluminium sections: fill Finish and Section.');
-      else if (openingStock === undefined) r.error('openingStock', 'Enter the opening stock in kg as well as the pieces.');
-    }
     if (sku) {
       const key = sku.toUpperCase();
       const first = seenSku.get(key);
@@ -395,16 +409,108 @@ function mapProducts(rows: Cells[], firstRow: number) {
       ...(hsnCode ? { hsnCode } : {}),
       ...(piecesPerUnit !== undefined ? { piecesPerUnit } : {}),
       ...(openingStock !== undefined ? { openingStock } : {}),
-      ...(finish ? { finish, section } : {}),
-      ...(openingPieces !== undefined ? { openingPieces } : {}),
     });
+  }
+  return { records, errors, rowCount: read.length };
+}
+
+/** Pieces, cut feet and full length of a section row, checked. */
+function readSectionSizes(r: RowReader, keys: { pieces: string; feet: string }) {
+  const pieces = r.get(keys.pieces);
+  const feet = r.get(keys.feet) ? parseImportDecimal(r.raw(keys.feet), 2) : null;
+  const length = r.get('lengthFeet') ? parseImportDecimal(r.get('lengthFeet').replace(/\s*(?:ft|feet)\.?$/i, ''), 2) : null;
+  if (pieceCountError(pieces, true)) r.error(keys.pieces, 'Pieces must be a whole number.');
+  if (r.get(keys.feet) && (feet === null || feetError(feet))) r.error(keys.feet, 'Feet must be a number with at most 2 decimals.');
+  if (r.get('lengthFeet') && (length === null || pieceLengthError(length))) r.error('lengthFeet', pieceLengthError(length ?? 'x'));
+  return { ...(pieces ? { pieces: Number(pieces) } : {}), ...(feet !== null ? { feet } : {}), ...(length !== null ? { lengthFeet: feetText(length) } : {}) };
+}
+/** A section and its finish, both needed. */
+function readSectionName(r: RowReader) {
+  const section = r.get('section');
+  const finish = r.get('finish');
+  if (!section) r.error('section', 'Section is required.');
+  else if (section.length > SECTION_NAME_MAX) r.error('section', `Section can be at most ${SECTION_NAME_MAX} characters.`);
+  if (!finish) r.error('finish', 'Finish is required.');
+  return { section, finish };
+}
+
+function mapSections(rows: Cells[], firstRow: number) {
+  const errors: ImportError[] = [];
+  const records: SectionImportRecord[] = [];
+  const seen = new Map<string, number>();
+  const read = readers('aluminium-sections', rows, firstRow, errors);
+  for (const r of read) {
+    const before = errors.length;
+    const { section, finish } = readSectionName(r);
+    const { pieces, feet, lengthFeet } = readSectionSizes(r, { pieces: 'openingPieces', feet: 'openingFeet' });
+    if (section && finish) {
+      const key = `${aluminiumNameKey(finish)}|${aluminiumNameKey(section)}`;
+      const first = seen.get(key);
+      if (first !== undefined) r.error('section', `${section} in ${finish} is also on row ${first}.`);
+      else seen.set(key, r.row);
+    }
+    if (errors.length > before) continue;
+    records.push({ row: r.row, section, finish, ...(lengthFeet ? { lengthFeet } : {}), ...(pieces !== undefined ? { openingPieces: pieces } : {}), ...(feet !== undefined ? { openingFeet: feet } : {}) });
   }
   return { records, errors, rowCount: read.length };
 }
 
 const BILL_FIELDS = ['date', 'party', 'partyPhone', 'partyAddress', 'partyGstin', 'partyEmail', 'paymentMethod', 'amountPaid', 'dueDate', 'discount', 'chargeGst', 'note'] as const;
 
-function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) {
+const readPrice = (r: RowReader, label: string) => {
+  if (!r.get('price')) return undefined;
+  const parsed = parseImportDecimal(r.raw('price'), 2);
+  if (parsed === null || !PRICE.test(parsed)) r.error('price', `${label} must be an amount with at most 2 decimals.`);
+  return parsed ?? undefined;
+};
+
+/** Adds an ordinary row to its bill; the same SKU at the same price adds up. */
+function readProductLine(r: RowReader, bill: BillImportRecord | undefined, clean: () => boolean) {
+  const sku = r.get('sku').toUpperCase();
+  if (!sku) r.error('sku', 'SKU is required.');
+  const quantityText = r.get('quantity');
+  const quantity = quantityText ? parseImportDecimal(r.raw('quantity'), 3) : null;
+  if (!quantityText) r.error('quantity', 'Quantity is required.');
+  else if (quantity === null || !QUANTITY.test(quantity) || Number(quantity) === 0) r.error('quantity', 'Quantity must be more than 0, with at most 3 decimals.');
+  const price = readPrice(r, 'Price');
+  if (!bill || !quantity || !clean()) return;
+  const same = bill.lines.find((line) => line.sku === sku);
+  if (same && same.price !== price) r.error('sku', `SKU ${sku} is already on row ${same.row} of bill ${bill.billRef} at another price.`);
+  else if (same) same.quantity = trimDecimal((Number(same.quantity) + Number(quantity)).toFixed(3));
+  else bill.lines.push({ row: r.row, sku, quantity, ...(price !== undefined ? { price } : {}) });
+}
+
+/** Adds an aluminium row to its bill: the first row of a finish opens its line with the rate, the first row of a finish or of each of its bundles has the weight, every row names a section. */
+function readAluminiumLine(r: RowReader, bill: BillImportRecord | undefined, clean: () => boolean) {
+  const { section, finish } = readSectionName(r);
+  const line = finish ? bill?.lines.find((entry) => aluminiumNameKey(entry.finish ?? '') === aluminiumNameKey(finish)) : undefined;
+  const name = r.get('bundle');
+  const bundle = name ? line?.bundles?.find((entry) => aluminiumNameKey(entry.name) === aluminiumNameKey(name)) : undefined;
+  const weighed = name ? bundle : line;
+  const what = name ? `bundle ${name} of ${finish}` : finish;
+  if (name.length > 40) r.error('bundle', 'Bundle can be at most 40 characters.');
+  if (line && !name !== !line.bundles) r.error('bundle', `Fill Bundle on every row of ${finish} in this bill, or on none.`);
+  const kg = r.get('kg') ? parseImportDecimal(r.get('kg').replace(/\s*kgs?\.?$/i, ''), 3) : null;
+  if (r.get('kg') && (kg === null || !QUANTITY.test(kg) || Number(kg) === 0)) r.error('kg', 'Total kg must be more than 0, with at most 3 decimals.');
+  else if (!r.get('kg') && finish && !weighed) r.error('kg', name ? `Enter the kg of ${what} on its first row.` : `Enter the total kg of ${finish} on its first row of the bill.`);
+  const price = readPrice(r, 'Rate');
+  const sizes = readSectionSizes(r, { pieces: 'pieces', feet: 'feet' });
+  if (line) {
+    if (weighed && kg !== null && kg !== (bundle ? bundle.kg : line.quantity)) r.error('kg', `The kg of ${what} is already on row ${weighed.row}. Enter the total there and leave this empty.`);
+    if (price !== undefined && price !== line.price) r.error('price', `The rate of ${finish} is already set on row ${line.row}. Leave this empty.`);
+    const twice = weighed?.sections?.find((entry) => aluminiumNameKey(entry.section) === aluminiumNameKey(section));
+    if (section && twice) r.error('section', `${section} in ${what} is already on row ${twice.row} of this bill.`);
+  }
+  if (!bill || !clean()) return;
+  const named: BillImportSection = { row: r.row, section, ...sizes };
+  if (weighed) weighed.sections!.push(named);
+  else if (line) {
+    line.bundles!.push({ row: r.row, name, kg: kg!, sections: [named] });
+    line.quantity = bundlesKg(line.bundles!);
+  } else bill.lines.push({ row: r.row, finish, quantity: kg!, ...(price !== undefined ? { price } : {}), ...(name ? { bundles: [{ row: r.row, name, kg: kg!, sections: [named] }] } : { sections: [named] }) });
+}
+
+function mapBills(type: BillImportType, rows: Cells[], firstRow: number) {
   const errors: ImportError[] = [];
   const read = readers(type, rows, firstRow, errors);
   type Draft = { record: BillImportRecord; values: Record<string, string>; firstRow: number; failed: boolean };
@@ -430,12 +536,12 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
       if (values.party) {
         if (values.party.length > 160) r.error('party', 'Name can be at most 160 characters.');
         record.party = values.party;
-      } else if (type === 'purchases') r.error('party', 'Supplier is required.');
+      } else if (!isSaleType(type)) r.error('party', 'Supplier is required.');
       if (values.partyPhone) {
         if (!isValidPhone(values.partyPhone)) r.error('partyPhone', 'Enter a valid phone number: 7 to 15 digits.');
         record.partyPhone = values.partyPhone;
       }
-      const partyNoun = type === 'sales' ? 'customer' : 'supplier';
+      const partyNoun = isSaleType(type) ? 'customer' : 'supplier';
       for (const field of ['partyAddress', 'partyGstin', 'partyEmail'] as const) {
         if (values[field] && !values.party) r.error(field, `Enter the ${partyNoun} these details belong to.`);
       }
@@ -500,35 +606,8 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
       }
     }
 
-    const sku = r.get('sku');
-    if (!sku) r.error('sku', 'SKU is required.');
-    const quantityText = r.get('quantity');
-    const quantity = quantityText ? parseImportDecimal(r.raw('quantity'), 3) : null;
-    if (!quantityText) r.error('quantity', 'Quantity is required.');
-    else if (quantity === null || !QUANTITY.test(quantity) || Number(quantity) === 0) r.error('quantity', 'Quantity must be more than 0, with at most 3 decimals.');
-    let price: string | undefined;
-    if (r.get('price')) {
-      const parsed = parseImportDecimal(r.raw('price'), 2);
-      if (parsed === null || !PRICE.test(parsed)) r.error('price', 'Price must be an amount with at most 2 decimals.');
-      else price = parsed;
-    }
-
-    let pieces: number | undefined;
-    if (r.get('pieces')) {
-      if (pieceCountError(r.get('pieces'))) r.error('pieces', 'Pieces must be a whole number.');
-      else pieces = Number(r.get('pieces'));
-    }
-
-    if (sku && quantity && draft && errors.length === before) {
-      const skuKey = sku.toUpperCase();
-      const same = draft.record.lines.find((line) => line.sku === skuKey);
-      if (same && same.price !== price) r.error('sku', `SKU ${skuKey} is already on row ${same.row} of bill ${billRef} at another price.`);
-      else if (same) {
-        same.quantity = trimDecimal((Number(same.quantity) + Number(quantity)).toFixed(3));
-        if (pieces !== undefined) same.pieces = (same.pieces ?? 0) + pieces;
-      }
-      else draft.record.lines.push({ row: r.row, sku: skuKey, quantity, ...(price !== undefined ? { price } : {}), ...(pieces !== undefined ? { pieces } : {}) });
-    }
+    if (isAluminiumBill(type)) readAluminiumLine(r, draft?.record, () => errors.length === before);
+    else readProductLine(r, draft?.record, () => errors.length === before);
     if (draft) {
       draft.record.rows.push(r.row);
       if (errors.length > before) draft.failed = true;
@@ -559,7 +638,7 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
  * is the header).
  */
 export function mapImportRows<T extends ImportType>(type: T, rows: Cells[], firstRow = 2): ImportMapResult<T> {
-  return (type === 'products' ? mapProducts(rows, firstRow) : mapBills(type as 'sales' | 'purchases', rows, firstRow)) as ImportMapResult<T>;
+  return (type === 'products' ? mapProducts(rows, firstRow) : type === 'aluminium-sections' ? mapSections(rows, firstRow) : mapBills(type as BillImportType, rows, firstRow)) as ImportMapResult<T>;
 }
 
 /** One CSV field, quoted when needed. Leading = + - @ are prefixed so a spreadsheet shows text, not a formula. */
@@ -572,17 +651,11 @@ export function toCsv(rows: unknown[][]): string {
   return rows.map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
 }
 
-/** How a guidance cell starts. A row made of such cells is skipped when the file is imported, so it can stay in. */
-export const IMPORT_RULE_MARK = 'Rule:';
-/** What to put in a column, in one line: whether it is needed, then its format. */
-export const importColumnRule = (column: ImportColumn) => `${IMPORT_RULE_MARK} ${column.required ? 'Required' : 'Optional'}.${column.hint ? ` ${column.hint}` : ''}`;
-const isRuleRow = (cells: unknown[]) => {
-  const filled = cells.map(text).filter(Boolean);
-  return filled.length > 0 && filled.every((cell) => cell.startsWith(IMPORT_RULE_MARK));
-};
+/** What to put in a column, in one line: whether it is needed, then its format. The template shows it as a comment on the header cell. */
+export const importColumnRule = (column: ImportColumn) => `${column.required ? 'Required' : 'Optional'}.${column.hint ? ` ${column.hint}` : ''}`;
 
-/** A CSV with a header for every column the import reads (optional ones marked so), a row saying what goes in each, and one example row. */
-export function importTemplateCsv(type: ImportType): string {
+/** The template as rows: a header for every column the import reads (optional ones marked so) and one example row. */
+export function importTemplateRows(type: ImportType): string[][] {
   const columns = IMPORT_COLUMNS[type];
-  return toCsv([columns.map(importHeaderLabel), columns.map(importColumnRule), columns.map((c) => c.example)]);
+  return [columns.map(importHeaderLabel), columns.map((c) => c.example)];
 }
