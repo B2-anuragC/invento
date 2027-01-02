@@ -1,4 +1,4 @@
-import { aluminiumAccount, isAluminiumSection, type AccountFinish } from '@invento/shared';
+import { aluminiumAccount, isAluminium, type AccountFinish } from '@invento/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -9,7 +9,7 @@ import { indiaDate } from '@/services/dashboard-summary';
 import { formatQuantity } from '@/services/format';
 
 /**
- * Overview's way into the Aluminium page: kg and pieces in stock for each
+ * Overview's way into the Aluminium page: kg in stock for each
  * finish, or the first step when no finish is set up. `reload` changes when a
  * sync ends, so the figures follow it.
  */
@@ -24,7 +24,7 @@ export function AluminiumCard({ reload }: { reload: unknown }) {
       .then(([records, products, inactive, stock]) => {
         if (!active) return;
         const today = indiaDate(new Date());
-        setFinishes(aluminiumAccount({ from: today, to: today, finishes: records, products: [...products, ...inactive].filter(isAluminiumSection), stock, movements: [], access: { cost: false, sales: false } }).finishes);
+        setFinishes(aluminiumAccount({ from: today, to: today, finishes: records, products: [...products, ...inactive].filter(isAluminium), stock, movements: [], access: { cost: false, sales: false } }).finishes);
       })
       // The card still opens the page, which says what went wrong.
       .catch(() => undefined);
@@ -32,7 +32,7 @@ export function AluminiumCard({ reload }: { reload: unknown }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload]));
 
-  const rows = (finishes ?? []).map((finish) => ({ id: finish.finishId, name: finish.name, stock: formatQuantity(Number(finish.stock.kg), 'KG', finish.stock.pieces) }));
+  const rows = (finishes ?? []).map((finish) => ({ id: finish.finishId, name: finish.name, stock: formatQuantity(Number(finish.stock), 'KG') }));
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`Aluminium sections and kg account${rows.map((row) => `, ${row.name} ${row.stock}`).join('')}`} onPress={() => router.push('/aluminium')} style={styles.card}>
       <View style={styles.row}>

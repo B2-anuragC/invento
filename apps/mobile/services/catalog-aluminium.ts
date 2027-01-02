@@ -1,5 +1,8 @@
+import { isAluminiumSection, isFinishStock } from '@invento/shared';
+
 // The Catalog keeps aluminium sections together: one "Aluminium" row stands for
-// all of them until the person opens it, searches, or filters.
+// all of them until the person opens it, searches, or filters. A finish's own KG
+// product is never listed: its stock and rate are on the Aluminium page.
 
 /** The finish filter's value for "every aluminium section". */
 export const ALL_ALUMINIUM = 'all-aluminium';
@@ -11,24 +14,22 @@ export function foldsAluminium(filters: CatalogFilters): boolean {
   return !filters.search.trim() && !filters.finish && filters.category === 'All' && filters.stock === 'all' && filters.unit === 'All' && !filters.favoritesOnly;
 }
 
-export type AluminiumGroup = { sections: number; kg: number; pieces: number; finishes: string[] };
+/** What the Catalog and the inventory list show: everything but the finishes' own KG products. */
+export const listedProducts = <P extends { finishId?: string | null; section?: string | null }>(products: readonly P[]): P[] => products.filter((product) => !isFinishStock(product));
 
-/** What the one row says: how many sections, their stock, and which finishes. Null when the shop has no sections. */
+export type AluminiumGroup = { sections: number; kg: number; finishes: string[] };
+
+/** What the one row says: how many sections, the kg of their finishes, and which finishes. Null when the shop has no sections. */
 export function aluminiumGroup(
-  products: readonly { id: string; finishId?: string | null }[],
-  inventory: Readonly<Record<string, { quantity: string | number; pieceCount?: number | null } | undefined>>,
+  products: readonly { id: string; finishId?: string | null; section?: string | null }[],
+  inventory: Readonly<Record<string, { quantity: string | number } | undefined>>,
   finishes: readonly { id: string; name: string }[],
 ): AluminiumGroup | null {
-  const sections = products.filter((product) => product.finishId);
+  const sections = products.filter(isAluminiumSection);
   if (!sections.length) return null;
-  let grams = 0;
-  let pieces = 0;
-  for (const section of sections) {
-    grams += Math.round(Number(inventory[section.id]?.quantity ?? 0) * 1000);
-    pieces += inventory[section.id]?.pieceCount ?? 0;
-  }
+  const grams = products.filter(isFinishStock).reduce((sum, product) => sum + Math.round(Number(inventory[product.id]?.quantity ?? 0) * 1000), 0);
   const used = new Set(sections.map((section) => section.finishId));
-  return { sections: sections.length, kg: grams / 1000, pieces, finishes: finishes.filter((finish) => used.has(finish.id)).map((finish) => finish.name) };
+  return { sections: sections.length, kg: grams / 1000, finishes: finishes.filter((finish) => used.has(finish.id)).map((finish) => finish.name) };
 }
 
 /** The one category every section is filed under, so the row can open it. Null when they are spread over several, or have none. */

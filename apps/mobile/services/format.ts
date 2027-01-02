@@ -1,4 +1,4 @@
-import { piecesSuffix } from '@invento/shared';
+import { isAluminiumSection, sectionMovementText, sectionStockText } from '@invento/shared';
 
 // One place for how money, dates, counts and quantities read across the app.
 
@@ -54,9 +54,19 @@ export function unitLabel(unit: string, quantity?: number): string {
   return quantity === undefined || Math.abs(quantity) === 1 ? names[0] : names[1];
 }
 
-/** "200 pieces", "1 piece", "142.5 sq ft"; aluminium sections add their pieces: "84.5 kg (22 pcs)". */
-export function formatQuantity(value: number | string, unit: string, pieces?: number | null): string {
+/** "200 pieces", "1 piece", "142.5 sq ft". */
+export function formatQuantity(value: number | string, unit: string): string {
   const amount = Number(value);
   const quantity = Number.isFinite(amount) ? amount : 0;
-  return `${countFormat.format(quantity)} ${unitLabel(unit, quantity)}${piecesSuffix(pieces)}`;
+  return `${countFormat.format(quantity)} ${unitLabel(unit, quantity)}`;
+}
+
+/** A product's stock for display: an aluminium section's feet as "7 pcs + 11 ft", anything else in its own unit. */
+export function formatStock(value: number | string | null | undefined, product: { unit: string; finishId?: string | null; section?: string | null; pieceLengthFeet?: string | number | null }): string {
+  return isAluminiumSection(product) ? sectionStockText(value ?? 0, product.pieceLengthFeet) : formatQuantity(value ?? 0, product.unit);
+}
+
+/** Stock moved in or out: a section's feet as "−(2 pcs + 5 ft)", anything else in its own unit. */
+export function formatMovement(value: number | string | null | undefined, product: Parameters<typeof formatStock>[1]): string {
+  return isAluminiumSection(product) ? sectionMovementText(value, product.pieceLengthFeet) : formatStock(value, product);
 }

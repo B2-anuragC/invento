@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALL_ALUMINIUM, aluminiumGroup, categoryFinishes, foldsAluminium, sectionsCategory, type CatalogFilters } from './catalog-aluminium';
+import { ALL_ALUMINIUM, aluminiumGroup, categoryFinishes, foldsAluminium, listedProducts, sectionsCategory, type CatalogFilters } from './catalog-aluminium';
 
 const open: CatalogFilters = { search: '', finish: '', category: 'All', stock: 'all', unit: 'All', favoritesOnly: false };
 
@@ -17,10 +17,12 @@ describe('foldsAluminium', () => {
 
 describe('aluminiumGroup', () => {
   const finishes = [{ id: 'silver', name: 'Silver' }, { id: 'color', name: 'Color' }, { id: 'wooden', name: 'Wooden' }];
-  it('adds up the sections, their kg and pieces, and names the finishes in use', () => {
-    const products = [{ id: 'a', finishId: 'silver' }, { id: 'b', finishId: 'color' }, { id: 'c', finishId: 'silver' }, { id: 'glass', finishId: null }];
-    const inventory = { a: { quantity: '10.100', pieceCount: 4 }, b: { quantity: '0.200', pieceCount: null }, glass: { quantity: '50' } };
-    expect(aluminiumGroup(products, inventory, finishes)).toEqual({ sections: 3, kg: 10.3, pieces: 4, finishes: ['Silver', 'Color'] });
+  it('counts the sections, adds up the kg of the finishes, and names the finishes in use', () => {
+    const products = [{ id: 'a', finishId: 'silver', section: 'Top' }, { id: 'b', finishId: 'color', section: 'Top' }, { id: 'c', finishId: 'silver', section: 'Lock' }, { id: 'kg-s', finishId: 'silver', section: null }, { id: 'kg-c', finishId: 'color', section: null }, { id: 'glass', finishId: null }];
+    const inventory = { 'kg-s': { quantity: '10.100' }, 'kg-c': { quantity: '0.200' }, a: { quantity: '64' }, glass: { quantity: '50' } };
+    expect(aluminiumGroup(products, inventory, finishes)).toEqual({ sections: 3, kg: 10.3, finishes: ['Silver', 'Color'] });
+    // The KG product of a finish is never a row of its own.
+    expect(listedProducts(products).map((product) => product.id)).toEqual(['a', 'b', 'c', 'glass']);
   });
   it('is nothing for a shop without sections', () => {
     expect(aluminiumGroup([{ id: 'glass' }], {}, finishes)).toBeNull();

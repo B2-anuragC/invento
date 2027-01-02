@@ -1,4 +1,4 @@
-import { addSection, aluminiumAccount, cleanAluminiumName, DEFAULT_ALUMINIUM_FINISHES, FINISH_NAME_MAX, finishNameError, finishRateError, finishSetup, isAluminiumSection, newSectionError, SECTION_NAME_MAX, type AccountAmount, type AccountFinish, type AluminiumAccount, type AluminiumFinishRecord, type FinishDraft, type NewSection } from '@invento/shared';
+import { addSection, aluminiumAccount, cleanAluminiumName, DEFAULT_ALUMINIUM_FINISHES, FINISH_NAME_MAX, finishNameError, finishRateError, finishSetup, isAluminium, isAluminiumSection, isFinishStock, newSectionError, normalizeHsnCode, SECTION_NAME_MAX, sectionStockText, type AccountFinish, type AccountSection, type AluminiumAccount, type AluminiumFinishRecord, type FinishDraft, type NewSection } from '@invento/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -8,19 +8,30 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DatePicker } from '@/components/date-picker';
 import { FormError } from '@/components/form-error';
 import { ActionButton, AppScreen } from '@/components/invento-ui';
-import { PiecesField } from '@/components/pieces-field';
 import { ChipRow, HeaderIconButton, ListHeader, StatStrip } from '@/components/screen-heading';
 import { Ionicons } from '@/components/ui/icon';
 import { activityRangeBounds, activityRangeLabel, activityRangeOptions, type ActivityRangeKind } from '@/services/activity-range';
-import { appSession, createFinish, createProduct, fetchAluminiumAccount, fetchFinishes, fetchInventory, fetchProducts, recordOpeningStock, updateFinish, type InventoryRecord, type ProductRecord } from '@/services/api';
+import { appSession, createFinish, createProduct, fetchAluminiumAccount, fetchFinishes, fetchInventory, fetchProducts, recordOpeningStock, updateFinish, updateProduct, type InventoryRecord, type ProductRecord } from '@/services/api';
 import { indiaDate } from '@/services/dashboard-summary';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
+import { hsnCodeError } from '@/services/gst';
 import { usePermissions } from '@/services/permissions';
 import { HIDDEN_COST } from '@/services/cost-visibility-core';
 
 const money = /^\d{0,10}(?:\.\d{0,2})?$/;
-const kg = /^\d{0,9}(?:\.\d{0,3})?$/;
-const amount = (value: AccountAmount) => formatQuantity(Number(value.kg), 'KG', value.pieces);
+const feet = /^\d{0,6}(?:\.\d{0,2})?$/;
+const kgText = (value: string) => formatQuantity(Number(value), 'KG');
+const piecesOf = (section: AccountSection, value: string) => sectionStockText(value, section.lengthFeet);
+const gstPattern = /^\d{0,3}(?:\.\d{0,2})?$/;
+const hsnPattern = /^[\d ]{0,10}$/;
+const taxError = (gstRate: string, hsnCode: string) => (!/^\d{1,3}(?:\.\d{1,2})?$/.test(gstRate) || Number(gstRate) > 100 ? 'Enter a GST rate from 0 to 100%.' : hsnCodeError(hsnCode));
+type Session = NonNullable<typeof appSession.current>;
+/** GST and HSN are kept on the KG product of each finish, which bills point at. */
+async function saveTax(session: Session, finishIds: string[], gstRate: string, hsnCode: string) {
+  if (!Number(gstRate) && !hsnCode.trim()) return;
+  const products = await fetchProducts(session, { status: 'ACTIVE' });
+  for (const product of products.filter((entry) => isFinishStock(entry) && finishIds.includes(entry.finishId!))) await updateProduct(session, product.id, { gstRate, hsnCode: normalizeHsnCode(hsnCode) });
+}
 const messageOf = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
 type Data = { finishes: AluminiumFinishRecord[]; products: ProductRecord[]; inactive: ProductRecord[]; inventory: InventoryRecord[] };
@@ -79,7 +90,7 @@ export default function AluminiumScreen() {
 
   const today = indiaDate(new Date());
   // Stock now comes from what the screen already holds, so it also works offline.
-  const now = data ? aluminiumAccount({ from: today, to: today, finishes: data.finishes, products: [...data.products, ...data.inactive].filter(isAluminiumSection), stock: data.inventory, movements: [], access: { cost: can('pricing.view'), sales: false } }) : null;
+  const now = data ? aluminiumAccount({ from: today, to: today, finishes: data.finishes, products: [...data.products, ...data.inactive].filter(isAluminium), stock: data.inventory, movements: [], access: { cost: can('pricing.view'), sales: false } }) : null;
   const ranged = rangeKey && account?.key === rangeKey ? account : null;
   const shown = kind === 'now' ? now : ranged?.value ?? null;
   const activeFinishes = data?.finishes.filter((finish) => finish.status === 'ACTIVE') ?? [];
@@ -102,8 +113,8 @@ export default function AluminiumScreen() {
 
         {data?.finishes.length && now ? <>
           <StatStrip items={[
-            { label: 'Kg in stock', value: formatQuantity(Number(now.total.stock.kg), 'KG') },
-            { label: 'Pieces', value: String(now.total.stock.pieces) },
+            { label: 'Kg in stock', value: kgText(now.total.stock) },
+            { label: 'Sections', value: String(now.finishes.reduce((sum, finish) => sum + finish.sections.length, 0)) },
             { label: 'Value at cost', value: now.total.valueAtCost === null ? HIDDEN_COST : formatMoney(Number(now.total.valueAtCost)), tone: 'blue' as const },
             { label: 'At selling rate', value: formatMoney(Number(now.total.valueAtSelling)), tone: 'blue' as const },
           ]} note="All finishes, now. Values are before GST." />
@@ -116,7 +127,7 @@ export default function AluminiumScreen() {
             : ranged?.error ? <View style={styles.gap}><Text accessibilityRole="alert" style={styles.error}>{ranged.error}</Text><ActionButton title="Retry" variant="secondary" onPress={() => setRetry((value) => value + 1)} /></View>
               : !ranged ? <ActivityIndicator color="#176B50" style={styles.spinner} /> : <Text style={styles.period}>Kg account, {activityRangeLabel(bounds)}</Text>) : null}
 
-          {shown?.finishes.map((finish) => <FinishCard key={finish.finishId} finish={finish} range={kind !== 'now'} open={!!open[finish.finishId]} onToggle={() => setOpen((current) => ({ ...current, [finish.finishId]: !current[finish.finishId] }))} onRate={mayRate ? () => { const record = data.finishes.find((entry) => entry.id === finish.finishId); setNotice(''); if (record) setEditing(record); } : undefined} onSection={(id) => router.push(`/product/${id}`)} />)}
+          {shown?.finishes.map((finish) => <FinishCard key={finish.finishId} finish={finish} range={kind !== 'now'} open={!!open[finish.finishId]} onToggle={() => setOpen((current) => ({ ...current, [finish.finishId]: !current[finish.finishId] }))} onRate={mayRate ? () => { const record = data.finishes.find((entry) => entry.id === finish.finishId); setNotice(''); if (record) setEditing(record); } : undefined} onProduct={(id) => router.push(`/product/${id}`)} />)}
 
           {mayRate ? <ActionButton title="Add finish" variant="secondary" onPress={() => { setNotice(''); setEditing('new'); }} /> : null}
           {mayRate && inactiveFinishes.length ? <View style={styles.card}>
@@ -126,21 +137,21 @@ export default function AluminiumScreen() {
         </> : null}
       </ScrollView>
       </KeyboardAvoidingView>
-      {editing ? <FinishModal finish={editing === 'new' ? null : editing} sections={editing === 'new' ? [] : data?.products.filter((product) => product.finishId === editing.id) ?? []} onClose={() => setEditing(null)} onSaved={(text) => { setEditing(null); saved(text); }} /> : null}
+      {editing ? <FinishModal finish={editing === 'new' ? null : editing} sections={editing === 'new' ? [] : data?.products.filter((product) => isAluminiumSection(product) && product.finishId === editing.id) ?? []} onClose={() => setEditing(null)} onSaved={(text) => { setEditing(null); saved(text); }} /> : null}
       {adding && data ? <SectionModal finishes={activeFinishes} products={[...data.products, ...data.inactive]} onClose={() => setAdding(false)} onSaved={(text) => { setAdding(false); saved(text); }} onPartly={() => void load()} /> : null}
     </AppScreen>
   );
 }
 
-function FinishCard({ finish, range, open, onToggle, onRate, onSection }: { finish: AccountFinish; range: boolean; open: boolean; onToggle: () => void; onRate?: () => void; onSection: (productId: string) => void }) {
-  const lines: [string, AccountAmount, string | null][] = [
-    ['Opening', finish.opening, null],
-    ['Bought', finish.bought, null],
-    ['Sold', finish.sold, null],
-    ['Returned by customers', finish.returnedIn, null],
-    ['Returned to suppliers', finish.returnedOut, null],
-    ['Stock added or corrected', finish.adjusted, null],
-    ['Closing', finish.closing, null],
+function FinishCard({ finish, range, open, onToggle, onRate, onProduct }: { finish: AccountFinish; range: boolean; open: boolean; onToggle: () => void; onRate?: () => void; onProduct: (productId: string) => void }) {
+  const lines: [string, string][] = [
+    ['Opening', finish.opening],
+    ['Bought', finish.bought],
+    ['Sold', finish.sold],
+    ['Returned by customers', finish.returnedIn],
+    ['Returned to suppliers', finish.returnedOut],
+    ['Stock added or corrected', finish.adjusted],
+    ['Closing', finish.closing],
   ];
   const always = new Set(['Opening', 'Bought', 'Sold', 'Closing']);
   return (
@@ -153,25 +164,26 @@ function FinishCard({ finish, range, open, onToggle, onRate, onSection }: { fini
         {onRate ? <Pressable accessibilityRole="button" accessibilityLabel={`Change the ${finish.name} rate`} onPress={onRate} style={styles.smallButton}><Text style={styles.link}>Change rate</Text></Pressable> : null}
       </View>
       {range ? <>
-        {lines.filter(([label, value]) => always.has(label) || Number(value.kg) || value.pieces).map(([label, value]) => <Line key={label} label={label} value={amount(value)} strong={label === 'Closing'} />)}
+        {lines.filter(([label, value]) => always.has(label) || Number(value)).map(([label, value]) => <Line key={label} label={label} value={kgText(value)} strong={label === 'Closing'} />)}
         <Line label="Purchases, less returns" value={finish.purchaseAmount === null ? HIDDEN_COST : formatMoney(Number(finish.purchaseAmount))} />
         {finish.saleAmount !== null ? <Line label="Sales, less returns" value={formatMoney(Number(finish.saleAmount))} /> : null}
       </> : <>
-        <Text style={styles.big}>{amount(finish.stock)}</Text>
+        <Text style={styles.big}>{kgText(finish.stock)}</Text>
         <Line label="Value at cost" value={finish.valueAtCost === null ? HIDDEN_COST : formatMoney(Number(finish.valueAtCost))} />
         <Line label="Value at selling rate" value={formatMoney(Number(finish.valueAtSelling))} />
       </>}
+      {finish.productId ? <Pressable accessibilityRole="button" accessibilityLabel={`${finish.name} kg stock, cost, GST and HSN code`} onPress={() => onProduct(finish.productId!)} style={styles.row}><Text style={[styles.link, styles.flex]}>Kg stock, cost and GST</Text><Ionicons name="chevron-forward" size={18} color="#176B50" /></Pressable> : null}
       {finish.sections.length ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${open ? 'Hide' : 'Show'} ${finish.name} sections`} onPress={onToggle} style={styles.row}>
         <Text style={[styles.link, styles.flex]}>{plural(finish.sections.length, 'section')}</Text>
         <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={18} color="#176B50" />
       </Pressable> : <Text style={styles.help}>No sections in this finish yet.</Text>}
       {open ? finish.sections.map((section) => (
-        <Pressable key={section.productId} accessibilityRole="button" accessibilityLabel={`Open ${section.name}`} onPress={() => onSection(section.productId)} style={styles.row}>
+        <Pressable key={section.productId} accessibilityRole="button" accessibilityLabel={`Open ${section.name}`} onPress={() => onProduct(section.productId)} style={styles.row}>
           <View style={styles.flex}>
             <Text style={styles.name}>{section.section}{section.status !== 'ACTIVE' ? ' (inactive)' : ''}</Text>
-            <Text style={styles.help}>{range ? `Bought ${amount(section.bought)} · Sold ${amount(section.sold)}` : `${formatMoney(Number(section.sellingPrice))} / kg${section.usesFinishRate ? '' : ' · special rate'}`}</Text>
+            <Text style={styles.help}>{range ? `Bought ${piecesOf(section, section.bought)} · Sold ${piecesOf(section, section.sold)}` : `Full length ${Number(section.lengthFeet)} ft`}</Text>
           </View>
-          <Text style={styles.name}>{amount(range ? section.closing : section.stock)}</Text>
+          <Text style={styles.name}>{piecesOf(section, range ? section.closing : section.stock)}</Text>
         </Pressable>
       )) : null}
     </View>
@@ -190,17 +202,20 @@ function Field({ label, value, onChange, placeholder, decimal, maxLength, disabl
 function SetUp({ onDone }: { onDone: (count: number) => void }) {
   // The ids stay the same on a retry, so a finish is never added twice.
   const [drafts, setDrafts] = useState<FinishDraft[]>(() => DEFAULT_ALUMINIUM_FINISHES.map((name) => ({ id: randomUUID(), name, rate: '' })));
+  const [gstRate, setGstRate] = useState('18');
+  const [hsnCode, setHsnCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const save = async () => {
     const session = appSession.current;
     if (!session || busy) return;
     const setup = finishSetup(drafts);
-    if (setup.error) { setError(setup.error); return; }
+    if (setup.error || taxError(gstRate, hsnCode)) { setError(setup.error || taxError(gstRate, hsnCode)); return; }
     setBusy(true);
     setError('');
     try {
       for (const finish of setup.finishes) await createFinish(session, finish);
+      await saveTax(session, setup.finishes.map((finish) => finish.id), gstRate, hsnCode);
       onDone(setup.finishes.length);
     } catch (saveError) {
       setError(messageOf(saveError, 'Could not set up the finishes.'));
@@ -210,8 +225,12 @@ function SetUp({ onDone }: { onDone: (count: number) => void }) {
   };
   return <View style={styles.card}>
     <Text style={styles.title}>Set up aluminium</Text>
-    <Text style={styles.help}>Enter the selling rate per kg of each finish, before GST. Leave one blank to add it later. Every section you add follows the rate of its finish, unless you give it a special rate.</Text>
+    <Text style={styles.help}>Enter the selling rate per kg of each finish, before GST. Leave one blank to add it later. Aluminium is billed by the weight of its finish; sections are counted in pieces and feet.</Text>
     {drafts.map((draft) => <Field key={draft.id} label={`${draft.name} rate / kg`} value={draft.rate} disabled={busy} decimal={money} placeholder="e.g. 280" onChange={(rate) => { setDrafts((current) => current.map((entry) => (entry.id === draft.id ? { ...entry, rate } : entry))); setError(''); }} />)}
+    <View style={styles.pair}>
+      <Field label="GST rate (%)" value={gstRate} decimal={gstPattern} disabled={busy} onChange={(value) => { setGstRate(value); setError(''); }} />
+      <Field label="HSN code (optional)" value={hsnCode} decimal={hsnPattern} placeholder="e.g. 7604" disabled={busy} onChange={(value) => { setHsnCode(value); setError(''); }} />
+    </View>
     <FormError message={error} style={styles.formError} />
     <ActionButton fullWidth title={busy ? 'Saving…' : 'Set up finishes'} disabled={busy} onPress={() => void save()} />
   </View>;
@@ -233,9 +252,10 @@ function FinishModal({ finish, sections, onClose, onSaved }: { finish: Aluminium
   const [id] = useState(() => finish?.id ?? randomUUID());
   const [name, setName] = useState(finish?.name ?? '');
   const [rate, setRate] = useState(finish ? String(Number(finish.sellingRate)) : '');
+  const [gstRate, setGstRate] = useState('18');
+  const [hsnCode, setHsnCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const following = sections.filter((section) => section.usesFinishRate).length;
   const run = async (work: (session: NonNullable<typeof appSession.current>) => Promise<string>) => {
     const session = appSession.current;
     if (!session || busy) return;
@@ -244,20 +264,23 @@ function FinishModal({ finish, sections, onClose, onSaved }: { finish: Aluminium
     try { onSaved(await work(session)); } catch (saveError) { setError(messageOf(saveError, 'Could not save the finish.')); setBusy(false); }
   };
   const save = () => {
-    const problem = finishNameError(name) || finishRateError(rate);
+    const problem = finishNameError(name) || finishRateError(rate) || (finish ? '' : taxError(gstRate, hsnCode));
     if (problem) { setError(problem); return; }
     const label = cleanAluminiumName(name);
     void run(async (session) => {
-      if (!finish) { await createFinish(session, { id, name: label, sellingRate: rate.trim() }); return `${label} added.`; }
-      const { repriced } = await updateFinish(session, id, { ...(label === finish.name ? {} : { name: label }), ...(Number(rate) === Number(finish.sellingRate) ? {} : { sellingRate: rate.trim() }) });
-      return `${label} saved.${repriced.length ? ` ${plural(repriced.length, 'section')} now ${repriced.length === 1 ? 'sells' : 'sell'} at ${formatMoney(Number(rate))} / kg.` : ''}`;
+      if (!finish) { await createFinish(session, { id, name: label, sellingRate: rate.trim() }); await saveTax(session, [id], gstRate, hsnCode); return `${label} added.`; }
+      await updateFinish(session, id, { ...(label === finish.name ? {} : { name: label }), ...(Number(rate) === Number(finish.sellingRate) ? {} : { sellingRate: rate.trim() }) });
+      return `${label} saved.${Number(rate) === Number(finish.sellingRate) ? '' : ` It now sells at ${formatMoney(Number(rate))} / kg.`}`;
     });
   };
   const active = finish?.status === 'ACTIVE';
   return <Sheet title={finish ? `Change ${finish.name}` : 'Add finish'} busy={busy} onClose={onClose}>
     <Field label="Finish name" value={name} onChange={(value) => { setName(value); setError(''); }} placeholder="e.g. Brown" maxLength={FINISH_NAME_MAX} disabled={busy} />
     <Field label="Selling rate / kg, before GST" value={rate} onChange={(value) => { setRate(value); setError(''); }} decimal={money} placeholder="e.g. 280" disabled={busy} />
-    {finish ? <Text style={styles.help}>{following ? `${plural(following, 'section')} will use the new rate. ` : ''}Sections with a special rate and saved bills do not change.</Text> : null}
+    {finish ? <Text style={styles.help}>New bills use the new rate. Saved bills do not change. Purchase price, GST and HSN are under “Kg stock, cost and GST”.</Text> : <View style={styles.pair}>
+      <Field label="GST rate (%)" value={gstRate} decimal={gstPattern} disabled={busy} onChange={(value) => { setGstRate(value); setError(''); }} />
+      <Field label="HSN code (optional)" value={hsnCode} decimal={hsnPattern} placeholder="e.g. 7604" disabled={busy} onChange={(value) => { setHsnCode(value); setError(''); }} />
+    </View>}
     <FormError message={error} style={styles.formError} />
     <ActionButton fullWidth title={busy ? 'Saving…' : finish ? 'Save' : 'Add finish'} disabled={busy} onPress={save} />
     {finish && (!active || !sections.length) ? <ActionButton fullWidth variant="secondary" title={active ? 'Deactivate finish' : 'Reactivate finish'} disabled={busy} onPress={() => void run(async (session) => { await updateFinish(session, id, { status: active ? 'INACTIVE' : 'ACTIVE' }); return `${finish.name} is now ${active ? 'inactive' : 'active'}.`; })} /> : null}
@@ -267,7 +290,7 @@ function FinishModal({ finish, sections, onClose, onSaved }: { finish: Aluminium
 function SectionModal({ finishes, products, onClose, onSaved, onPartly }: { finishes: AluminiumFinishRecord[]; products: ProductRecord[]; onClose: () => void; onSaved: (notice: string) => void; onPartly: () => void }) {
   const { can } = usePermissions();
   const mayOpen = can('inventory.adjust');
-  const [form, setForm] = useState<NewSection>({ section: '', finishes: {}, purchasePrice: '', gstRate: '18', hsnCode: '' });
+  const [form, setForm] = useState<NewSection>({ section: '', finishes: {}, lengthFeet: '16' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const change = (next: Partial<NewSection>) => { setForm((current) => ({ ...current, ...next })); setError(''); };
@@ -278,7 +301,7 @@ function SectionModal({ finishes, products, onClose, onSaved, onPartly }: { fini
     if (problem) { setError(problem); return; }
     setBusy(true);
     setError('');
-    const result = await addSection(form, finishes, products, { create: (product) => createProduct(session, product), open: mayOpen ? (id, quantity, pieces) => recordOpeningStock(session, id, quantity, pieces) : undefined });
+    const result = await addSection(form, finishes, products, { create: (product) => createProduct(session, product), open: mayOpen ? (id, openingFeet) => recordOpeningStock(session, id, openingFeet) : undefined });
     const added = result.added.map((product) => product.name).join(', ');
     // A finish that was not added stays ticked, so pressing Add again retries only that one.
     const left = Object.fromEntries(Object.entries(form.finishes).filter(([id]) => !result.addedFinishIds.includes(id)));
@@ -290,10 +313,11 @@ function SectionModal({ finishes, products, onClose, onSaved, onPartly }: { fini
   };
   return <Sheet title="Add section" busy={busy} onClose={onClose}>
     <Field label="Section name" value={form.section} onChange={(section) => change({ section })} placeholder="e.g. 3 Track Top" maxLength={SECTION_NAME_MAX} disabled={busy} />
+    <Field label="Full length of a piece (ft)" value={form.lengthFeet} decimal={/^\d{0,3}(?:\.\d{0,2})?$/} placeholder="16" disabled={busy} onChange={(lengthFeet) => change({ lengthFeet })} />
     <Text style={styles.label}>Finishes you stock it in</Text>
     {finishes.map((finish) => {
       const opening = form.finishes[finish.id];
-      const toggle = () => { const next = { ...form.finishes }; if (opening) delete next[finish.id]; else next[finish.id] = { kg: '', pieces: '' }; change({ finishes: next }); };
+      const toggle = () => { const next = { ...form.finishes }; if (opening) delete next[finish.id]; else next[finish.id] = { pieces: '', feet: '' }; change({ finishes: next }); };
       return <View key={finish.id} style={[styles.choice, opening && styles.choiceOn]}>
         <Pressable accessibilityRole="checkbox" accessibilityLabel={finish.name} accessibilityState={{ checked: !!opening }} aria-checked={!!opening} disabled={busy} onPress={toggle} style={styles.check}>
           <Ionicons name={opening ? 'checkbox' : 'square-outline'} size={22} color="#176B50" />
@@ -301,17 +325,12 @@ function SectionModal({ finishes, products, onClose, onSaved, onPartly }: { fini
           <Text style={styles.help}>{formatMoney(Number(finish.sellingRate))} / kg</Text>
         </Pressable>
         {opening && mayOpen ? <View style={styles.pair}>
-          <Field label="Opening kg" value={opening.kg} decimal={kg} placeholder="0" disabled={busy} onChange={(value) => change({ finishes: { ...form.finishes, [finish.id]: { ...opening, kg: value } } })} />
-          <PiecesField label="Opening pieces" name={finish.name} value={opening.pieces} disabled={busy} showHelp={false} style={styles.openingPieces} onChange={(value) => change({ finishes: { ...form.finishes, [finish.id]: { ...opening, pieces: value } } })} />
+          <Field label="Opening pieces" value={opening.pieces} decimal={/^\d{0,8}$/} placeholder="0" disabled={busy} onChange={(pieces) => change({ finishes: { ...form.finishes, [finish.id]: { ...opening, pieces } } })} />
+          <Field label="Cut feet" value={opening.feet} decimal={feet} placeholder="0" disabled={busy} onChange={(cut) => change({ finishes: { ...form.finishes, [finish.id]: { ...opening, feet: cut } } })} />
         </View> : null}
       </View>;
     })}
-    <Text style={styles.help}>Each finish gets its own stock and follows its finish rate. You can give a section a special rate on its product page.</Text>
-    <Field label="Purchase price / kg, before GST" value={form.purchasePrice} decimal={money} placeholder="0.00" disabled={busy} onChange={(purchasePrice) => change({ purchasePrice })} />
-    <View style={styles.pair}>
-      <Field label="GST rate (%)" value={form.gstRate} decimal={/^\d{0,3}(?:\.\d{0,2})?$/} disabled={busy} onChange={(gstRate) => change({ gstRate })} />
-      <Field label="HSN code (optional)" value={form.hsnCode} decimal={/^[\d ]{0,10}$/} placeholder="e.g. 7604" disabled={busy} onChange={(hsnCode) => change({ hsnCode })} />
-    </View>
+    <Text style={styles.help}>Each finish keeps its own pieces. A section has no weight or price of its own: bills use the kg and rate of the finish.</Text>
     <FormError message={error} style={styles.formError} />
     <ActionButton fullWidth title={busy ? 'Adding…' : 'Add section'} disabled={busy} onPress={() => void save()} />
   </Sheet>;
@@ -340,7 +359,6 @@ const styles = StyleSheet.create({
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#F0F2F0' },
   label: { color: '#43554B', fontSize: 12, fontWeight: '700', marginBottom: 5 },
   input: { minHeight: 44, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: '#DFE5E1', color: '#24332A', backgroundColor: '#FFFFFF', fontSize: 14 },
-  openingPieces: { flex: 1, minWidth: 0, marginTop: 0 },
   choice: { borderWidth: 1, borderColor: '#DFE5E1', borderRadius: 12, padding: 10, gap: 8 },
   choiceOn: { borderColor: '#9ABCA8', backgroundColor: '#F6FAF7' },
   check: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 },

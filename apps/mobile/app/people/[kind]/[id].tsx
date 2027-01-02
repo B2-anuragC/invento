@@ -2,6 +2,7 @@ import { usePermissions } from '@/services/permissions';
 import { BackButton } from '@/components/back-button';
 import { HeaderIconButton, ListHeader, StatStrip } from '@/components/screen-heading';
 import { ProductPhoto, type ProductPhotoValue } from '@/components/product-photo';
+import { billableProducts } from '@/services/aluminium';
 import { SupplierCatalogFields } from '@/components/supplier-catalog-fields';
 import { RecordPaymentModal } from '@/components/record-payment-modal';
 import { paymentBalance, isOverdue, countedAmount, netAmount } from '@/services/transaction-accounting';
@@ -325,7 +326,7 @@ export default function ContactDetailsScreen() {
                       />
                     </View>
                   ))}
-                  {contactKind === 'suppliers' ? <SupplierCatalogFields products={catalogProducts} categories={supplierCategories} productIds={supplierProductIds} onChange={(categories, productIds) => { setSupplierCategories(categories); setSupplierProductIds(productIds); }} /> : null}
+                  {contactKind === 'suppliers' ? <SupplierCatalogFields products={billableProducts(catalogProducts)} categories={supplierCategories} productIds={supplierProductIds} onChange={(categories, productIds) => { setSupplierCategories(categories); setSupplierProductIds(productIds); }} /> : null}
                 </View>
               ) : (
                 <>

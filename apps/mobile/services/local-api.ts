@@ -1,4 +1,4 @@
-import { DEFAULT_DOCUMENT_PREFIX, DEFAULT_ROLE_PERMISSIONS, type DocumentSeries, WALK_IN_CUSTOMER_NAME, DOCUMENT_PREFIX_RULE_MESSAGE, financialYearOf, formatDocumentNumber, isAluminiumSection, isManualStockMovement, NOT_A_SECTION_MESSAGE, PIECE_COUNT_MAX, GSTIN_RULE_MESSAGE, gstinStateCode, isValidDocumentPrefix, isValidGstin, normalizeDocumentPrefix, normalizeGstin } from '@invento/shared';
+import { DEFAULT_DOCUMENT_PREFIX, DEFAULT_ROLE_PERMISSIONS, type DocumentSeries, WALK_IN_CUSTOMER_NAME, DOCUMENT_PREFIX_RULE_MESSAGE, financialYearOf, formatDocumentNumber, isAluminium, isManualStockMovement, PIECE_COUNT_MAX, GSTIN_RULE_MESSAGE, gstinStateCode, isValidDocumentPrefix, isValidGstin, normalizeDocumentPrefix, normalizeGstin } from '@invento/shared';
 import { randomUUID } from "expo-crypto";
 import { readOfflineRows, readOfflineState, writeOfflineRows } from "./offline-storage";
 import { buildOfflineTransaction } from "./offline-transactions";
@@ -6,7 +6,7 @@ import { planPayment, type PaymentInput } from "./offline-actions";
 import { learnLocalAliases } from "./local-aliases";
 import type { OfflineSnapshot, LocalRecord } from "./offline-model";
 import type { AppSession, ApiUser, BusinessDetails, BusinessDetailsInput, ProductRecord, SaleRecord, PurchaseRecord } from "./api";
-import { createLocalFinish, localAluminiumAccount, movePieces, sectionFields, updateLocalFinish } from "./aluminium";
+import { createLocalFinish, localAluminiumAccount, sectionFields, updateLocalFinish, upgradeLocalAluminium } from "./aluminium";
 import { applyLocalAdjustment, localProductStock } from "./local-stock";
 import { cancelLocalBill, editLocalBill, recordLocalReturn, stockEffectOf, type AllocatedNumber, type LocalBillContext } from "./local-bills";
 
@@ -109,12 +109,18 @@ async function load(): Promise<LocalDatabase> {
       else if (kind === "op") state.operations[row.key.slice(PREFIX.length + 3)] = value;
     }
     for (const entries of Object.values(state.journals ?? {})) entries.sort((a, b) => a.seq - b.seq);
+    upgradeShops(state);
     memory = { state, written: new Map(rows.map((row) => [row.key, row.value])), legacy: false };
     return state;
   }
   const raw = await readOfflineState(key);
   memory = { state: raw ? JSON.parse(raw) : emptyDatabase(), written: new Map(), legacy: !!raw };
+  upgradeShops(memory.state);
   return memory.state;
+}
+/** Shops from before aluminium was weighed per finish; written with the next save, and done again until then. */
+function upgradeShops(state: LocalDatabase) {
+  for (const snapshot of Object.values(state.snapshots)) upgradeLocalAluminium(snapshot, new Date().toISOString());
 }
 function toRows(state: LocalDatabase) {
   const { snapshots, journals, operations, ...meta } = state;
@@ -133,8 +139,8 @@ async function save(state: LocalDatabase) {
   const operations = Object.keys(state.operations);
   for (const old of operations.slice(0, Math.max(0, operations.length - MAX_OPERATIONS))) delete state.operations[old];
   for (const snapshot of Object.values(state.snapshots)) if (snapshot.inventoryActivity.length > MAX_ACTIVITY) {
-    // Counts and corrections of aluminium sections are kept: the kg account of an earlier month is worked out from them.
-    snapshot.inventoryActivity = snapshot.inventoryActivity.filter((entry, index) => index < MAX_ACTIVITY || (isAluminiumSection(entry.product) && isManualStockMovement(entry.type, entry.note)));
+    // Counts and corrections of aluminium are kept: the account of an earlier month is worked out from them.
+    snapshot.inventoryActivity = snapshot.inventoryActivity.filter((entry, index) => index < MAX_ACTIVITY || (isAluminium(entry.product) && isManualStockMovement(entry.type, entry.note)));
   }
   const next = toRows(state);
   const written = memory?.written ?? new Map<string, string>();
@@ -290,9 +296,6 @@ export function localRequest<T>(
               (entry) => entry.id === input.payload.productId,
             );
             if (!product) throw new Error("Product not found on this device.");
-            const pieceCount = input.payload.pieceCount as number | undefined;
-            if (pieceCount !== undefined && !isAluminiumSection(product as ProductRecord)) throw Object.assign(new Error(NOT_A_SECTION_MESSAGE), { status: 400 });
-            if (pieceCount !== undefined && (!Number.isInteger(pieceCount) || pieceCount < 0 || pieceCount > PIECE_COUNT_MAX)) throw invalid("Enter pieces as a whole number.");
             result = {
               record: {
                 ...input.payload,
@@ -308,7 +311,6 @@ export function localRequest<T>(
               type: "OPENING_STOCK",
               quantity: input.payload.quantity,
               balanceAfter: input.payload.quantity,
-              ...(pieceCount === undefined ? {} : { pieceCount, pieceBalanceAfter: pieceCount }),
               createdAt: new Date().toISOString(),
             });
           } else {
@@ -350,7 +352,7 @@ export function localRequest<T>(
           // A repeat changes nothing, so it is not stored or journaled again.
           const done = snapshot.aluminiumFinishes?.find((finish) => finish.id === input.id);
           if (done) return clone(done) as T;
-          result = createLocalFinish(snapshot, input, randomUUID);
+          result = createLocalFinish(snapshot, input, randomUUID, new Date().toISOString());
           // Journaled with the device's id, so sections keep their finish when the shop moves to an account.
           input.id = (result as { id: string }).id;
         } else if (/^\/aluminium\/finishes\/[^/]+$/.test(path) && method === "PATCH") {
@@ -403,7 +405,6 @@ export function localRequest<T>(
               snapshot.inventory.push(stock);
             }
             stock.quantity = Number(stock.quantity) + movement.quantity;
-            const pieces = movePieces(stock, movement.pieces);
             const product = snapshot.products.find(
               (entry) => entry.id === movement.productId,
             )!;
@@ -414,7 +415,6 @@ export function localRequest<T>(
               type: kind === "sale" ? "SALE" : "PURCHASE",
               quantity: Math.abs(movement.quantity),
               balanceAfter: stock.quantity,
-              ...(pieces === undefined ? {} : { pieceCount: movement.pieces, pieceBalanceAfter: pieces }),
               createdAt: new Date().toISOString(),
             });
           }

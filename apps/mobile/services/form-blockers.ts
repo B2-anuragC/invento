@@ -40,7 +40,7 @@ export function linesFromSupplier<T>(quantities: Record<string, T>, products: Ca
   let removed = 0;
   for (const [productId, value] of Object.entries(quantities)) {
     const product = byId.get(productId);
-    if (product && supplierOffersProduct(supplier, product)) kept[productId] = value;
+    if (product && supplierOffersProduct(supplier, product, products)) kept[productId] = value;
     else if (product) removed++;
   }
   return { kept, removed };

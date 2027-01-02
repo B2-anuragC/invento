@@ -1,4 +1,4 @@
-import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE, notEnoughStockMessage, isAluminiumSection, NOT_A_SECTION_MESSAGE, noPieceCountMessage, PIECE_COUNT_MAX } from "@invento/shared";
+import { chargeGstError, chargesGst, discountAmountFor, discountError, lineGstRate, sellingUnitConversion, splitDiscount, WALK_IN_PAYMENT_MESSAGE, notEnoughStockMessage } from "@invento/shared";
 import type {
   CreateSaleInput,
   CreatePurchaseInput,
@@ -9,6 +9,7 @@ import type {
   PurchaseRecord,
 } from "./api";
 import type { OfflineSnapshot } from "./offline-model";
+import { billBundles, billSections, sectionStock } from "./aluminium";
 import { provisionalSaleGst } from "./gst";
 import { INSUFFICIENT_STOCK } from "./local-stock";
 
@@ -25,8 +26,8 @@ import { validDueDate } from "./transaction-accounting";
 
 export type TransactionKind = "sale" | "purchase";
 export type TransactionRecord = SaleRecord | PurchaseRecord;
-/** `pieces` moves an aluminium section's piece count, signed like the quantity; left out when not recorded. */
-export type StockMovement = { productId: string; quantity: number; pieces?: number };
+/** A stock change in the product's own unit: kg for an aluminium finish, feet for a section. */
+export type StockMovement = { productId: string; quantity: number };
 export type ProductExpectation = { productId: string; signature: string };
 const scaled = (value: string, digits: number) => {
   const [whole, fraction = ""] = value.split(".");
@@ -105,7 +106,6 @@ export function buildOfflineTransaction(
   // loose pieces), matching the API; purchases keep one line per product.
   const seen = new Set<string>();
   const reserved = new Map<string, number>();
-  const reservedPieces = new Map<string, number>();
   const movements: StockMovement[] = [];
   const expectations: ProductExpectation[] = [];
   let subtotal = 0n,
@@ -168,11 +168,9 @@ export function buildOfflineTransaction(
       !Number.isInteger(Number(line.quantity))
     )
       throw new Error("Enter a whole number of pieces or selling options.");
-    const pieces = line.pieceCount ?? undefined;
-    if (pieces !== undefined) {
-      if (!isAluminiumSection(product)) throw new Error(NOT_A_SECTION_MESSAGE);
-      if (!Number.isInteger(pieces) || pieces < 0 || pieces > PIECE_COUNT_MAX) throw new Error("Enter pieces as a whole number.");
-    }
+    // Sections under an aluminium finish: named with pieces and cut feet, never priced.
+    const sections = billSections(line, product, view.products);
+    const bundles = sale ? undefined : billBundles((line as CreatePurchaseInput["items"][number]).bundles, view.products);
     let stockQuantity = Number(line.quantity);
     if (sale) {
       if (
@@ -221,17 +219,6 @@ export function buildOfflineTransaction(
           { code: INSUFFICIENT_STOCK, productName: product.name },
         );
       reserved.set(product.id, alreadyReserved + stockQuantity);
-      if (pieces) {
-        const inStock = view.inventory.find((entry) => entry.productId === product.id)?.pieceCount ?? null;
-        if (inStock === null) throw new Error(noPieceCountMessage(product.name));
-        const left = Math.max(0, inStock - (reservedPieces.get(product.id) ?? 0));
-        if (pieces > left)
-          throw Object.assign(
-            new Error(notEnoughStockMessage(product.name, `${left} ${left === 1 ? "piece" : "pieces"}`)),
-            { code: INSUFFICIENT_STOCK, productName: product.name },
-          );
-        reservedPieces.set(product.id, (reservedPieces.get(product.id) ?? 0) + pieces);
-      }
     } else if (
       product.piecesPerUnit &&
       Math.abs(
@@ -243,7 +230,6 @@ export function buildOfflineTransaction(
     movements.push({
       productId: product.id,
       quantity: stockQuantity * (sale ? -1 : 1),
-      ...(pieces === undefined ? {} : { pieces: sale ? 0 - pieces : pieces }),
     });
     expectations.push({
       productId: product.id,
@@ -261,7 +247,8 @@ export function buildOfflineTransaction(
       id: `${id}_${index}`,
       productId: product.id,
       quantity: line.quantity,
-      ...(pieces === undefined ? {} : { pieceCount: pieces }),
+      ...(sections.length ? { sections } : {}),
+      ...(bundles ? { bundles } : {}),
       unit,
       ...(sale
         ? {
@@ -280,6 +267,8 @@ export function buildOfflineTransaction(
       product: { name: product.name, sku: product.sku, unit: product.unit },
     };
   });
+  // Sections move in feet. They may go below zero: cut lengths make the count approximate, and only the weight is billed.
+  for (const [productId, feet] of sectionStock(items)) movements.push({ productId, quantity: feet * (sale ? -1 : 1) });
   // A sale's discount is split across the lines before GST, as the server does,
   // so the provisional total matches the one the server confirms.
   const discount = sale ? { discountAmount: sale.discountAmount, discountPercent: sale.discountPercent } : {};

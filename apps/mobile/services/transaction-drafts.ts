@@ -1,6 +1,7 @@
 import { localizeLegacyUploads } from './file-storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { LearnedAlias } from '@invento/shared';
+import type { BundleDraft, SectionDraft } from './aluminium';
 import type { AppSession, FileAttachment } from './api';
 export type TransactionDraft = {
   source?: 'quick';
@@ -13,8 +14,10 @@ export type TransactionDraft = {
   /** The bill discount; drafts saved before it had none and start without a discount. */
   discountMode?: 'amount' | 'percent';
   discountValue?: string;
-  /** Pieces typed for aluminium sections, by line. */
-  pieces?: Record<string, string>;
+  /** Sections typed under aluminium finishes, by line. */
+  sections?: Record<string, SectionDraft[]>;
+  /** Bundles typed under aluminium finishes of a purchase that came in more than one. */
+  bundles?: Record<string, BundleDraft[]>;
   /** A backdated bill day (YYYY-MM-DD). Missing means today. */
   billDay?: string;
   /**
@@ -50,7 +53,10 @@ export async function readDraft(session: AppSession, kind: TransactionDraft['kin
     // Newer optional fields: a damaged value is dropped, never the draft.
     if (value.discountMode !== undefined && !['amount', 'percent'].includes(value.discountMode)) { delete value.discountMode; delete value.discountValue; }
     if (value.discountValue !== undefined && typeof value.discountValue !== 'string') { delete value.discountMode; delete value.discountValue; }
-    if (value.pieces !== undefined && !stringRecord(value.pieces)) delete value.pieces;
+    const sectionList = (rows: unknown) => Array.isArray(rows) && rows.every((row) => stringRecord(row) && ['productId', 'pieces', 'feet'].every((field) => typeof row[field] === 'string'));
+    if (value.sections !== undefined && !(value.sections !== null && typeof value.sections === 'object' && Object.values(value.sections).every(sectionList))) delete value.sections;
+    const bundleList = (list: unknown) => Array.isArray(list) && list.length > 1 && list.every((bundle) => bundle && typeof bundle.kg === 'string' && sectionList(bundle.sections));
+    if (value.bundles !== undefined && !(value.bundles !== null && typeof value.bundles === 'object' && Object.values(value.bundles).every(bundleList))) delete value.bundles;
     if (value.billDay !== undefined && !(typeof value.billDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.billDay))) delete value.billDay;
     if (value.editedPricesOnly !== undefined && typeof value.editedPricesOnly !== 'boolean') delete value.editedPricesOnly;
     if (value.referenceImage !== undefined && (typeof value.referenceImage !== 'string' || value.referenceImage.length > 2800000 || !(/^(?:data:image\/jpeg;base64,|\/files\/[a-f0-9]{64}\/original$|file:\/\/)/.test(value.referenceImage)))) return null;

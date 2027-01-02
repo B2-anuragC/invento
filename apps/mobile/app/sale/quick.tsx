@@ -41,8 +41,9 @@ import {
 } from "@/components/invento-ui";
 import { TransactionFinanceFields, type DiscountMode } from "@/components/transaction-finance-fields";
 import { TransactionSaveNotice } from "@/components/transaction-save-notice";
-import { PiecesField } from "@/components/pieces-field";
-import { linePieces, pieceStock, salePiecesError } from "@/services/aluminium";
+import { isFinishStock } from "@invento/shared";
+import { SectionFields } from "@/components/section-fields";
+import { billableProducts, lineSectionsError, sectionsInput, type SectionDraft } from "@/services/aluminium";
 import { FormError } from "@/components/form-error";
 import { DatePicker } from "@/components/date-picker";
 import { dateKey, dayToTimestamp } from "@/services/date-limits";
@@ -89,8 +90,8 @@ type Line = {
   optionId?: string;
   quantity: string;
   price: string;
-  /** Pieces typed for an aluminium section. */
-  pieces?: string;
+  /** Sections named under an aluminium finish. */
+  sections?: SectionDraft[];
 };
 
 export default function QuickBillScreen() {
@@ -98,10 +99,11 @@ export default function QuickBillScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { can } = usePermissions();
-  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [everyProduct, setProducts] = useState<ProductRecord[]>([]);
+  // Sections are named under their finish, so the lists offer only what is billed.
+  const products = useMemo(() => billableProducts(everyProduct), [everyProduct]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [stock, setStock] = useState<Record<string, number>>({});
-  const [piecesInStock, setPiecesInStock] = useState<Record<string, number | null>>({});
   const [lines, setLines] = useState<Line[]>([]);
   const [favorites, setFavorites] = useState<Record<string, boolean>>({});
   const [recentIds, setRecentIds] = useState<string[]>([]);
@@ -227,8 +229,9 @@ export default function QuickBillScreen() {
       // Only decides whether GST can be charged; the server checks it again.
       fetchReceiptShop(session).catch(() => null),
     ]) : Promise.reject(new Error("Sign in before starting a sale.")))
-      .then(async ([p, c, i, draft, sales, savedFavorites, shopData]) => {
+      .then(async ([every, c, i, draft, sales, savedFavorites, shopData]) => {
         if (!active || !session) return;
+        const p = billableProducts(every);
         let restored = false;
         setShop(shopData);
         setFavorites(savedFavorites);
@@ -267,9 +270,8 @@ export default function QuickBillScreen() {
           }
         }
         setDraftReady(true);
-        setProducts(p);
+        setProducts(every);
         setCustomers(c);
-        setPiecesInStock(pieceStock(i));
         setStock(
           Object.fromEntries(
             i.map((item) => [item.productId, Number(item.quantity)]),
@@ -312,7 +314,6 @@ export default function QuickBillScreen() {
       .then(([p, i]) => {
         if (!active) return;
         setProducts(p);
-        setPiecesInStock(pieceStock(i));
         setStock(Object.fromEntries(i.map((item) => [item.productId, Number(item.quantity)])));
       })
       .catch(() => {});
@@ -400,7 +401,7 @@ export default function QuickBillScreen() {
       (used[item.productId] ?? 0) +
       movement /
         (conversion.unit === "PIECE" ? (item.product.piecesPerUnit ?? 1) : 1);
-    return salePiecesError(item.product, item.pieces, piecesInStock[item.productId]);
+    return lineSectionsError(item.product, item.sections);
   });
   const shortLines = new Set<number>();
   items.forEach((item, index) => {
@@ -501,8 +502,8 @@ export default function QuickBillScreen() {
     // A pack and loose pieces of one product are separate lines; adding the
     // same kind again increases that line's quantity.
     const index = lines.findIndex((line) => sameLine(line, { productId: product.id, optionId }));
-    // A section is weighed: adding it again leaves the kg typed so far.
-    if (index >= 0 && product.finishId) edit(index, {});
+    // Aluminium is weighed: adding it again leaves the kg typed so far.
+    if (index >= 0 && isFinishStock(product)) edit(index, {});
     else if (index >= 0)
       edit(index, { quantity: String(Number(lines[index].quantity || 0) + 1) });
     else
@@ -511,7 +512,7 @@ export default function QuickBillScreen() {
         {
           productId: product.id,
           optionId,
-          quantity: product.finishId ? "" : "1",
+          quantity: isFinishStock(product) ? "" : "1",
           price: String(
             product.sellingOptions?.find((o) => o.id === optionId)
               ?.sellingPrice ?? product.sellingPrice,
@@ -575,7 +576,7 @@ export default function QuickBillScreen() {
         sellingOptionId: item.optionId,
         unit: item.unit,
         quantity: String(item.quantity),
-        ...linePieces(item.product, item.pieces),
+        ...sectionsInput(item.product, item.sections),
         sellingPrice: item.price.toFixed(2),
       })),
     };
@@ -617,7 +618,7 @@ export default function QuickBillScreen() {
             "Product",
           sku: products.find((p) => p.id === item.productId)?.sku,
           quantity: Number(item.quantity),
-          pieceCount: item.pieceCount,
+          sections: item.sections,
           label: item.optionName ?? formatUnitLabel(item.unit ?? "PIECE"), unit: item.optionName ? undefined : item.unit ?? "PIECE",
           price: Number(item.sellingPrice),
           gstRate: item.gstRate,
@@ -934,7 +935,7 @@ export default function QuickBillScreen() {
                           keyboardType="decimal-pad"
                           editable={!locked}
                           value={lines[lineIndex].quantity}
-                          placeholder={item.product.finishId ? "kg" : undefined}
+                          placeholder={isFinishStock(item.product) ? "kg" : undefined}
                           placeholderTextColor="#9CA3AF"
                           onChangeText={(value) => {
                             if (/^\d{0,9}(?:\.\d{0,3})?$/.test(value))
@@ -956,8 +957,8 @@ export default function QuickBillScreen() {
                       </View>
                     </View>
                   </View>
-                  {item.product.finishId ? <PiecesField name={item.product.name} value={item.pieces ?? ""} disabled={locked} onChange={(value) => edit(lineIndex, { pieces: value })} style={{ marginTop: 0 }} /> : null}
-                  {!lineErrors[index] ? <Text style={styles.meta}>Available: {formatQuantity(stock[item.productId] ?? 0, item.product.unit, piecesInStock[item.productId])}</Text> : null}
+                  {isFinishStock(item.product) ? <SectionFields finishId={item.product.finishId!} finishName={item.product.name.replace(/^Aluminium /, "")} products={everyProduct} rows={item.sections ?? []} stock={stock} disabled={locked} onChange={(sections) => edit(lineIndex, { sections })} style={{ marginTop: 0 }} /> : null}
+                  {!lineErrors[index] ? <Text style={styles.meta}>Available: {formatQuantity(stock[item.productId] ?? 0, item.product.unit)}</Text> : null}
                   {lineErrors[index] ? (
                     <Text accessibilityRole="alert" style={styles.error}>
                       {lineErrors[index]}

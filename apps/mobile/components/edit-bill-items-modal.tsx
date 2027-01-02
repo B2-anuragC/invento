@@ -3,13 +3,16 @@ import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, Sc
 import { Ionicons } from '@/components/ui/icon';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChargeGstSwitch } from './charge-gst-switch';
-import { PiecesField } from './pieces-field';
+import { isAluminiumSection, isFinishStock } from '@invento/shared';
+import { BundleFields } from './bundle-fields';
+import { SectionFields } from './section-fields';
 import { TransactionFinanceFields } from './transaction-finance-fields';
 import { formatUnitLabel } from './invento-ui';
-import { appSession, editBillItems, fetchProduct, fetchProducts, fetchReceiptShop, fetchSuppliers, type BusinessDetails, type ProductRecord, type PurchaseRecord, type SaleRecord, type SupplierRecord } from '@/services/api';
+import { lineSectionsError, sectionStock } from '@/services/aluminium';
+import { appSession, editBillItems, fetchInventory, fetchProduct, fetchProducts, fetchReceiptShop, fetchSuppliers, type BusinessDetails, type ProductRecord, type PurchaseRecord, type SaleRecord, type SupplierRecord } from '@/services/api';
 import { addEditLine, billEditInput, billEditPreview, editFormFromBill, editLineKey, linePrice, type EditableBill, type EditForm, type EditLine, type EditProduct } from '@/services/bill-edit';
 import { chargeGstSwitch } from '@/services/gst';
-import { formatMoney } from '@/services/format';
+import { formatMoney, formatQuantity } from '@/services/format';
 import { paymentMethodLabel } from '@/services/payment-methods';
 import { supplierOffersProduct } from '@/services/supplier-catalog';
 import { requestKey } from '@/services/transaction-accounting';
@@ -43,6 +46,9 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
   const insets = useSafeAreaInsets();
   const bill = useMemo(() => editableBill(kind, record), [kind, record]);
   const [form, setForm] = useState<EditForm>(() => editFormFromBill(kind, bill));
+  // Feet in stock per section, and what this bill already took, for the warning on a sale.
+  const [stock, setStock] = useState<Record<string, string | number | undefined>>({});
+  const held = useMemo(() => Object.fromEntries(sectionStock(record.items)), [record]);
   const [products, setProducts] = useState<Record<string, EditProduct>>({});
   const [catalog, setCatalog] = useState<ProductRecord[]>([]);
   const [supplier, setSupplier] = useState<SupplierRecord | undefined>();
@@ -65,19 +71,23 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
     if (!session) return;
     let active = true;
     void (async () => {
-      const [list, shopData, suppliers] = await Promise.all([
+      const [list, shopData, suppliers, inventory] = await Promise.all([
         fetchProducts(session).catch(() => [] as ProductRecord[]),
         fetchReceiptShop(session).catch(() => null),
         sale ? Promise.resolve([] as SupplierRecord[]) : fetchSuppliers(session).catch(() => null),
+        sale ? fetchInventory(session).catch(() => []) : Promise.resolve([]),
       ]);
       const byId: Record<string, EditProduct> = Object.fromEntries(list.map((product) => [product.id, product]));
-      for (const productId of new Set(record.items.map((item) => item.productId))) {
+      for (const productId of new Set(record.items.flatMap((item) => [item.productId, ...(item.sections ?? []).map((row) => row.productId)]))) {
         if (byId[productId]) continue;
         byId[productId] = await fetchProduct(session, productId).catch(() => productFromLine(kind, record, productId));
       }
       if (!active) return;
       setProducts(byId);
-      setCatalog(list.filter((product) => product.status === 'ACTIVE'));
+      // Now that the sections are known, a length that differs from a section's own shows on its row.
+      setForm(editFormFromBill(kind, bill, Object.values(byId)));
+      setStock(Object.fromEntries(inventory.map((row) => [row.productId, row.quantity])));
+      setCatalog(list.filter((product) => product.status === 'ACTIVE' && !isAluminiumSection(product)));
       setShop(shopData);
       if (!sale) {
         const found = suppliers?.find((entry) => entry.id === (record as PurchaseRecord).supplier.id);
@@ -87,7 +97,7 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
       setLoading(false);
     })();
     return () => { active = false; };
-  }, [kind, record, sale]);
+  }, [bill, kind, record, sale]);
 
   const retrySupplier = () => {
     const session = appSession.current;
@@ -114,8 +124,8 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
     const query = search.trim().toLowerCase();
     if (!query) return [];
     // With the supplier unknown, every product is offered rather than none.
-    return catalog.filter((product) => (sale || !supplier || supplierOffersProduct(supplier, product)) && (product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query) || (product.barcode ?? '').toLowerCase().includes(query))).slice(0, 6);
-  }, [catalog, sale, search, supplier]);
+    return catalog.filter((product) => (sale || !supplier || supplierOffersProduct(supplier, product, Object.values(products))) && (product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query) || (product.barcode ?? '').toLowerCase().includes(query))).slice(0, 6);
+  }, [catalog, products, sale, search, supplier]);
 
   const change = (next: Partial<EditForm>) => { setForm((current) => ({ ...current, ...next })); setError(''); };
   const editLine = (index: number, patch: Partial<EditLine>) => change({ lines: form.lines.map((line, i) => (i === index ? { ...line, ...patch } : line)) });
@@ -156,15 +166,15 @@ export function EditBillItemsModal({ kind, record, number, paidMethod, onClose, 
             </View>
             <View style={styles.row}>
               <View style={{ flex: 1, gap: 4 }}>
-                <Text style={styles.label}>Quantity</Text>
-                <TextInput accessibilityLabel={`Quantity of ${product?.name ?? 'item'}`} value={line.quantity} editable={!busy} keyboardType="decimal-pad" onChangeText={(value) => { if (/^\d{0,9}(?:[.,]\d{0,3})?$/.test(value)) editLine(index, { quantity: value.replace(',', '.') }); }} style={[styles.input, tried && lineError ? styles.invalid : null]} />
+                <Text style={styles.label}>{line.bundles ? 'Total of bundles' : 'Quantity'}</Text>
+                {line.bundles ? <Text style={[styles.input, styles.fixed]}>{formatQuantity(line.quantity || 0, 'KG')}</Text> : <TextInput accessibilityLabel={`Quantity of ${product?.name ?? 'item'}`} value={line.quantity} editable={!busy} keyboardType="decimal-pad" onChangeText={(value) => { if (/^\d{0,9}(?:[.,]\d{0,3})?$/.test(value)) editLine(index, { quantity: value.replace(',', '.') }); }} style={[styles.input, tried && lineError ? styles.invalid : null]} />}
               </View>
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={styles.label}>{sale ? 'Price' : 'Cost price'} per {option ? 'option' : formatUnitLabel(line.unit ?? product?.unit ?? 'PIECE', 1)} (₹)</Text>
                 {option ? <Text style={[styles.input, styles.fixed]}>{formatMoney(Number(option.sellingPrice))}</Text> : <TextInput accessibilityLabel={`Price of ${product?.name ?? 'item'}`} value={line.price} editable={!busy} keyboardType="decimal-pad" onChangeText={(value) => { if (/^\d{0,10}(?:[.,]\d{0,2})?$/.test(value)) editLine(index, { price: value.replace(',', '.') }); }} style={[styles.input, tried && lineError ? styles.invalid : null]} />}
               </View>
             </View>
-            {product?.finishId ? <PiecesField name={product.name} value={line.pieces ?? ''} disabled={busy} onChange={(value) => editLine(index, { pieces: value === '' && record.items.some((item) => item.productId === line.productId && item.pieceCount == null) ? undefined : value })} style={{ marginTop: 0 }} /> : null}
+            {isFinishStock(product) && !sale ? <BundleFields finishId={product.finishId!} finishName={product.name.replace(/^Aluminium /, '')} products={Object.values(products)} quantity={line.quantity} sections={line.sections} bundles={line.bundles} disabled={busy} onChange={(next) => editLine(index, next)} showErrors={tried} style={{ marginTop: 0 }} /> : isFinishStock(product) ? <SectionFields finishId={product.finishId!} finishName={product.name.replace(/^Aluminium /, '')} products={Object.values(products)} rows={line.sections ?? []} stock={stock} held={held} disabled={busy} onChange={(sections) => editLine(index, { sections })} error={tried ? lineSectionsError(product, line.sections) : undefined} style={{ marginTop: 0 }} /> : null}
             {option ? <Text style={styles.meta}>Selling options are charged at their current price.</Text> : null}
             {lineError && (tried || line.quantity !== '') ? <Text style={styles.error}>{lineError}</Text> : null}
           </View>;

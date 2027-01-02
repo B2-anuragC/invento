@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SaleBillScan, SaleScanLine } from '@invento/shared';
-import { assignProduct, blankReviewLine, blockingLines, boxLayout, initialReviewLines, learnedAliasesFrom, linesNeeding, moveRegion, nextOf, resizeRegion, productChoices, rematchUnpicked, reviewLayout, reviewLineError, reviewStatus, rowAction, suggestSku, toQuickLines, type ReviewLine } from './bill-scan';
+import { assignProduct, blankReviewLine, blockingLines, boxLayout, initialReviewLines, learnedAliasesFrom, linesNeeding, moveRegion, nextOf, resizeRegion, productChoices, rematchUnpicked, reviewLayout, reviewLineError, reviewStatus, rowAction, suggestSku, toQuickLines, withFinishWeights, type ReviewLine } from './bill-scan';
 
 const products = [
   { id: 'rice', name: 'Rice', sku: 'RICE-1', unit: 'KG', sellingPrice: '50', status: 'ACTIVE', sellingOptions: [{ id: 'rice-bag', unit: 'BOX', sellingPrice: '1200' }] },
@@ -115,50 +115,53 @@ describe('rematchUnpicked', () => {
 describe('the review list', () => {
   const shop = [
     ...products,
-    { id: 'top-s', name: '3 Track Top Silver', sku: 'TT-S', unit: 'KG', sellingPrice: '280', status: 'ACTIVE', finishId: 'silver', section: '3 Track Top' },
-    { id: 'bot-s', name: '3 Track Bottom Silver', sku: 'TB-S', unit: 'KG', sellingPrice: '280', status: 'ACTIVE', finishId: 'silver', section: '3 Track Bottom' },
-    { id: 'lock-c', name: 'Interlock Color', sku: 'IL-C', unit: 'KG', sellingPrice: '320', status: 'ACTIVE', finishId: 'color', section: 'Interlock' },
+    { id: 'top-s', name: '3 Track Top Silver', sku: 'TT-S', unit: 'FOOT', sellingPrice: '0', status: 'ACTIVE', finishId: 'silver', section: '3 Track Top' },
+    { id: 'bot-s', name: '3 Track Bottom Silver', sku: 'TB-S', unit: 'FOOT', sellingPrice: '0', status: 'ACTIVE', finishId: 'silver', section: '3 Track Bottom' },
+    { id: 'lock-c', name: 'Interlock Color', sku: 'IL-C', unit: 'FOOT', sellingPrice: '0', status: 'ACTIVE', finishId: 'color', section: 'Interlock' },
+    { id: 'kg-s', name: 'Aluminium Silver', sku: 'ALU-KG-SILVER', unit: 'KG', sellingPrice: '280', status: 'ACTIVE', finishId: 'silver', section: null },
+    { id: 'kg-c', name: 'Aluminium Color', sku: 'ALU-KG-COLOR', unit: 'KG', sellingPrice: '320', status: 'ACTIVE', finishId: 'color', section: null },
   ];
+  const cut = (id: string, productId: string, pieces: string, feet = '', extra: Partial<ReviewLine> = {}) => line(id, productId, '', '', { section: true, pieces, feet, ...extra });
   const finishes = [{ id: 'silver', name: 'Silver' }, { id: 'color', name: 'Color' }, { id: 'wooden', name: 'Wooden' }];
   const line = (id: string, productId: string | null, quantity: string, price: string, extra: Partial<ReviewLine> = {}): ReviewLine => ({ id, scanned: scanned({ id, confidence: 0.99, match: null }), included: true, productId, quantity, price, confirmed: false, ...extra });
   const bill = [
-    line('1', 'top-s', '12.4', '280.00'),
+    cut('1', 'top-s', '12'),
     line('2', 'eggs', '3', '7.00', { scanned: scanned({ id: '2', confidence: 0.8 }) }),
-    line('3', 'lock-c', '6.2', '320.00'),
-    line('4', 'bot-s', '10.4', '280.00'),
+    line('3', 'kg-s', '22.8', '280.00'),
+    cut('4', 'bot-s', '8', '5'),
     line('5', null, '20', '85.00'),
+    line('6', 'kg-c', '6.2', '320.00'),
+    cut('7', 'lock-c', '', '6'),
   ];
 
-  it('puts each finish in its own group, in the shop order, and leaves the rest in bill order', () => {
+  it('puts each finish in its own group, weight first, in the shop order, and leaves the rest in bill order', () => {
     const { groups, rest } = reviewLayout(bill, shop, finishes);
-    expect(groups.map((group) => [group.name, group.lines.map((entry) => entry.id)])).toEqual([['Silver', ['1', '4']], ['Color', ['3']]]);
-    expect(groups[0]).toMatchObject({ sections: 2, rate: '280.00', action: 'done' });
-    expect(groups[0].kg).toBeCloseTo(22.8);
+    expect(groups.map((group) => [group.name, group.lines.map((entry) => entry.id)])).toEqual([['Silver', ['3', '1', '4']], ['Color', ['6', '7']]]);
+    expect(groups[0]).toMatchObject({ sections: 2, kg: 22.8, rate: '280.00', action: 'done' });
     expect(groups[0].amount).toBeCloseTo(6384);
     expect(rest.map((entry) => entry.id)).toEqual(['2', '5']);
   });
 
-  it('totals only kept sections, shows no single rate when they differ, and takes the most urgent colour', () => {
-    const changed = bill.map((entry) => (entry.id === '4' ? { ...entry, price: '290.00', scanned: scanned({ id: '4', confidence: 0.8 }) } : entry));
-    const [silver] = reviewLayout(changed, shop, finishes).groups;
-    expect(silver).toMatchObject({ rate: null, action: 'ok' });
+  it('counts only kept sections and takes the most urgent colour', () => {
     const removed = bill.map((entry) => (entry.id === '4' ? { ...entry, included: false } : entry));
-    expect(reviewLayout(removed, shop, finishes).groups[0]).toMatchObject({ sections: 1, rate: '280.00' });
-    const broken = bill.map((entry) => (entry.id === '1' ? { ...entry, quantity: '' } : entry));
-    expect(reviewLayout(broken, shop, finishes).groups[0].action).toBe('choose');
+    expect(reviewLayout(removed, shop, finishes).groups[0]).toMatchObject({ sections: 1, kg: 22.8 });
+    const unsure = bill.map((entry) => (entry.id === '4' ? { ...entry, scanned: scanned({ id: '4', confidence: 0.8 }) } : entry));
+    expect(reviewLayout(unsure, shop, finishes).groups[0].action).toBe('ok');
+    const unweighed = bill.map((entry) => (entry.id === '3' ? { ...entry, quantity: '' } : entry));
+    expect(reviewLayout(unweighed, shop, finishes).groups[0].action).toBe('choose');
   });
 
   it('says what the button on each row does', () => {
     expect(rowAction(bill[0], shop[3])).toBe('done');
     expect(rowAction(bill[1], shop[1])).toBe('ok');
     expect(rowAction(bill[4], undefined)).toBe('choose');
-    expect(rowAction({ ...bill[0], quantity: '0' }, shop[3])).toBe('fix');
+    expect(rowAction({ ...bill[0], feet: 'x' }, shop[3])).toBe('fix');
     expect(rowAction({ ...bill[4], included: false }, undefined)).toBe('undo');
   });
 
   it('counts what is left and steps through it', () => {
     expect(linesNeeding(bill, shop)).toEqual({ check: ['2'], fix: ['5'], choosing: true });
-    expect(linesNeeding([{ ...bill[0], price: '' }], shop).choosing).toBe(false);
+    expect(linesNeeding([{ ...bill[2], price: '' }], shop).choosing).toBe(false);
     expect(nextOf(['a', 'b'], null)).toBe('a');
     expect(nextOf(['a', 'b'], 'a')).toBe('b');
     expect(nextOf(['a', 'b'], 'b')).toBe('a');
@@ -175,10 +178,38 @@ describe('the review list', () => {
     expect(learnedAliasesFrom([{ ...chosen, quantity: '2' }])).toEqual([]);
   });
 
-  it('carries typed pieces to the bill and adds them when lines merge', () => {
-    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' })])).toEqual([{ productId: 'top-s', quantity: '12.4', price: '280.00', pieces: '3' }]);
-    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' }), line('2', 'top-s', '1.6', '280', { pieces: '1' })])).toEqual([{ productId: 'top-s', quantity: '14', price: '280.00', pieces: '4' }]);
-    expect(toQuickLines([line('1', 'top-s', '12.4', '280', { pieces: '3' }), line('2', 'top-s', '1.6', '280')])).toEqual([{ productId: 'top-s', quantity: '14', price: '280.00' }]);
+  it('puts the sections under the weight of their finish on the bill', () => {
+    expect(toQuickLines(bill.filter((entry) => entry.productId), shop)).toEqual([
+      { productId: 'eggs', quantity: '3', price: '7.00' },
+      { productId: 'kg-s', quantity: '22.8', price: '280.00', sections: [{ productId: 'top-s', pieces: '12', feet: '' }, { productId: 'bot-s', pieces: '8', feet: '5' }] },
+      { productId: 'kg-c', quantity: '6.2', price: '320.00', sections: [{ productId: 'lock-c', pieces: '', feet: '6' }] },
+    ]);
+    // The same section written twice is added up; a finish whose weight was removed waits for its kg.
+    expect(toQuickLines([cut('1', 'top-s', '3', '2'), cut('2', 'top-s', '1', '4.5')], shop)).toEqual([{ productId: 'kg-s', quantity: '', price: '280.00', sections: [{ productId: 'top-s', pieces: '4', feet: '6.5' }] }]);
+  });
+
+  const read = (id: string, productId: string, extra: Partial<SaleScanLine>) => scanned({ id, quantity: null, unit: null, rate: null, amount: null, match: { productId, source: 'ai' }, ...extra });
+
+  it('never takes pieces or feet as a weight', () => {
+    const lines = initialReviewLines(scan([read('a', 'kg-s', { quantity: '82.5', unit: 'KG', rate: '285' }), read('b', 'top-s', { pieces: 8, feet: '5' }), read('c', 'bot-s', { quantity: '4', unit: 'PIECE' }), read('d', 'top-s', { quantity: '6', unit: 'FOOT' }), read('e', 'bot-s', { quantity: '3' })]), shop);
+    expect(lines.map((entry) => [entry.quantity, entry.price, entry.pieces, entry.feet])).toEqual([['82.5', '285.00', undefined, undefined], ['', '', '8', '5'], ['', '', '4', ''], ['', '', '', '6'], ['', '', '3', '']]);
+    expect(lines.map((entry) => rowAction(entry, shop.find((product) => product.id === entry.productId)))).toEqual(['done', 'done', 'done', 'done', 'done']);
+    // "Silver 4 pcs" has no weight yet.
+    expect(assignProduct(blankReviewLine('x'), shop[6]).quantity).toBe('');
+    expect(initialReviewLines(scan([read('a', 'kg-s', { quantity: '4', unit: 'PIECE' })]), shop)[0].quantity).toBe('');
+  });
+
+  it('adds up the weights written beside the sections into one line for the finish', () => {
+    const lines = initialReviewLines(scan([read('a', 'top-s', { quantity: '12.4', unit: 'KG', rate: '280', pieces: 3 }), read('b', 'bot-s', { quantity: '10.4', unit: 'KG', rate: '280' })]), shop);
+    expect(lines.map((entry) => [entry.productId, entry.quantity, entry.price])).toEqual([['kg-s', '22.8', '280.00'], ['top-s', '', ''], ['bot-s', '', '']]);
+    expect(rowAction(lines[0], shop[6])).toBe('done');
+    // One without a weight, or a different rate: the sum is shown for a check.
+    const partly = initialReviewLines(scan([read('a', 'top-s', { quantity: '12.4', unit: 'KG', rate: '280' }), read('b', 'bot-s', { pieces: 2 })]), shop);
+    expect(rowAction(partly[0], shop[6])).toBe('ok');
+    const none = initialReviewLines(scan([read('b', 'bot-s', { pieces: 2 })]), shop);
+    expect(reviewLineError(none[0], shop[6])).toBe('Enter the total weight in kg.');
+    // The added line goes when its last section becomes another product.
+    expect(withFinishWeights([none[0], assignProduct(none[1], shop[1])], shop).map((entry) => entry.productId)).toEqual(['eggs']);
   });
 });
 

@@ -14,7 +14,7 @@ const thousandths = (value: number) => Math.round(value * 1000) / 1000;
  * Warning on the product page when stock is out or below the minimum level, using the same
  * thresholds as the catalog badge. Null when stock is fine.
  */
-export function stockWarning(quantity: number, minimumStock: number, unit: string): StockWarning | null {
+export function stockWarning(quantity: number, minimumStock: number, unit: string, show = (value: number) => formatQuantity(value, unit)): StockWarning | null {
   const badge = stockBadge(quantity, minimumStock);
   if (badge.tone === 'out') {
     return { tone: 'out', title: 'Out of stock', message: 'Nothing is left to sell. Record a purchase or adjust stock to add more.' };
@@ -23,7 +23,7 @@ export function stockWarning(quantity: number, minimumStock: number, unit: strin
     return {
       tone: 'low',
       title: 'Low stock',
-      message: `Below the minimum level of ${formatQuantity(minimumStock, unit)}. Add ${formatQuantity(thousandths(minimumStock - quantity), unit)} to reach it.`,
+      message: `Below the minimum level of ${show(minimumStock)}. Add ${show(thousandths(minimumStock - quantity))} to reach it.`,
     };
   }
   return null;

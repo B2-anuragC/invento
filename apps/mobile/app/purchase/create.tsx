@@ -17,8 +17,10 @@ import { ApiError } from '@/services/api';
 import { TransactionReceipt, type ReceiptData } from '@/components/transaction-receipt';
 import { savedLineKey } from '@/services/bill-lines';
 import { TransactionSaveNotice } from '@/components/transaction-save-notice';
-import { PiecesField } from '@/components/pieces-field';
-import { linePieces, pieceStock, linePiecesError } from '@/services/aluminium';
+import { isFinishStock } from '@invento/shared';
+import { BundleFields } from '@/components/bundle-fields';
+import { SectionLines } from '@/components/section-lines';
+import { billableProducts, typedWeighed, weighedError, weighedInput, type BundleDraft, type SectionDraft } from '@/services/aluminium';
 import { FormError } from '@/components/form-error';
 import { transactionSaveLabel } from '@/services/save-label';
 import { receiveMeasurement } from '@/services/measurement-handoff';
@@ -51,13 +53,17 @@ export default function CreatePurchaseScreen() {
   const { can } = usePermissions();
   const params = useLocalSearchParams<RouteParams>();
   const initialSupplierId = paramValue(params.supplierId);
-  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [everyProduct, setProducts] = useState<ProductRecord[]>([]);
+  // Sections are named under their finish, so the lists offer only what is billed.
+  const products = useMemo(() => billableProducts(everyProduct), [everyProduct]);
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
   const [stock, setStock] = useState<Record<string, number>>({});
-  const [piecesInStock, setPiecesInStock] = useState<Record<string, number | null>>({});
   const [quantities, setQuantities] = useState<Record<string, string>>({});
-  /** Pieces typed for aluminium sections. */
-  const [pieces, setPieces] = useState<Record<string, string>>({});
+  /** Sections typed under aluminium finishes. */
+  const [sections, setSections] = useState<Record<string, SectionDraft[]>>({});
+  /** Instead of sections, for finishes that came in more than one bundle; the quantity is then their total kg. */
+  const [bundles, setBundles] = useState<Record<string, BundleDraft[]>>({});
+  const weighed = (id: string) => ({ sections: sections[id], bundles: bundles[id] });
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [supplierId, setSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
@@ -121,7 +127,6 @@ export default function CreatePurchaseScreen() {
           setSupplierId(initialSupplierId);
           setShowSupplierPicker(false);
         }
-        setPiecesInStock(pieceStock(inventoryData));
         setStock(inventoryData.reduce<Record<string, number>>((balances, item) => {
           balances[item.productId] = Number(item.quantity);
           return balances;
@@ -151,12 +156,12 @@ export default function CreatePurchaseScreen() {
     const query = productSearch.trim().toLowerCase();
     const supplier = suppliers.find((entry) => entry.id === supplierId);
     return products.filter((product) =>
-      supplierOffersProduct(supplier, product) &&
+      supplierOffersProduct(supplier, product, everyProduct) &&
       (category === 'All' || product.category === category) &&
       (!query || product.name.toLowerCase().includes(query) || product.sku.toLowerCase().includes(query) ||
         (product.barcode ?? '').toLowerCase().includes(query) || product.category?.toLowerCase().includes(query)),
     );
-  }, [category, productSearch, products, suppliers, supplierId]);
+  }, [category, productSearch, products, everyProduct, suppliers, supplierId]);
 
   const purchaseItems = useMemo(
     () => products.flatMap((product) => {
@@ -183,8 +188,8 @@ export default function CreatePurchaseScreen() {
     });
     return () => subscription.remove();
   }, [hasChanges, receiptVisible]);
-  const linesValid = purchaseItems.every((item) => supplierOffersProduct(selectedSupplier, item.product) && item.quantity > 0 && item.price > 0 &&
-    !(item.product.unit === 'PIECE' && !Number.isInteger(item.quantity)) && !linePiecesError(item.product, pieces[item.product.id]));
+  const linesValid = purchaseItems.every((item) => supplierOffersProduct(selectedSupplier, item.product, everyProduct) && item.quantity > 0 && item.price > 0 &&
+    !(item.product.unit === 'PIECE' && !Number.isInteger(item.quantity)) && !weighedError(item.product, weighed(item.product.id)));
 
   useEffect(() => {
     if (loading || draftReady || !appSession.current) return;
@@ -199,9 +204,10 @@ export default function CreatePurchaseScreen() {
     const available = new Set(products.map((product) => product.id));
     // The same rule as choosing a supplier: items it doesn't supply are taken off, and the person is told.
     const supplier = suppliers.find((entry) => entry.id === draft.contactId);
-    const { kept, removed } = linesFromSupplier(Object.fromEntries(Object.entries(draft.quantities).filter(([id]) => available.has(id))), products, supplier);
+    const { kept, removed } = linesFromSupplier(Object.fromEntries(Object.entries(draft.quantities).filter(([id]) => available.has(id))), everyProduct, supplier);
     setQuantities(kept);
-    setPieces(draft.pieces ?? {});
+    const keep = <T,>(typed: Record<string, T> | undefined) => Object.fromEntries(Object.entries(typed ?? {}).filter(([id]) => kept[id] !== undefined));
+    setSections(keep(draft.sections)); setBundles(keep(draft.bundles));
     setSupplierNotice(removedBySupplierNotice(removed, supplier?.name));
     setAttachment(draft.attachment); setPrices(editedPricesFromDraft(draft, products, (product) => Number(product.purchasePrice ?? 0))); setSupplierId(draft.contactId); setShowSupplierPicker(!draft.contactId); setStep(draft.step);
     setPaymentMode(draft.paymentMode); setChargeGst(draft.chargeGst === true); setPaidInput(draft.paidInput); setDueDate(draft.dueDate); setPaymentMethod(draft.paymentMethod as string); setSaveRequestId(draft.requestId); setSaveOutcome(draft.outcome);
@@ -226,12 +232,12 @@ export default function CreatePurchaseScreen() {
   useEffect(() => {
     const session = appSession.current;
     if (!session || !draftReady || draftCandidate || loading || saving || receiptVisible || !(Object.keys(quantities).length || supplierId || attachment)) return;
-    const draft: TransactionDraft = { version: 1, kind: 'purchase', requestId: saveRequestId, updatedAt: new Date().toISOString(), contactId: supplierId, contactName: selectedSupplier?.name ?? '', quantities, ...(Object.keys(pieces).length ? { pieces } : {}), prices, editedPricesOnly: true, attachment, invoiceNumber, chargeGst, ...(purchaseDay && purchaseDay !== dateKey(new Date()) ? { billDay: purchaseDay } : {}), paymentMode, paidInput, dueDate, paymentMethod, step, outcome: saveOutcome };
+    const draft: TransactionDraft = { version: 1, kind: 'purchase', requestId: saveRequestId, updatedAt: new Date().toISOString(), contactId: supplierId, contactName: selectedSupplier?.name ?? '', quantities, ...(Object.keys(sections).length ? { sections } : {}), ...(Object.keys(bundles).length ? { bundles } : {}), prices, editedPricesOnly: true, attachment, invoiceNumber, chargeGst, ...(purchaseDay && purchaseDay !== dateKey(new Date()) ? { billDay: purchaseDay } : {}), paymentMode, paidInput, dueDate, paymentMethod, step, outcome: saveOutcome };
     pendingDraft.current = draft;
     // Debounced: typing writes once it pauses; leaving the screen flushes the last draft below.
     const timer = setTimeout(flushDraft, 350);
     return () => clearTimeout(timer);
-  }, [attachment, draftReady, draftCandidate, loading, saving, receiptVisible, quantities, pieces, prices, invoiceNumber, supplierId, selectedSupplier?.name, chargeGst, purchaseDay, paymentMode, paidInput, dueDate, paymentMethod, step, saveRequestId, saveOutcome]);
+  }, [attachment, draftReady, draftCandidate, loading, saving, receiptVisible, quantities, sections, bundles, prices, invoiceNumber, supplierId, selectedSupplier?.name, chargeGst, purchaseDay, paymentMode, paidInput, dueDate, paymentMethod, step, saveRequestId, saveOutcome]);
   // Flush once, when the screen closes.
   useEffect(() => () => flushDraft(), []);
 
@@ -264,10 +270,17 @@ export default function CreatePurchaseScreen() {
     if (error) setError('');
   };
 
+  /** What is typed under an aluminium line: sections, bundles, or nothing when the line goes. */
+  const setWeighed = (productId: string, next: { sections?: SectionDraft[]; bundles?: BundleDraft[] }) => {
+    const put = <T,>(value: T | undefined) => (current: Record<string, T>) => { const { [productId]: _old, ...rest } = current; return value === undefined ? rest : { ...rest, [productId]: value }; };
+    setSections(put(next.sections)); setBundles(put(next.bundles));
+  };
+
   const selectSupplier = (supplier: SupplierRecord) => {
     setSupplierId(supplier.id);
-    const { kept, removed } = linesFromSupplier(quantities, products, supplier);
+    const { kept, removed } = linesFromSupplier(quantities, everyProduct, supplier);
     setQuantities(kept);
+    for (const id of Object.keys(quantities)) if (kept[id] === undefined) setWeighed(id, {});
     setSupplierNotice(removedBySupplierNotice(removed, supplier.name));
     setCategory('All'); setShowSupplierPicker(false);
   };
@@ -296,12 +309,12 @@ export default function CreatePurchaseScreen() {
       if (Object.prototype.hasOwnProperty.call(current, product.id)) {
         const next = { ...current };
         delete next[product.id];
-        setPieces((typed) => { if (typed[product.id] === undefined) return typed; const rest = { ...typed }; delete rest[product.id]; return rest; });
         return next;
       }
-      // A section is weighed: its kg is typed, not assumed.
-      return { ...current, [product.id]: product.finishId ? '' : '1' };
+      // Aluminium is weighed: its kg is typed, not assumed.
+      return { ...current, [product.id]: isFinishStock(product) ? '' : '1' };
     });
+    setWeighed(product.id, {});
     if (error) setError('');
   };
 
@@ -346,7 +359,7 @@ export default function CreatePurchaseScreen() {
         items: purchaseItems.map(({ product, quantity, price }) => ({
           productId: product.id,
           quantity: String(quantity),
-          ...linePieces(product, pieces[product.id]),
+          ...weighedInput(product, weighed(product.id)),
           purchasePrice: price.toFixed(2),
         })),
       });
@@ -354,9 +367,8 @@ export default function CreatePurchaseScreen() {
       await clearDraft(session, 'purchase').catch(() => setDraftStorageError('Transaction saved, but the draft could not be cleared. Check Activity before restoring it.'));
       const refreshedInventory = await fetchInventory(session).catch(() => null);
       if (refreshedInventory) savedBalancesForNext.current = Object.fromEntries(refreshedInventory.map((item) => [item.productId, Number(item.quantity)]));
-      if (refreshedInventory) setPiecesInStock(pieceStock(refreshedInventory));
       const savedBalances = refreshedInventory ? new Map(refreshedInventory.map((item) => [item.productId, Number(item.quantity)])) : null;
-      setReceiptData({ syncState: savedPurchase.syncState, syncError: savedPurchase.syncError, attachment: savedPurchase.attachment, id: savedPurchase.id, kind: 'purchase', date: savedPurchase.purchaseDate, invoice: savedPurchase.invoiceNumber, chargeGst: savedPurchase.chargeGst, documentNumber: savedPurchase.documentNumber, contact: savedPurchase.supplier.name, contactPhone: savedPurchase.supplier.phone, contactAddress: savedPurchase.supplier.address, total: savedPurchase.total, subtotal: savedPurchase.subtotal, taxTotal: savedPurchase.taxTotal, amountPaid: savedPurchase.amountPaid, dueDate: savedPurchase.dueDate, payments: savedPurchase.payments,  items: savedPurchase.items.map((item) => ({ id: item.id, lineKey: savedLineKey('purchase', item), name: products.find((product) => product.id === item.productId)?.name ?? 'Product', sku: products.find((product) => product.id === item.productId)?.sku, quantity: Number(item.quantity), pieceCount: item.pieceCount, label: formatUnitLabel(products.find((product) => product.id === item.productId)?.unit ?? 'PIECE'), unit: products.find((product) => product.id === item.productId)?.unit ?? 'PIECE', price: item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, stockUnit: products.find((product) => product.id === item.productId)?.unit, stockAfter: savedBalances?.get(item.productId) })) });
+      setReceiptData({ syncState: savedPurchase.syncState, syncError: savedPurchase.syncError, attachment: savedPurchase.attachment, id: savedPurchase.id, kind: 'purchase', date: savedPurchase.purchaseDate, invoice: savedPurchase.invoiceNumber, chargeGst: savedPurchase.chargeGst, documentNumber: savedPurchase.documentNumber, contact: savedPurchase.supplier.name, contactPhone: savedPurchase.supplier.phone, contactAddress: savedPurchase.supplier.address, total: savedPurchase.total, subtotal: savedPurchase.subtotal, taxTotal: savedPurchase.taxTotal, amountPaid: savedPurchase.amountPaid, dueDate: savedPurchase.dueDate, payments: savedPurchase.payments,  items: savedPurchase.items.map((item) => ({ id: item.id, lineKey: savedLineKey('purchase', item), name: products.find((product) => product.id === item.productId)?.name ?? 'Product', sku: products.find((product) => product.id === item.productId)?.sku, quantity: Number(item.quantity), sections: item.sections, bundles: item.bundles, label: formatUnitLabel(products.find((product) => product.id === item.productId)?.unit ?? 'PIECE'), unit: products.find((product) => product.id === item.productId)?.unit ?? 'PIECE', price: item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, stockUnit: products.find((product) => product.id === item.productId)?.unit, stockAfter: savedBalances?.get(item.productId) })) });
       setReceiptVisible(true);
     } catch (saveError: unknown) {
       setSaveOutcome(saveError instanceof ApiError && saveError.status >= 400 && saveError.status < 500 && saveError.status !== 408 ? 'rejected' : 'unknown');
@@ -486,7 +498,7 @@ export default function CreatePurchaseScreen() {
                     </View>
                     <View style={styles.productFacts}>
                       <View style={styles.stockFact}>
-                        <Text style={styles.stockValue}>{formatQuantity(stock[product.id] ?? 0, product.unit, piecesInStock[product.id])}</Text>
+                        <Text style={styles.stockValue}>{formatQuantity(stock[product.id] ?? 0, product.unit)}</Text>
                         <Text style={styles.factLabel}>Current stock</Text>
                       </View>
                       <View style={styles.priceFact}>
@@ -494,7 +506,7 @@ export default function CreatePurchaseScreen() {
                         <Text style={styles.priceValue}>{product.purchasePrice == null ? HIDDEN_COST : formatMoney(Number(product.purchasePrice))}</Text>
                       </View>
                     </View>
-                    {selected ? <Text style={styles.addedText}>{product.finishId && !quantity ? 'Added · enter kg and pieces next' : `Added · ${formatQuantity(quantity, product.unit)}`}</Text> : null}
+                    {selected ? <Text style={styles.addedText}>{isFinishStock(product) && !quantity ? 'Added · enter kg and sections next' : `Added · ${formatQuantity(quantity, product.unit)}`}</Text> : null}
                   </Pressable>
                 );
               })}
@@ -513,28 +525,28 @@ export default function CreatePurchaseScreen() {
               {purchaseItems.map(({ product, quantity, price }) => {
                 const invalidPrice = price <= 0;
                 const invalidQuantity = quantity <= 0 || (product.unit === 'PIECE' && !Number.isInteger(quantity));
-                const piecesProblem = linePiecesError(product, pieces[product.id]);
-                const notSupplied = !supplierOffersProduct(selectedSupplier, product);
+                const sectionsProblem = weighedError(product, weighed(product.id));
+                const notSupplied = !supplierOffersProduct(selectedSupplier, product, everyProduct);
                 return (
-                  <View key={product.id} style={[styles.quantityCard, (invalidPrice || invalidQuantity || piecesProblem || notSupplied) && styles.quantityCardInvalid]}>
+                  <View key={product.id} style={[styles.quantityCard, (invalidPrice || invalidQuantity || sectionsProblem || notSupplied) && styles.quantityCardInvalid]}>
                     <View style={styles.productTop}>
                       <View style={styles.productCopy}>
                         <Text style={styles.productName}>{product.name}</Text>
-                        <Text style={styles.productMeta}>{product.sku} · Stock {formatQuantity(stock[product.id] ?? 0, product.unit, piecesInStock[product.id])}</Text>
+                        <Text style={styles.productMeta}>{product.sku} · Stock {formatQuantity(stock[product.id] ?? 0, product.unit)}</Text>
                       </View>
                       <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${product.name}`} hitSlop={12} onPress={() => toggleProduct(product)}><Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={styles.removeText}>×</Text></Pressable>
                     </View>
                     <View style={styles.inputRow}>
                       <View style={styles.field}>
-                        <Text style={styles.fieldLabel}>Quantity · {formatUnitLabel(product.unit)}</Text>
-                        <TextInput accessibilityLabel={`${product.name} received quantity`} value={quantities[product.id] ?? ''} onChangeText={(value) => changeQuantity(product.id, value)} keyboardType="decimal-pad" style={styles.numberInput} />
+                        <Text style={styles.fieldLabel}>{bundles[product.id] ? 'Total of bundles' : isFinishStock(product) ? 'Weight · kg' : `Quantity · ${formatUnitLabel(product.unit)}`}</Text>
+                        {bundles[product.id] ? <Text style={[styles.numberInput, { paddingVertical: 12, backgroundColor: '#F0F2F1' }]}>{formatQuantity(quantity, 'KG')}</Text> : <TextInput accessibilityLabel={`${product.name} received quantity`} value={quantities[product.id] ?? ''} onChangeText={(value) => changeQuantity(product.id, value)} keyboardType="decimal-pad" style={styles.numberInput} />}
                       </View>
                       <View style={styles.field}>
                         <Text style={styles.fieldLabel}>Buy rate / {formatUnitLabel(product.unit)}{chargeGst ? ' · before GST' : ''}</Text>
                         <TextInput accessibilityLabel={`${product.name} purchase price`} value={prices[product.id] ?? (product.purchasePrice == null ? '' : String(product.purchasePrice))} onChangeText={(value) => changePrice(product.id, value)} placeholder="0.00" keyboardType="decimal-pad" style={styles.numberInput} />
                       </View>
                     </View>
-                    {product.finishId ? <PiecesField name={product.name} value={pieces[product.id] ?? ''} onChange={(value) => { setPieces((current) => ({ ...current, [product.id]: value })); if (error) setError(''); }} error={piecesProblem} /> : null}
+                    {isFinishStock(product) ? <BundleFields finishId={product.finishId!} finishName={product.name.replace(/^Aluminium /, '')} products={everyProduct} quantity={quantities[product.id] ?? ''} sections={sections[product.id]} bundles={bundles[product.id]} onChange={({ quantity: kg, ...typed }) => { setQuantities((current) => ({ ...current, [product.id]: kg })); setWeighed(product.id, typed); if (error) setError(''); }} showErrors /> : null}
                     {invalidQuantity ? <Text style={styles.invalidText}>{quantity <= 0 ? 'Enter a quantity greater than zero.' : 'Enter a whole number of pieces.'}</Text> : null}
                     {invalidPrice ? <Text style={styles.invalidText}>Enter a valid purchase price.</Text> : null}
                     {notSupplied ? <Text style={styles.invalidText}>{selectedSupplier ? NOT_FROM_SUPPLIER : 'Choose a supplier for this purchase.'}</Text> : null}
@@ -571,10 +583,11 @@ export default function CreatePurchaseScreen() {
                   <Text style={styles.productName}>{product.name}</Text>
                   <Text style={styles.productMeta}>{product.sku}</Text>
                   <View style={styles.reviewLine}>
-                    <Text style={styles.reviewQuantity}>{formatQuantity(quantity, product.unit, product.finishId ? Number(pieces[product.id] ?? 0) : null)} × {formatMoney(price)} / {formatUnitLabel(product.unit)}</Text>
+                    <Text style={styles.reviewQuantity}>{formatQuantity(quantity, product.unit)} × {formatMoney(price)} / {formatUnitLabel(product.unit)}</Text>
                     <Text style={styles.reviewTotal}>{formatMoney(quantity * price)}</Text>
                   </View>
-                  <Text style={styles.projectedStock}>Stock after saving: {formatQuantity((stock[product.id] ?? 0) + quantity, product.unit, product.finishId ? (piecesInStock[product.id] ?? 0) + Number(pieces[product.id] ?? 0) : null)}</Text>
+                  <SectionLines {...typedWeighed(weighed(product.id), everyProduct)} />
+                  <Text style={styles.projectedStock}>Stock after saving: {formatQuantity((stock[product.id] ?? 0) + quantity, product.unit)}</Text>
                 </View>
               ))}
               <View style={styles.invoiceCard}>
@@ -606,7 +619,7 @@ export default function CreatePurchaseScreen() {
         </View>
         </KeyboardAvoidingView>
         <Modal statusBarTranslucent visible={receiptVisible} animationType="slide" onRequestClose={() => { setReceiptVisible(false); router.back(); }}>
-          {receiptData ? <TransactionReceipt inModal data={receiptData} onBack={() => { setReceiptVisible(false); router.back(); }} onView={() => { setReceiptVisible(false); router.replace(`/purchase/${receiptData.id}`); }} onNew={() => { discardDraftWrites.current = false; setReceiptVisible(false); router.replace(`/purchase/create`); setQuantities({}); setAttachment(undefined); setStep(1); setReceiptData(null); setSaveOutcome(null); setSaveRequestId(requestKey()); setPaymentMode('credit'); setChargeGst(false); setPaidInput(''); setDueDate(''); setPurchaseDay(dateKey(new Date())); setSupplierId(''); setSupplierCategories([]); setSupplierProductIds([]); setInvoiceNumber(''); setShowSupplierPicker(true); if (savedBalancesForNext.current) setStock(savedBalancesForNext.current); }} /> : null}
+          {receiptData ? <TransactionReceipt inModal data={receiptData} onBack={() => { setReceiptVisible(false); router.back(); }} onView={() => { setReceiptVisible(false); router.replace(`/purchase/${receiptData.id}`); }} onNew={() => { discardDraftWrites.current = false; setReceiptVisible(false); router.replace(`/purchase/create`); setQuantities({}); setSections({}); setBundles({}); setAttachment(undefined); setStep(1); setReceiptData(null); setSaveOutcome(null); setSaveRequestId(requestKey()); setPaymentMode('credit'); setChargeGst(false); setPaidInput(''); setDueDate(''); setPurchaseDay(dateKey(new Date())); setSupplierId(''); setSupplierCategories([]); setSupplierProductIds([]); setInvoiceNumber(''); setShowSupplierPicker(true); if (savedBalancesForNext.current) setStock(savedBalancesForNext.current); }} /> : null}
         </Modal>
         <ConfirmationDialog
           visible={leaveConfirm}

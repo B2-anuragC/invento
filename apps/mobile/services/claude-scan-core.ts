@@ -30,12 +30,13 @@ export const CLAUDE_READING_SCHEMA = {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['text', 'name', 'quantity', 'unit', 'rate', 'amount', 'box', 'readConfidence', 'catalogIndex', 'catalogConfidence'],
+        required: ['text', 'name', 'quantity', 'unit', 'rate', 'amount', 'pieces', 'feet', 'box', 'readConfidence', 'catalogIndex', 'catalogConfidence'],
         properties: {
           text: { type: 'string' }, name: { type: 'string' },
           quantity: nullable('number'),
           unit: { anyOf: [{ type: 'string', enum: [...SCAN_UNITS] }, { type: 'null' }] },
           rate: nullable('number'), amount: nullable('number'),
+          pieces: nullable('integer'), feet: nullable('number'),
           box: BOX,
           readConfidence: { type: 'number' },
           catalogIndex: nullable('integer'), catalogConfidence: nullable('number'),
@@ -125,7 +126,7 @@ function reading(value: unknown): BillReading {
   const fine = !!root && typeof root.isSaleBill === 'boolean' && Array.isArray(root.lines)
     && !!written && stringOrNull(written.date) && stringOrNull(written.customerName) && numberOrNull(written.total)
     && (root.lines as Array<Record<string, unknown>>).every((line) => !!line && typeof line.text === 'string' && typeof line.name === 'string'
-      && numberOrNull(line.quantity) && numberOrNull(line.rate) && numberOrNull(line.amount)
+      && numberOrNull(line.quantity) && numberOrNull(line.rate) && numberOrNull(line.amount) && numberOrNull(line.pieces ?? null) && numberOrNull(line.feet ?? null)
       && (line.unit === null || (SCAN_UNITS as readonly unknown[]).includes(line.unit)) && isBox(line.box)
       && typeof line.readConfidence === 'number' && numberOrNull(line.catalogConfidence) && (line.catalogIndex === null || Number.isInteger(line.catalogIndex)));
   if (!fine) throw new Error('Could not read the bill. Try a clearer photo.');

@@ -10,6 +10,9 @@ import { ReturnNoteView } from './return-note-view';
 import { SaleReferencePhoto } from './sale-reference-photo';
 import type { PaymentRecord, FileAttachment, BusinessDetails, SaleRecord, PurchaseRecord, ReturnNoteRecord } from '@/services/api';
 import { paymentBalance, isOverdue, netAmount } from '@/services/transaction-accounting';
+import { chargesGst, isAluminiumSection, OLD_ALUMINIUM_BILL_MESSAGE } from '@invento/shared';
+import type { BillBundle, BillSection } from '@/services/aluminium';
+import { SectionLines } from './section-lines';
 import { canReturnBill, noteName, noteSettlement, type ReturnBill } from '@/services/bill-returns';
 import { canEditBill, editedSummary } from '@/services/bill-edit';
 import { formatDate, formatMoney, formatQuantity } from '@/services/format';
@@ -20,11 +23,10 @@ import { lineTaxText, receiptTitle, saleGstDetails, stateLabel, taxTotalRows, ty
 import { invoiceFileName, invoiceHtml, returnNoteSource } from '@/services/invoice-document';
 import { receiptShareText } from '@/services/receipt-text';
 import { receiptShareActions, whatsappNumber } from '@/services/share-actions';
-import { chargesGst } from '@invento/shared';
 import { canSharePdf, printInvoice, shareInvoicePdf } from '@/services/invoice-print';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'expo-router';
-import { appSession, fetchBillForEdit, fetchBillForReturn, fetchSale, fetchPurchase, fetchReceiptShop } from '@/services/api';
+import { appSession, fetchBillForEdit, fetchBillForReturn, fetchSale, fetchProducts, fetchPurchase, fetchReceiptShop } from '@/services/api';
 import { getSyncStatus, subscribeSyncStatus } from '@/services/offline-catalog';
 import { Pressable, ScrollView, Share, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@/components/ui/icon';
@@ -55,7 +57,7 @@ export type ReceiptData = {
   /** Credit notes (sale) or debit notes (purchase) on this bill, and its amount after them. */
   returns?: ReturnNoteRecord[]; returnedTotal?: string | number; netTotal?: string | number;
   /** lineKey matches a line to the server's copy, which lists lines in another order. */
-  items: { id: string; lineKey?: string; name: string; sku?: string; quantity: number; pieceCount?: number | null; returnedPieceCount?: number; label: string; unit?: string; price?: number; stockAfter?: number; stockUnit?: string; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; returnedQuantity?: string | number }[];
+  items: { id: string; lineKey?: string; name: string; sku?: string; quantity: number; /** Sections named under an aluminium finish. */ sections?: BillSection[] | null; bundles?: BillBundle[] | null; label: string; unit?: string; price?: number; stockAfter?: number; stockUnit?: string; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null; returnedQuantity?: string | number }[];
 };
 
 /** The receipt for the server's copy of a bill, keeping what the screen already knew about each line. */
@@ -67,7 +69,7 @@ export function receiptFromRecord(base: ReceiptData, record: SaleRecord | Purcha
     const optionName = 'optionName' in item ? item.optionName : undefined;
     const unit = ('unit' in item ? item.unit : undefined) ?? item.product?.unit;
     const described = item.product?.name ? { name: item.product.name, sku: item.product.sku, label: optionName ?? formatUnitLabel(unit ?? 'PIECE'), unit: optionName ? undefined : unit ?? 'PIECE' } : undefined;
-    return { ...(known ?? (described ? {} : base.items[index])), ...described, lineKey: savedLineKey(base.kind, item), label: described?.label ?? known?.label ?? base.items[index]?.label ?? formatUnitLabel('PIECE'), id: item.id, name: item.product?.name ?? known?.name ?? base.items[index]?.name ?? 'Product', quantity: Number(item.quantity), pieceCount: item.pieceCount, returnedPieceCount: item.returnedPieceCount, price: 'sellingPrice' in item ? Number(item.sellingPrice) : item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, discountAmount: 'discountAmount' in item ? item.discountAmount : undefined, hsnCode: 'hsnCode' in item ? item.hsnCode : undefined, returnedQuantity: item.returnedQuantity };
+    return { ...(known ?? (described ? {} : base.items[index])), ...described, lineKey: savedLineKey(base.kind, item), label: described?.label ?? known?.label ?? base.items[index]?.label ?? formatUnitLabel('PIECE'), id: item.id, name: item.product?.name ?? known?.name ?? base.items[index]?.name ?? 'Product', quantity: Number(item.quantity), sections: item.sections, bundles: 'bundles' in item ? item.bundles : undefined, price: 'sellingPrice' in item ? Number(item.sellingPrice) : item.purchasePrice == null ? undefined : Number(item.purchasePrice), gstRate: item.gstRate, taxAmount: item.taxAmount, lineTotal: item.lineTotal, discountAmount: 'discountAmount' in item ? item.discountAmount : undefined, hsnCode: 'hsnCode' in item ? item.hsnCode : undefined, returnedQuantity: item.returnedQuantity };
   }) };
 }
 /** What a payment is recorded against: the bill's net amount after returns and what was paid. */
@@ -78,7 +80,12 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
   const mayCreate = can(initialData.kind === 'sale' ? 'sales.create' : 'purchases.create');
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const [data, setData] = useState(initialData);
+  const [saved, setData] = useState(initialData);
+  // Sections by id, to tell a bill from before aluminium was weighed per finish: its lines are sections by the kg, and it can only be viewed.
+  const [sectionIds, setSectionIds] = useState<ReadonlySet<string>>(new Set());
+  const isOldLine = (item: ReceiptData['items'][number]) => sectionIds.has((item.lineKey ?? '').split('::')[0]);
+  const oldAluminium = saved.items.some(isOldLine);
+  const data: ReceiptData = oldAluminium ? { ...saved, items: saved.items.map((item) => (isOldLine(item) ? { ...item, unit: 'KG', label: formatUnitLabel('KG') } : item)) } : saved;
   // A new receipt from the parent replaces the shown one (adjusted while rendering instead of in an effect).
   const [shownSource, setShownSource] = useState(initialData);
   if (shownSource !== initialData) { setShownSource(initialData); setData(initialData); }
@@ -90,6 +97,7 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
     if (!session) return;
     let active = true;
     fetchReceiptShop(session).then((value) => { if (active) setShop(value); }).catch(() => {});
+    Promise.all([fetchProducts(session, { status: 'ACTIVE' }), fetchProducts(session, { status: 'INACTIVE' })]).then((lists) => { if (active) setSectionIds(new Set(lists.flat().filter(isAluminiumSection).map((product) => product.id))); }).catch(() => {});
     return () => { active = false; };
   }, []);
   useEffect(() => {
@@ -124,14 +132,14 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
   const refunded = (data.payments ?? []).filter((payment) => payment.kind === 'REFUND').reduce((sum, payment) => sum + Number(payment.amount), 0);
   const notes = data.returns ?? [];
   const returnedTotal = Number(data.returnedTotal ?? 0);
-  const returnBill = (source: ReceiptData): ReturnBill => ({ id: source.id, kind: source.kind, status: source.status, syncState: source.syncState, total: source.total, netTotal: source.netTotal, returnedTotal: source.returnedTotal, amountPaid: source.amountPaid, returns: source.returns, items: source.items.map((item) => ({ id: item.id, name: item.name, quantity: item.quantity, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount, returnedQuantity: item.returnedQuantity, pieceCount: item.pieceCount, returnedPieceCount: item.returnedPieceCount })) });
+  const returnBill = (source: ReceiptData): ReturnBill => ({ id: source.id, kind: source.kind, status: source.status, syncState: source.syncState, total: source.total, netTotal: source.netTotal, returnedTotal: source.returnedTotal, amountPaid: source.amountPaid, returns: source.returns, items: source.items.map((item) => ({ id: item.id, name: item.name, quantity: item.quantity, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount, returnedQuantity: item.returnedQuantity, sections: item.sections })) });
   // Returns need a connection, like cancelling; a bill with returns can no longer be cancelled.
   // A purchase whose amounts are hidden (by role, or on this phone) is not changed from here: every such change shows what was paid.
   const costsOk = data.kind === 'sale' || can('pricing.view');
-  const mayReturn = canReturnBill(returnBill(data), costsOk && can(data.kind === 'sale' ? 'sales.return' : 'purchases.return'));
-  const mayCancel = costsOk && can(data.kind === 'sale' ? 'sales.cancel' : 'purchases.cancel') && data.syncState !== 'conflict' && !cancelled && !notes.length && !(returnedTotal > 0);
+  const mayReturn = !oldAluminium && canReturnBill(returnBill(data), costsOk && can(data.kind === 'sale' ? 'sales.return' : 'purchases.return'));
+  const mayCancel = !oldAluminium && costsOk && can(data.kind === 'sale' ? 'sales.cancel' : 'purchases.cancel') && data.syncState !== 'conflict' && !cancelled && !notes.length && !(returnedTotal > 0);
   // Editing items needs a connection; purchases also need cost prices to be visible.
-  const mayEdit = canEditBill({ id: data.id, status: data.status, syncState: data.syncState, total: data.total, returnedTotal: data.returnedTotal, returns: data.returns }, can(data.kind === 'sale' ? 'sales.edit' : 'purchases.edit') && (data.kind === 'sale' || can('pricing.view')));
+  const mayEdit = !oldAluminium && canEditBill({ id: data.id, status: data.status, syncState: data.syncState, total: data.total, returnedTotal: data.returnedTotal, returns: data.returns }, can(data.kind === 'sale' ? 'sales.edit' : 'purchases.edit') && (data.kind === 'sale' || can('pricing.view')));
   const edited = editedSummary(data);
   const lastPaidMethod = [...(data.payments ?? [])].reverse().find((payment) => payment.kind === 'PAYMENT')?.method ?? data.paymentMethod;
   // The form starts from the server's copy, so its lines and what is left to return are current.
@@ -202,6 +210,7 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
     <ScrollView contentContainerStyle={styles.content}>
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {cancelled ? <View style={[styles.success, styles.cancelledBanner]}><Ionicons name="close-circle-outline" size={21} color="#A74737" /><View style={{ flex: 1 }}><Text style={[styles.greenTitle, { color: '#A74737' }]}>Cancelled{data.cancelledAt ? ` · ${formatDate(data.cancelledAt)}` : ''}</Text>{data.cancelReason ? <Text style={[styles.greenCopy, { color: '#7A3A2F' }]}>Reason: {data.cancelReason}</Text> : null}<Text style={[styles.greenCopy, { color: '#7A3A2F' }]}>Stock was reversed{refunded > 0 ? ` and ${money(refunded)} refunded` : ''}. The bill keeps its number.</Text></View></View> : <View style={styles.success}><Ionicons name="checkmark-circle-outline" size={21} color="#176B50" /><View style={{ flex: 1 }}><Text style={styles.greenTitle}>{data.syncState === 'conflict' ? 'Needs attention · Saved on device' : data.syncState ? isDeviceOnly(appSession.current) ? 'Saved on device · Finalizing' : 'Saved on device · Pending sync' : `Saved · ${title} recorded`}</Text><Text style={styles.greenCopy}>{isDeviceOnly(appSession.current) ? 'This bill and its stock changes are stored only on this device.' : data.syncState ? 'Provisional receipt. Stock is adjusted on this device; the server has not confirmed this transaction.' : 'This is a saved transaction. Inventory has been updated.'}</Text>{data.syncError ? <Text style={styles.error}>{data.syncError}</Text> : null}{data.syncState ? <Pressable accessibilityRole="button" onPress={() => router.push('/settings/sync')} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.greenTitle}>View sync status →</Text></Pressable> : null}</View></View>}
+      {oldAluminium ? <Text style={styles.meta}>{OLD_ALUMINIUM_BILL_MESSAGE}</Text> : null}
       {edited ? <View style={[styles.success, styles.editedBanner]}><Ionicons name="create-outline" size={21} color="#9C5B12" /><View style={{ flex: 1 }}><Text style={[styles.greenTitle, { color: '#7A4A0E' }]}>{edited.title}</Text>{edited.reason ? <Text style={[styles.greenCopy, { color: '#7A4A0E' }]}>Reason: {edited.reason}</Text> : null}<Text style={[styles.greenCopy, { color: '#7A4A0E' }]}>The items below are the edited ones; stock was corrected by the difference.</Text></View></View> : null}
       {data.kind === 'sale' && shop ? <View style={[styles.card, styles.shopCard]}><Text style={styles.shopName}>{shop.name}</Text>{shop.address ? <Text style={styles.meta}>{shop.address}</Text> : null}{shop.phone || shop.email ? <Text style={styles.meta}>{[shop.phone, shop.email].filter(Boolean).join(' · ')}</Text> : null}{data.gst?.sellerGstin ? <Text style={styles.meta}>GSTIN {data.gst.sellerGstin}{data.gst.sellerStateCode ? ` · ${stateLabel(data.gst.sellerStateCode)}` : ''}</Text> : null}</View> : null}
       <View style={styles.card}><Text style={styles.caption}>{identity.caption}</Text><Text selectable style={styles.identifier}>{identifier}</Text>{identity.note ? <Text style={styles.meta}>{identity.note}</Text> : null}<Text style={styles.meta}>{formatDate(data.date)} · {data.syncState ? 'Provisional' : 'Saved'} {data.kind}</Text>{taxed && data.gst && data.gst.taxType !== 'UNREGISTERED' && data.gst.placeOfSupply ? <Text style={styles.meta}>Place of supply · {stateLabel(data.gst.placeOfSupply)}</Text> : null}</View>
@@ -216,13 +225,14 @@ export function TransactionReceipt({ data: initialData, inModal = false, onBack,
             </Text>
           </View>
           <Text style={styles.meta}>
-            {item.sku ? `${item.sku} · ` : ''}{item.hsnCode ? `HSN ${item.hsnCode} · ` : ''}{item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : `${item.quantity} ${item.label}`}{item.price == null ? '' : ` × ${money(item.price)}`}
+            {item.sku ? `${item.sku} · ` : ''}{item.hsnCode ? `HSN ${item.hsnCode} · ` : ''}{item.unit ? formatQuantity(item.quantity, item.unit) : `${item.quantity} ${item.label}`}{item.price == null ? '' : ` × ${money(item.price)}`}
           </Text>
+          <SectionLines sections={item.sections} bundles={item.bundles} />
           {taxed && item.taxAmount != null ? (
             <Text style={styles.meta}>{lineTaxText(item, data.gst?.taxType)}</Text>
           ) : null}
           {Number(item.returnedQuantity ?? 0) > 0 ? (
-            <Text style={styles.returned}>Returned {item.unit ? formatQuantity(Number(item.returnedQuantity), item.unit, item.pieceCount == null ? null : item.returnedPieceCount) : `${Number(item.returnedQuantity)} ${item.label}`} of {item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : item.quantity}</Text>
+            <Text style={styles.returned}>Returned {item.unit ? formatQuantity(Number(item.returnedQuantity), item.unit) : `${Number(item.returnedQuantity)} ${item.label}`} of {item.unit ? formatQuantity(item.quantity, item.unit) : item.quantity}</Text>
           ) : null}
           {item.stockAfter !== undefined ? (
             <Text style={styles.greenCopy}>{data.kind === 'sale' ? 'Stock remaining' : 'Stock after receipt'}: {formatQuantity(Math.max(0, item.stockAfter), item.stockUnit ?? 'PIECE')}</Text>

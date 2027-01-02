@@ -69,7 +69,6 @@ export function prepareRequest(entry: GuestJournalEntry, state: GuestUploadState
   if (entry.path === '/inventory/adjustments' && body) {
     // The account's stock is the phone's after the same steps; a count is not checked again.
     delete body.expectedQuantity;
-    delete body.expectedPieceCount;
     return { method: 'POST', path: entry.path, body };
   }
   if ((entry.path === '/sales' || entry.path === '/purchases') && body) {

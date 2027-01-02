@@ -15,9 +15,9 @@ export function permissionsOnDevice<P extends string>(permissions: readonly P[],
 
 type Costed = { purchaseAmount: string | null; valueAtCost: string | null };
 /** The kg account as the server sent it, without its money at cost. */
-export function accountWithoutCosts<S extends Costed, F extends Costed & { sections: S[] }, A extends { finishes: F[]; total: Costed }>(account: A): A {
+export function accountWithoutCosts<F extends Costed, A extends { finishes: F[]; total: Costed }>(account: A): A {
   const hide = <T extends Costed>(figures: T): T => ({ ...figures, purchaseAmount: null, valueAtCost: null });
-  return { ...account, total: hide(account.total), finishes: account.finishes.map((finish) => ({ ...hide(finish), sections: finish.sections.map(hide) })) };
+  return { ...account, total: hide(account.total), finishes: account.finishes.map((finish) => hide(finish)) };
 }
 
 /** What the phone answers when it has no lock to ask for: there is nothing to confirm, so the switch just works. */

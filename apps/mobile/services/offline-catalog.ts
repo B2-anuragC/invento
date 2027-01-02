@@ -1,9 +1,9 @@
-import { isAluminiumSection, mergeLearnedAliases, NOT_A_SECTION_MESSAGE, type EffectiveAccess, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
+import { mergeLearnedAliases, type EffectiveAccess, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
 import { sectionFields } from './aluminium';
 import { UNIT_LOCKED_MESSAGE } from './product-unit-lock';
 import { randomUUID } from 'expo-crypto';
 import { readOfflineRows, readOfflineState, writeOfflineRows } from './offline-storage';
-import { acknowledgeCommand, accessChanged, withoutCosts, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
+import { acknowledgeCommand, accessChanged, beforeFinishWeights, withoutCosts, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
 import { buildOfflineTransaction, productSignature, type TransactionKind, type TransactionRecord } from './offline-transactions';
 import type { PlannedAction } from './offline-actions';
 import { SERVER_WAKING_MESSAGE, serverAnswers } from './sync-schedule';
@@ -181,7 +181,9 @@ async function ensure(session: AppSession): Promise<OfflineState> {
 }
 /** When this device last downloaded the business from the server (null before the first download). */
 export async function lastDownloadedAt(session: AppSession): Promise<string | null> {
-  return (await load(session).catch(() => null))?.snapshot.downloadedAt ?? null;
+  const snapshot = (await load(session).catch(() => null))?.snapshot;
+  // A copy in the old aluminium form counts as very old, so it is replaced right after the app is updated.
+  return snapshot && beforeFinishWeights(snapshot) ? new Date(0).toISOString() : snapshot?.downloadedAt ?? null;
 }
 /**
  * Permissions downloaded with the business, for use while the server cannot be
@@ -404,7 +406,7 @@ export async function saveOfflineCatalog(session: AppSession, entity: CatalogEnt
   return result;
 }
 
-export async function saveOfflineOpening(session: AppSession, productId: string, quantity: string, pieceCount?: number): Promise<InventoryRecord> {
+export async function saveOfflineOpening(session: AppSession, productId: string, quantity: string): Promise<InventoryRecord> {
   await ensure(session);
   const record = await mutate(session, (state) => {
     if (state.accessBlocked || !state.snapshot.access.permissions?.includes('inventory.adjust')) throw new Error('You do not have permission to record stock.');
@@ -415,11 +417,9 @@ export async function saveOfflineOpening(session: AppSession, productId: string,
     if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(quantity)) throw new Error('Enter a nonnegative quantity with up to three decimal places.');
     const scaled = Math.round(Number(quantity) * 1000);
     if (product.piecesPerUnit && (scaled * product.piecesPerUnit) % 1000 !== 0) throw new Error('Grouped stock must represent whole pieces.');
-    if (pieceCount !== undefined && !isAluminiumSection(product)) throw new Error(NOT_A_SECTION_MESSAGE);
-    const counted = pieceCount === undefined ? {} : { pieceCount };
     const now = new Date().toISOString();
-    const stock = { productId, quantity, ...counted, createdAt: now, updatedAt: now, product };
-    state.commands.push({ operationId: randomUUID(), entityId: randomUUID(), entity: 'opening-stock', action: 'create', payload: { productId, quantity, ...counted }, localRecord: stock, state: 'pending', attempts: 0, retryAt: 0 });
+    const stock = { productId, quantity, createdAt: now, updatedAt: now, product };
+    state.commands.push({ operationId: randomUUID(), entityId: randomUUID(), entity: 'opening-stock', action: 'create', payload: { productId, quantity }, localRecord: stock, state: 'pending', attempts: 0, retryAt: 0 });
     return stock;
   });
   return record;

@@ -1,4 +1,5 @@
 import {
+  isAluminiumSection,
   STOCK_ADJUSTMENT_MODES,
   STOCK_ADJUSTMENT_NOTE_MAX,
   planStockAdjustment,
@@ -13,15 +14,15 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { cardCellStyle } from '@/components/listing-layout';
 
-import { PiecesField } from '@/components/pieces-field';
+import { SectionRow } from '@/components/section-fields';
 import { FormError } from '@/components/form-error';
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
 import { ScreenHeading, screenStyles } from '@/components/screen-heading';
 import { adjustStock, appSession, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
-import { formatQuantity } from '@/services/format';
+import { newSectionDraft } from '@/services/aluminium';
+import { formatStock } from '@/services/format';
 import { sendStockNotice, stockChangePreview, stockSavedNotice } from '@/services/stock-adjustment';
 
-const pieceLabels: Record<StockAdjustmentMode, string> = { count: 'Counted pieces', add: 'Pieces to add', remove: 'Pieces to remove' };
 const quantityLabels: Record<StockAdjustmentMode, string> = { count: 'Counted quantity', add: 'Quantity to add', remove: 'Quantity to remove' };
 
 /** Set the counted stock, or add or remove stock, with a reason. Saved on the phone and sent with the next sync. */
@@ -34,7 +35,7 @@ export default function AdjustStockScreen() {
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState<StockAdjustmentMode>('count');
   const [quantity, setQuantity] = useState('');
-  const [pieces, setPieces] = useState('');
+  const [section, setSection] = useState(newSectionDraft(''));
   const [reason, setReason] = useState<StockAdjustmentReason>('COUNT_CORRECTION');
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(true);
@@ -64,23 +65,25 @@ export default function AdjustStockScreen() {
 
   const product = products.find((record) => record.id === productId);
   const record = product ? stock[product.id] : undefined;
-  const hasOpening = !!record;
   const unit = product?.unit ?? 'PIECE';
-  const isSection = !!product?.finishId;
-  const plan = product && hasOpening && (quantity !== '' || pieces !== '')
-    ? planStockAdjustment({ productId: product.id, mode, quantity, reason, note, currentStock: record.quantity, ...(isSection ? { currentPieces: record.pieceCount ?? null, pieces } : {}), unit, piecesPerUnit: product.piecesPerUnit })
+  const isSection = isAluminiumSection(product);
+  // A section can be counted at any time; other products need their opening stock first.
+  const hasOpening = !!record || isSection;
+  const typed = isSection ? { section: { lengthFeet: product?.pieceLengthFeet, pieces: section.pieces, feet: section.feet } } : {};
+  const plan = product && hasOpening && (isSection ? section.pieces !== '' || section.feet !== '' : quantity !== '')
+    ? planStockAdjustment({ productId: product.id, mode, quantity, reason, note, currentStock: record?.quantity ?? 0, ...typed, unit, piecesPerUnit: product.piecesPerUnit })
     : null;
 
   const save = async () => {
     const session = appSession.current;
     if (!session || !product || saving) return;
-    if (!plan) { setError(isSection ? `Enter the ${mode === 'count' ? 'counted ' : ''}kg, pieces or both.` : `Enter the ${quantityLabels[mode].toLowerCase()}.`); return; }
+    if (!plan) { setError(isSection ? `Enter the ${mode === 'count' ? 'counted ' : ''}pieces and feet.` : `Enter the ${quantityLabels[mode].toLowerCase()}.`); return; }
     if (!plan.ok) { setError(plan.error); return; }
     setSaving(true);
     setError('');
     try {
-      const saved = await adjustStock(session, { productId: product.id, mode, quantity, reason, note, unit, piecesPerUnit: product.piecesPerUnit, ...(isSection ? { isSection, pieces } : {}) });
-      sendStockNotice({ productId: product.id, text: stockSavedNotice(product.name, saved.plan, unit) });
+      const saved = await adjustStock(session, { productId: product.id, mode, quantity, reason, note, unit, piecesPerUnit: product.piecesPerUnit, ...typed });
+      sendStockNotice({ productId: product.id, text: stockSavedNotice(product.name, saved.plan, product) });
       if (router.canGoBack()) router.back(); else router.replace('/(tabs)/inventory');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save the adjustment. Please try again.');
@@ -116,7 +119,7 @@ export default function AdjustStockScreen() {
             <View style={[cardCellStyle(index, choices.length), styles.choiceCell, index === choices.length - 1 && styles.choiceCellLast]}>
               <Pressable accessibilityRole="button" accessibilityLabel={`Adjust ${item.name}`} onPress={() => { setProductId(item.id); setError(''); }} style={[styles.choice, index === choices.length - 1 && styles.choiceLast]}>
                 <Text style={styles.choiceName}>{item.name}</Text>
-                <Text style={styles.muted}>{stock[item.id] ? `${formatQuantity(Number(stock[item.id].quantity), item.unit, item.finishId ? stock[item.id].pieceCount : null)} in stock` : 'No opening stock yet'}</Text>
+                <Text style={styles.muted}>{stock[item.id] ? `${formatStock(stock[item.id].quantity, item)} in stock` : 'No opening stock yet'}</Text>
               </Pressable>
             </View>
           )}
@@ -133,9 +136,9 @@ export default function AdjustStockScreen() {
           <>
             <View style={styles.card}>
               <Text style={styles.label}>Current stock</Text>
-              <Text style={styles.stock}>{hasOpening ? formatQuantity(Number(record.quantity), unit, isSection ? record.pieceCount : null) : 'Not recorded'}</Text>
+              <Text style={styles.stock}>{hasOpening ? formatStock(record?.quantity ?? 0, product) : 'Not recorded'}</Text>
               {!params.productId ? (
-                <Pressable accessibilityRole="button" onPress={() => { setProductId(''); setQuantity(''); setPieces(''); setError(''); }} style={styles.change}>
+                <Pressable accessibilityRole="button" onPress={() => { setProductId(''); setQuantity(''); setSection(newSectionDraft('')); setError(''); }} style={styles.change}>
                   <Text style={styles.changeText}>Choose another product</Text>
                 </Pressable>
               ) : null}
@@ -157,8 +160,8 @@ export default function AdjustStockScreen() {
                   ))}
                 </View>
 
-                <Text style={styles.section}>{quantityLabels[mode]} ({formatUnitLabel(unit)})</Text>
-                <TextInput
+                <Text style={styles.section}>{quantityLabels[mode]}{isSection ? '' : ` (${formatUnitLabel(unit)})`}</Text>
+                {isSection ? <View style={styles.sectionRow}><SectionRow name={product.section ?? product.name} detail={`Full length ${Number(product.pieceLengthFeet) || 16} ft`} row={section} onChange={(row) => { setSection(row); setError(''); }} disabled={saving} /></View> : <TextInput
                   value={quantity}
                   onChangeText={(value) => { if (/^\d{0,9}(?:\.\d{0,3})?$/.test(value)) setQuantity(value); setError(''); }}
                   accessibilityLabel={quantityLabels[mode]}
@@ -166,10 +169,7 @@ export default function AdjustStockScreen() {
                   placeholderTextColor="#9CA3AF"
                   keyboardType="decimal-pad"
                   style={styles.input}
-                />
-                {isSection ? <PiecesField label={pieceLabels[mode]} name={product.name} value={pieces} onChange={(value) => { setPieces(value); setError(''); }} showHelp={false} style={{ marginTop: 0, marginBottom: 8 }} /> : null}
-                {isSection && record.pieceCount == null ? <Text style={styles.help}>Its pieces have not been counted yet.</Text> : null}
-                {isSection ? <Text style={styles.help}>Fill in kg, pieces or both. A blank one stays as it is.</Text> : null}
+                />}
                 {mode === 'count' ? <Text style={styles.help}>The difference from the current stock is recorded.</Text> : null}
 
                 <Text style={styles.section}>Reason</Text>
@@ -193,7 +193,7 @@ export default function AdjustStockScreen() {
                   style={[styles.input, styles.note]}
                 />
 
-                {plan?.ok ? <Text style={styles.preview}>{stockChangePreview(plan, unit)}</Text> : null}
+                {plan?.ok ? <Text style={styles.preview}>{stockChangePreview(plan, product)}</Text> : null}
                 <FormError message={error} />
                 <ActionButton title={saving ? 'Saving…' : 'Save adjustment'} fullWidth disabled={saving} onPress={() => void save()} />
               </>
@@ -220,6 +220,7 @@ const styles = StyleSheet.create({
   muted: { color: '#737B77', fontSize: 13, lineHeight: 19 },
   section: { color: '#24332A', fontSize: 14, fontWeight: '800', marginBottom: 10 },
   input: { minHeight: 48, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E2E2', borderRadius: 14, paddingHorizontal: 14, color: '#24332A', fontSize: 15, marginBottom: 8 },
+  sectionRow: { marginBottom: 8 },
   note: { minHeight: 72, paddingTop: 12, textAlignVertical: 'top', marginBottom: 16 },
   help: { color: '#737B77', fontSize: 12, marginBottom: 16 },
   preview: { color: '#104D3A', backgroundColor: '#E9F9F1', borderRadius: 11, padding: 12, fontSize: 14, fontWeight: '700', marginBottom: 12 },

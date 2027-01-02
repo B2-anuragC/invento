@@ -1,7 +1,9 @@
 // A bill line is identified by its product and selling option, so a product can
 // be on the bill twice when sold differently: one "Pack of 10" plus loose pieces.
 
-export type BillLine = { productId: string; optionId?: string; quantity: string; price: string; /** Aluminium sections. */ pieces?: string };
+import type { SectionDraft } from './aluminium';
+
+export type BillLine = { productId: string; optionId?: string; quantity: string; price: string; /** Sections named under an aluminium finish. */ sections?: SectionDraft[] };
 
 const separator = '::';
 
@@ -22,16 +24,16 @@ export function savedLineKey(kind: 'sale' | 'purchase', line: { productId: strin
   return kind === 'purchase' ? line.productId : [line.productId, line.sellingOptionId ?? '', line.unit ?? ''].join(separator);
 }
 
-type DraftLines = { quantities: Record<string, string>; prices: Record<string, string>; selectedOptions?: Record<string, string>; pieces?: Record<string, string> };
+type DraftLines = { quantities: Record<string, string>; prices: Record<string, string>; selectedOptions?: Record<string, string>; sections?: Record<string, SectionDraft[]> };
 
 /** Draft maps keyed by line. Plain lines keep the bare product id, as older drafts did. */
-export function encodeDraftLines(lines: BillLine[]): Required<Omit<DraftLines, 'pieces'>> & Pick<DraftLines, 'pieces'> {
-  const counted = lines.filter((line) => line.pieces !== undefined);
+export function encodeDraftLines(lines: BillLine[]): Required<Omit<DraftLines, 'sections'>> & Pick<DraftLines, 'sections'> {
+  const listed = lines.filter((line) => line.sections !== undefined);
   return {
     quantities: Object.fromEntries(lines.map((line) => [lineKey(line), line.quantity])),
     prices: Object.fromEntries(lines.map((line) => [lineKey(line), line.price])),
     selectedOptions: Object.fromEntries(lines.filter((line) => line.optionId).map((line) => [lineKey(line), line.optionId!])),
-    ...(counted.length ? { pieces: Object.fromEntries(counted.map((line) => [lineKey(line), line.pieces!])) } : {}),
+    ...(listed.length ? { sections: Object.fromEntries(listed.map((line) => [lineKey(line), line.sections!])) } : {}),
   };
 }
 
@@ -45,6 +47,6 @@ export function decodeDraftLines(draft: DraftLines, priceFor: (productId: string
     const fallbackPrice = priceFor(productId);
     if (fallbackPrice === undefined) return [];
     const optionId = keyedOption ?? draft.selectedOptions?.[key];
-    return [{ productId, optionId, quantity, price: draft.prices[key] ?? fallbackPrice, ...(draft.pieces?.[key] === undefined ? {} : { pieces: draft.pieces[key] }) }];
+    return [{ productId, optionId, quantity, price: draft.prices[key] ?? fallbackPrice, ...(draft.sections?.[key] === undefined ? {} : { sections: draft.sections[key] }) }];
   });
 }

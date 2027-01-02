@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { BackButton } from '@/components/back-button';
+import { SectionLines } from '@/components/section-lines';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatDate, formatMoney, formatQuantity } from '@/services/format';
@@ -38,7 +39,8 @@ export function ReturnNoteView({ note, shop, onClose }: { note: InvoiceSource; s
       <Text style={styles.section}>Returned items · {note.items.length}</Text>
       {note.items.map((item) => <View key={item.id} style={[styles.card, styles.item]}>
         <View style={styles.row}><Text style={[styles.bold, { flex: 1 }]}>{item.name}</Text>{priced ? <Text style={styles.bold}>{formatMoney(Number(item.lineTotal ?? 0) - Number(item.discountAmount ?? 0) + Number(item.taxAmount ?? 0))}</Text> : null}</View>
-        <Text style={styles.meta}>{item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : `${item.quantity} ${item.label}`}{priced && item.price != null ? ` × ${formatMoney(item.price)}` : ''}</Text>
+        <Text style={styles.meta}>{item.unit ? formatQuantity(item.quantity, item.unit) : `${item.quantity} ${item.label}`}{priced && item.price != null ? ` × ${formatMoney(item.price)}` : ''}</Text>
+        <SectionLines sections={item.sections} />
       </View>)}
       {priced ? <View style={styles.card}>
         <View style={styles.row}><Text style={styles.meta}>Subtotal</Text><Text style={styles.bold}>{formatMoney(Number(note.subtotal ?? 0))}</Text></View>

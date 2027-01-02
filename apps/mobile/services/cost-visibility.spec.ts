@@ -26,13 +26,13 @@ describe('unlockFailureMessage', () => {
 });
 
 describe('accountWithoutCosts', () => {
-  it('removes money at cost from the total, each finish and each section, and keeps the rest', () => {
+  it('removes money at cost from the total, and each finish (sections have no money), and keeps the rest', () => {
     const figures = { purchaseAmount: '100.00', valueAtCost: '50.00', saleAmount: '70.00', valueAtSelling: '90.00' };
-    const hidden = accountWithoutCosts({ total: figures, finishes: [{ ...figures, name: 'Silver', sections: [{ ...figures, name: 'Interlock' }] }] });
+    const hidden = accountWithoutCosts({ total: figures, finishes: [{ ...figures, name: 'Silver', sections: [{ stock: '37.000', name: 'Interlock' }] }] });
     const gone = { purchaseAmount: null, valueAtCost: null, saleAmount: '70.00', valueAtSelling: '90.00' };
     expect(hidden.total).toEqual(gone);
     expect(hidden.finishes[0]).toMatchObject({ ...gone, name: 'Silver' });
-    expect(hidden.finishes[0].sections[0]).toEqual({ ...gone, name: 'Interlock' });
+    expect(hidden.finishes[0].sections[0]).toEqual({ stock: '37.000', name: 'Interlock' });
   });
 });
 

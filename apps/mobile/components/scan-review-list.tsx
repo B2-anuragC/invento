@@ -1,6 +1,6 @@
 import { Ionicons } from '@/components/ui/icon';
 import type { Tone } from '@/components/bill-scan-preview';
-import type { FinishGroup, ReviewLine, RowAction } from '@/services/bill-scan';
+import { sectionRowText, type FinishGroup, type ReviewLine, type RowAction } from '@/services/bill-scan';
 import { formatMoney } from '@/services/format';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -13,9 +13,10 @@ const BUTTON_TEXT: Record<RowAction, string> = { done: '', ok: 'OK', choose: 'Ch
 const plain = (value: string) => (Number.isFinite(Number(value)) && value !== '' ? Number(value).toString() : '—');
 export const amountOf = (line: Pick<ReviewLine, 'quantity' | 'price'>) => (Number(line.quantity) || 0) * (Number(line.price) || 0);
 
-/** "12.4 kg × ₹280 · 3 pcs", as short as the row needs. */
+/** "12.4 kg × ₹280", or "3 pcs + 5 ft" for an aluminium section. */
 export function quantityText(line: ReviewLine, unit: string): string {
-  return `${plain(line.quantity)}${unit ? ` ${unit}` : ''} × ₹${plain(line.price)}${line.pieces ? ` · ${line.pieces} pcs` : ''}`;
+  if (line.section) return sectionRowText(line);
+  return `${plain(line.quantity)}${unit ? ` ${unit}` : ''} × ₹${plain(line.price)}`;
 }
 
 /**
@@ -32,13 +33,13 @@ export function ReviewRow({ number, line, name, unit, action, selected, nested, 
   const removed = action === 'undo';
   return (
     <View onLayout={onY ? (event) => onY(event.nativeEvent.layout.y) : undefined} style={[nested ? styles.nested : styles.row, { backgroundColor: FILL[tone] }, !nested && { borderLeftColor: EDGE[tone] }, selected && styles.selected]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Line ${number}, ${name}, ${quantityText(line, unit)}, ${formatMoney(amountOf(line))}. Open to change.`} accessibilityState={{ selected }} onPress={onOpen} style={styles.main}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Line ${number}, ${name}, ${quantityText(line, unit)}${line.section ? '' : `, ${formatMoney(amountOf(line))}`}. Open to change.`} accessibilityState={{ selected }} onPress={onOpen} style={styles.main}>
         <View style={[styles.number, nested ? { borderWidth: 1, borderColor: EDGE[tone], backgroundColor: '#FFFFFF' } : { backgroundColor: EDGE[tone] }]}><Text style={[styles.numberText, nested && { color: EDGE[tone] }]}>{number}</Text></View>
         <View style={styles.fill}>
           <Text numberOfLines={2} style={[styles.name, action === 'choose' && styles.red, removed && styles.struck]}>{name}</Text>
           <Text numberOfLines={1} style={styles.meta}>{quantityText(line, unit)}</Text>
         </View>
-        <Text style={[styles.amount, removed && styles.struck]}>{formatMoney(amountOf(line))}</Text>
+        {line.section ? null : <Text style={[styles.amount, removed && styles.struck]}>{formatMoney(amountOf(line))}</Text>}
       </Pressable>
       {action === 'done' ? (
         <View accessible accessibilityLabel="Read fine" style={styles.tick}><Ionicons name="checkmark" size={20} color="#176B50" /></View>
@@ -66,8 +67,8 @@ export function ReviewRow({ number, line, name, unit, action, selected, nested, 
 const FINISH_COLOR = ['#6B7785', '#B8743A', '#7A5230', '#176B50', '#5B5FA8'];
 
 /**
- * Every section of one aluminium finish on the bill as a single row with its
- * total kg and amount; opened, it lists the sections.
+ * One aluminium finish on the bill as a single row with its total kg and
+ * amount; opened, it lists the weight and the sections under it.
  */
 export function FinishGroupCard({ group, index, open, onToggle, onY, children }: { group: FinishGroup; index: number; open: boolean; onToggle: () => void; onY?: (y: number) => void; children: ReactNode }) {
   const color = FINISH_COLOR[index % FINISH_COLOR.length];

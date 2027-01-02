@@ -75,6 +75,12 @@ describe('change-only downloads', () => {
     expect(accessChanged(snapshot.access, { ...snapshot.access })).toBe(false);
     expect(accessChanged(snapshot.access, { ...snapshot.access, permissions: ['sales.view', 'customers.view'] } as never)).toBe(true);
   });
+  it('downloads everything again when the copy still holds aluminium sections in kg', () => {
+    const section = { id: 's1', finishId: 'f1', section: '3 Track Top', unit: 'KG' };
+    const at = Date.parse('2026-12-25T12:00:00Z');
+    expect(needsFullDownload({ ...base(), products: [section] } as unknown as OfflineSnapshot, at)).toBe(true);
+    expect(needsFullDownload({ ...base(), products: [{ ...section, unit: 'FOOT' }] } as unknown as OfflineSnapshot, at)).toBe(false);
+  });
   it('builds the view without copying records, and never changes the saved copy', () => {
     const snapshot = base();
     const state = { version: 2, snapshot, commands: [{ ...sale('a', 'p1'), localRecord: { id: 'local_a', requestId: 'ra', saleDate: '2026-12-25' } as never, payload: { requestId: 'ra' } }] } as unknown as OfflineState;

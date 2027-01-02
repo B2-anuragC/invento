@@ -11,9 +11,9 @@ const saved = (mode: 'count' | 'add' | 'remove', quantity: string) => {
 
 describe('stock adjustment wording', () => {
   it('previews the change and says what was saved', () => {
-    expect(stockChangePreview(saved('count', '6'), 'KG')).toBe('8 kg → 6 kg (2 kg removed)');
-    expect(stockChangePreview(saved('add', '1.5'), 'KG')).toBe('8 kg → 9.5 kg (1.5 kg added)');
-    expect(stockSavedNotice('Float glass', saved('remove', '8'), 'KG')).toBe('Stock updated: Float glass is now 0 kg (8 kg removed).');
+    expect(stockChangePreview(saved('count', '6'), { unit: 'KG' })).toBe('8 kg → 6 kg (2 kg removed)');
+    expect(stockChangePreview(saved('add', '1.5'), { unit: 'KG' })).toBe('8 kg → 9.5 kg (1.5 kg added)');
+    expect(stockSavedNotice('Float glass', saved('remove', '8'), { unit: 'KG' })).toBe('Stock updated: Float glass is now 0 kg (8 kg removed).');
   });
 });
 

@@ -4,6 +4,7 @@ import { chunkRows } from '@/services/list-rows';
 import { matchesContactSearch } from '@/services/search-helpers';
 import { ChipRow, HeaderIconButton, ListHeader, SearchField, StickyBar } from '@/components/screen-heading';
 import { ProductPhoto, ProductThumbnail, type ProductPhotoValue } from '@/components/product-photo';
+import { billableProducts } from '@/services/aluminium';
 import { SupplierCatalogFields } from '@/components/supplier-catalog-fields';
 import { useCallback, useMemo, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -217,7 +218,7 @@ export default function PeopleDirectoryScreen() {
                 style={styles.modalInput}
               />
             ))}
-            {contactKind === 'supplier' ? <SupplierCatalogFields products={catalogProducts} categories={supplierCategories} productIds={supplierProductIds} onChange={(categories, productIds) => { setSupplierCategories(categories); setSupplierProductIds(productIds); }} /> : null}
+            {contactKind === 'supplier' ? <SupplierCatalogFields products={billableProducts(catalogProducts)} categories={supplierCategories} productIds={supplierProductIds} onChange={(categories, productIds) => { setSupplierCategories(categories); setSupplierProductIds(productIds); }} /> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
             <Pressable disabled={!contact.name.trim() || saving || photoBusy} onPress={() => void saveContact()} style={[styles.saveButton, (!contact.name.trim() || saving) && styles.disabled]}>
               <Text style={styles.saveButtonText}>{saving ? 'Saving…' : `Add ${contactKind}`}</Text>

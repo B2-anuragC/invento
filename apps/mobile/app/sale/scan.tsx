@@ -10,7 +10,7 @@ import { ACTION_TONE, amountOf, FinishGroupCard, quantityText, ReviewRow } from 
 import { StoredImage } from '@/components/stored-image';
 import { Ionicons } from '@/components/ui/icon';
 import { ApiError, appSession, fetchFinishes, fetchProductAliases, fetchProducts, findSaleBills, scanSaleBill, type ProductRecord } from '@/services/api';
-import { assignProduct, blankReviewLine, blockingLines, initialReviewLines, learnedAliasesFrom, linesNeeding, nextOf, rematchUnpicked, reviewLayout, rowAction, toQuickLines, type ReviewLine } from '@/services/bill-scan';
+import { assignProduct, blankReviewLine, blockingLines, initialReviewLines, learnedAliasesFrom, linesNeeding, nextOf, rematchUnpicked, reviewLayout, rowAction, toQuickLines, withFinishWeights, type ReviewLine } from '@/services/bill-scan';
 import { fileSource, storePickedFile } from '@/services/file-storage';
 import { formatDate, formatMoney } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
@@ -205,8 +205,10 @@ export default function ScanSaleBillScreen() {
 
   const blocking = blockingLines(lines, products);
   const kept = lines.filter((line) => line.included);
+  // Sections have no amount: they are counted under the weight of their finish.
+  const billed = kept.filter((line) => !line.section);
   const total = kept.reduce((sum, line) => sum + amountOf(line), 0);
-  const mismatch = scan ? linesTotalMismatch(kept.map((line) => ({ quantity: line.quantity, rate: line.price, amount: null })), scan.written.total) : '';
+  const mismatch = scan ? linesTotalMismatch(billed.map((line) => ({ quantity: line.quantity, rate: line.price, amount: null })), scan.written.total) : '';
   const previewLines: PreviewLine[] = lines.map((line, index) => ({ id: line.id, number: index + 1, label: productOf(line)?.name ?? line.scanned.name, box: line.scanned.box, tone: ACTION_TONE[rowAction(line, productOf(line))] }));
   const layout = reviewLayout(lines, products, finishes);
   const groupOf = (id: string) => layout.groups.find((group) => group.lines.some((line) => line.id === id));
@@ -258,14 +260,15 @@ export default function ScanSaleBillScreen() {
   };
   /** After a product is chosen: a line that still needs a quantity or price opens for it. */
   const productChosen = (id: string, next: ReviewLine, product: ProductRecord) => {
-    setLines((current) => current.map((line) => (line.id === id ? next : line)));
+    const list = products.some((entry) => entry.id === product.id) ? products : [...products, product];
+    setLines((current) => withFinishWeights(current.map((line) => (line.id === id ? next : line)), list));
     if (rowAction(next, product) === 'fix') setEditing(id);
   };
 
   const continueToBill = () => {
     const session = appSession.current;
     if (!session?.businessId || !scan || blocking.length || !kept.length) return;
-    sendScannedBill({ lines: toQuickLines(lines), referenceImage: scan.image.url, customerName: scan.written.customerName, learnedAliases: learnedAliasesFrom(lines), businessId: session.businessId });
+    sendScannedBill({ lines: toQuickLines(lines, products), referenceImage: scan.image.url, customerName: scan.written.customerName, learnedAliases: learnedAliasesFrom(lines), businessId: session.businessId });
     setExit(() => () => router.replace('/sale/quick'));
   };
 
@@ -345,7 +348,7 @@ export default function ScanSaleBillScreen() {
                   <View style={[styles.photoCard, { borderLeftColor: row.action === 'done' ? '#22C55E' : row.action === 'ok' ? '#F59E0B' : row.action === 'undo' ? '#9CA3AF' : '#EF4444' }]}>
                     <View style={styles.row}>
                       <Text numberOfLines={2} style={[styles.bold, styles.fill]}>{numberOf(line)} · {product?.name ?? `“${line.scanned.name || line.scanned.text}”`}</Text>
-                      <Text style={styles.bold}>{formatMoney(amountOf(line))}</Text>
+                      {line.section ? null : <Text style={styles.bold}>{formatMoney(amountOf(line))}</Text>}
                     </View>
                     <Text style={styles.meta}>{quantityText(line, unitOf(line))}{row.action === 'done' ? ' · read fine' : row.action === 'ok' ? ' · needs a check' : row.action === 'choose' ? ' · no product chosen' : row.action === 'fix' ? ' · a value is missing' : ' · removed'}</Text>
                     <View style={styles.cardButtons}>
@@ -361,7 +364,7 @@ export default function ScanSaleBillScreen() {
             />
           </View>
           <View style={styles.summary}>
-            <Text style={[styles.meta, styles.fill]}>{kept.length} item{kept.length === 1 ? '' : 's'}</Text>
+            <Text style={[styles.meta, styles.fill]}>{billed.length} item{billed.length === 1 ? '' : 's'}</Text>
             {needing.check.length ? (
               <Pressable accessibilityRole="button" accessibilityLabel={`${needing.check.length} to check. Go to the next one.`} onPress={() => { const next = nextOf(needing.check, selectedId); if (next) select(next); }} hitSlop={8} style={[styles.chip, styles.chipAmber]}>
                 <Text style={styles.chipAmberText}>{needing.check.length} to check ›</Text>
@@ -399,7 +402,7 @@ export default function ScanSaleBillScreen() {
                 onY={(y) => { groupY.current[group.finishId] = y; }}
               >
                 {group.lines.map((line) => (
-                  <ReviewRow key={line.id} nested number={numberOf(line)} line={line} name={productOf(line)?.section || productOf(line)?.name || line.scanned.name} unit="kg" selected={selectedId === line.id} onY={(y) => { rowY.current[line.id] = y; }} {...rowHandlers(line)} />
+                  <ReviewRow key={line.id} nested number={numberOf(line)} line={line} name={line.section ? productOf(line)?.section || line.scanned.name : 'Total weight'} unit="kg" selected={selectedId === line.id} onY={(y) => { rowY.current[line.id] = y; }} {...rowHandlers(line)} />
                 ))}
               </FinishGroupCard>
             ))}
@@ -416,7 +419,7 @@ export default function ScanSaleBillScreen() {
           </ScrollView>
           <View style={styles.footer}>
             <View style={styles.row}>
-              <Text style={[styles.meta, styles.fill]}>{kept.length} item{kept.length === 1 ? '' : 's'}{scan.written.total ? ` · bill says ${formatMoney(Number(scan.written.total))}` : ''}</Text>
+              <Text style={[styles.meta, styles.fill]}>{billed.length} item{billed.length === 1 ? '' : 's'}{scan.written.total ? ` · bill says ${formatMoney(Number(scan.written.total))}` : ''}</Text>
               <Text style={styles.totalText}>{formatMoney(total)}</Text>
             </View>
             {blocking.length ? <Text style={styles.error}>{blocking.length} item{blocking.length === 1 ? ' needs' : 's need'} a product or a fix (red).</Text> : null}

@@ -8,7 +8,7 @@ import { RefreshingNote, StickyBarList, cardCellStyle } from '@/components/listi
 import { ActionButton, AppScreen, formatUnitLabel } from '@/components/invento-ui';
 import type { AluminiumFinishRecord } from '@invento/shared';
 import { appSession, fetchFinishes, fetchInventory, fetchProducts, type InventoryRecord, type ProductRecord } from '@/services/api';
-import { formatMoney, formatQuantity } from '@/services/format';
+import { formatMoney, formatStock } from '@/services/format';
 import { usePermissions } from '@/services/permissions';
 import { stockValue } from '@/services/stock-value';
 import { receiveStockNotice } from '@/services/stock-adjustment';
@@ -19,7 +19,9 @@ type StockItem = {
   name: string;
   quantity: number;
   /** Aluminium sections: pieces in stock and the finish. */
-  pieces: number | null;
+  /** As shown: an aluminium section in pieces and feet, a finish in kg. */
+  stock: string;
+  minimum: string;
   finishId: string | null;
   /** No stock record yet: opening stock was never recorded. */
   notSetUp: boolean;
@@ -94,7 +96,8 @@ export default function InventoryScreen() {
     id: product.id,
     name: product.name,
     quantity: Number(inventory[product.id]?.quantity ?? 0),
-    pieces: product.finishId ? inventory[product.id]?.pieceCount ?? null : null,
+    stock: formatStock(inventory[product.id]?.quantity ?? 0, product),
+    minimum: formatStock(product.minimumStock, product),
     finishId: product.finishId ?? null,
     notSetUp: !inventory[product.id],
     minimumStock: Number(product.minimumStock),
@@ -171,7 +174,7 @@ export default function InventoryScreen() {
               <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>
-                  {item.notSetUp ? 'Tap to record its opening stock' : `${formatQuantity(item.quantity, item.unit, item.pieces)} available / min ${formatQuantity(item.minimumStock, item.unit)}`}
+                  {item.notSetUp ? 'Tap to record its opening stock' : `${item.stock} available / min ${item.minimum}`}
                 </Text>
               </View>
               <View style={[styles.badge, item.notSetUp ? styles.warning : item.quantity <= 0 ? styles.danger : item.quantity < item.minimumStock ? styles.warning : styles.safe]}>

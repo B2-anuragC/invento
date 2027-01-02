@@ -1,6 +1,7 @@
 import { chargesGst, gstRateSummary, halfRate, splitLineTax } from '@invento/shared';
 
 import { formatDate, formatMoney, formatQuantity } from './format';
+import { weighedLines, type BillBundle, type BillSection } from './aluminium';
 import { receiptTitle, stateLabel, taxTotalRows, type SaleGstDetails } from './gst';
 import { noteName, noteSettlement } from './bill-returns';
 import { paymentMethodsSummary } from './payment-methods';
@@ -44,7 +45,7 @@ export type InvoiceSource = {
   netTotal?: string | number | null;
   /** Set on a credit or debit note: the bill the goods came from and how the note's value was settled. */
   returnOf?: { number: string; date: string; settlement: string; reason?: string | null };
-  items: { id: string; name: string; quantity: number; /** Aluminium sections: "84.5 kg (22 pcs)". */ pieceCount?: number | null; label: string; unit?: string; price?: number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null }[];
+  items: { id: string; name: string; quantity: number; /** Sections named under an aluminium finish, listed without weight or price. */ sections?: BillSection[] | null; /** The bundles a purchase came in, in place of its sections. */ bundles?: BillBundle[] | null; label: string; unit?: string; price?: number; gstRate?: string | number; taxAmount?: string | number; lineTotal?: string | number; discountAmount?: string | number; hsnCode?: string | null }[];
 };
 
 const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -61,7 +62,7 @@ export function invoiceFileName(source: Pick<InvoiceSource, 'kind' | 'id' | 'doc
 }
 
 type NoteSource = Omit<InvoiceSource, 'items'> & { items: (InvoiceSource['items'][number] & { lineKey?: string })[] };
-type NoteRecord = { id: string; documentNumber: string; returnDate: string; subtotal?: string | number; discountTotal?: string | number; taxTotal?: string | number; total?: string | number; refundAmount?: string | number; refundMethod?: string | null; reason?: string | null; items: { saleItemId?: string; purchaseItemId?: string; quantity: string | number; pieceCount?: number | null; lineTotal?: string | number; discountAmount?: string | number; gstRate?: string | number; taxAmount?: string | number }[] };
+type NoteRecord = { id: string; documentNumber: string; returnDate: string; subtotal?: string | number; discountTotal?: string | number; taxTotal?: string | number; total?: string | number; refundAmount?: string | number; refundMethod?: string | null; reason?: string | null; items: { saleItemId?: string; purchaseItemId?: string; quantity: string | number; sections?: BillSection[] | null; lineTotal?: string | number; discountAmount?: string | number; gstRate?: string | number; taxAmount?: string | number }[] };
 
 /**
  * The credit note (sale) or debit note (purchase) for one return on a bill:
@@ -78,7 +79,7 @@ export function returnNoteSource(bill: NoteSource, note: NoteRecord): InvoiceSou
     returnOf: { number: transactionTitle(bill.kind, { id: bill.id, documentNumber: bill.documentNumber, invoiceNumber: bill.invoice }), date: bill.date, settlement: noteSettlement(bill.kind, note), reason: note.reason },
     items: note.items.map((item, index) => {
       const line = lines.get((bill.kind === 'sale' ? item.saleItemId : item.purchaseItemId) ?? '');
-      return { id: `${note.id}:${index}`, name: line?.name ?? 'Product', label: line?.label ?? '', unit: line?.unit, hsnCode: line?.hsnCode, quantity: Number(item.quantity), pieceCount: item.pieceCount, price: priced ? line?.price : undefined, gstRate: item.gstRate ?? line?.gstRate, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount };
+      return { id: `${note.id}:${index}`, name: line?.name ?? 'Product', label: line?.label ?? '', unit: line?.unit, hsnCode: line?.hsnCode, quantity: Number(item.quantity), sections: item.sections, price: priced ? line?.price : undefined, gstRate: item.gstRate ?? line?.gstRate, lineTotal: item.lineTotal, discountAmount: item.discountAmount, taxAmount: item.taxAmount };
     }),
   };
 }
@@ -105,8 +106,8 @@ export function invoiceHtml(source: InvoiceSource, shop: InvoiceShop): string {
   const showHsn = source.items.some((item) => item.hsnCode);
 
   const itemRows = source.items.map((item, index) => {
-    const quantity = item.unit ? formatQuantity(item.quantity, item.unit, item.pieceCount) : `${item.quantity} ${item.label}`;
-    const cells = [`<td class="num">${index + 1}</td>`, `<td>${escapeHtml(item.name)}</td>`, ...(showHsn ? [`<td>${escapeHtml(item.hsnCode ?? '')}</td>`] : []), `<td class="num">${escapeHtml(quantity)}</td>`];
+    const quantity = item.unit ? formatQuantity(item.quantity, item.unit) : `${item.quantity} ${item.label}`;
+    const cells = [`<td class="num">${index + 1}</td>`, `<td>${escapeHtml(item.name)}${weighedLines(item).map((row) => `<div class="section">${row.title ? `<b>${escapeHtml(row.text)}</b>` : escapeHtml(row.text)}</div>`).join('')}</td>`, ...(showHsn ? [`<td>${escapeHtml(item.hsnCode ?? '')}</td>`] : []), `<td class="num">${escapeHtml(quantity)}</td>`];
     if (!restricted) {
       const share = Number(item.discountAmount ?? 0);
       const taxable = Number(item.lineTotal ?? ((item.quantity * (item.price ?? 0)).toFixed(2))) - share;
@@ -152,6 +153,7 @@ h2 { font-size: 13pt; margin: 0 0 4px; color: #176b50; text-transform: uppercase
 .cancelled { display: inline-block; border: 2px solid #a74737; color: #a74737; font-weight: 700; padding: 2px 8px; margin-bottom: 4px; text-transform: uppercase; }
 .muted, .rate { color: #5b6660; }
 .rate { display: block; font-size: 7.5pt; }
+.section { color: #5b6660; font-size: 8pt; padding-left: 8pt; }
 .parties { display: flex; gap: 12px; margin: 12px 0; }
 .box { flex: 1; border: 1px solid #d6ddd9; border-radius: 4px; padding: 8px 10px; }
 .label { font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.6px; color: #5b6660; margin-bottom: 2px; }

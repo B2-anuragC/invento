@@ -15,11 +15,11 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton, AppScreen, appColors, formatUnitLabel } from '@/components/invento-ui';
-import type { AluminiumFinishRecord } from '@invento/shared';
+import { isAluminiumSection, type AluminiumFinishRecord } from '@invento/shared';
 import { inSubcategory, subcategoriesOf } from '@/services/subcategories';
-import { ALL_ALUMINIUM, aluminiumGroup, categoryFinishes, foldsAluminium, sectionsCategory } from '@/services/catalog-aluminium';
+import { ALL_ALUMINIUM, aluminiumGroup, categoryFinishes, foldsAluminium, listedProducts, sectionsCategory } from '@/services/catalog-aluminium';
 import { appSession, fetchFinishes, fetchInventory, fetchProducts, fetchSales, type InventoryRecord, type ProductRecord, type SaleRecord } from '@/services/api';
-import { formatMoney, formatQuantity, plural } from '@/services/format';
+import { formatMoney, formatQuantity, formatStock, plural } from '@/services/format';
 
 type StockFilter = 'all' | 'low' | 'out';
 type ProductSection = 'frequent' | 'recent' | 'favorites';
@@ -38,7 +38,8 @@ export default function ProductsScreen() {
   const [added, setAdded] = useState<{ id: string; notice: string } | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
-  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [everyProduct, setProducts] = useState<ProductRecord[]>([]);
+  const products = useMemo(() => listedProducts(everyProduct), [everyProduct]);
   const [inventory, setInventory] = useState<Record<string, InventoryRecord>>({});
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [favorites, setFavorites] = useState<Record<string, boolean>>({});
@@ -150,11 +151,11 @@ export default function ProductsScreen() {
   const aluminiumCategory = sectionsCategory(products);
   // Sections show as one "Aluminium" row until it is opened, or a search or filter asks for them.
   const folded = foldsAluminium({ search, finish: activeFinish, category, stock: stockFilter, unit: unitFilter, favoritesOnly: section === 'favorites' });
-  const aluminium = useMemo(() => (folded && !loading && !error ? aluminiumGroup(products, inventory, finishes) : null), [folded, loading, error, products, inventory, finishes]);
+  const aluminium = useMemo(() => (folded && !loading && !error ? aluminiumGroup(everyProduct, inventory, finishes) : null), [folded, loading, error, everyProduct, inventory, finishes]);
   const salesFrequency = useMemo(() => {
     const counts: Record<string, number> = {};
     sales.forEach((sale) => sale.items.forEach((item) => {
-      counts[item.productId] = (counts[item.productId] ?? 0) + 1;
+      for (const id of [item.productId, ...(item.sections ?? []).map((row) => row.productId)]) counts[id] = (counts[id] ?? 0) + 1;
     }));
     return counts;
   }, [sales]);
@@ -213,6 +214,10 @@ export default function ProductsScreen() {
           // Never stocked (no opening stock yet) reads differently from sold out: the fix is on the product's page.
           const notSetUp = !loading && !inventory[product.id];
           const out = quantity <= 0;
+          // A section has no price of its own: it is sold at the rate of its finish.
+          const rate = isAluminiumSection(product) ? finishes.find((entry) => entry.id === product.finishId)?.sellingRate : undefined;
+          const price = formatMoney(Number(rate ?? product.sellingPrice));
+          const priceUnit = formatUnitLabel(rate === undefined ? product.unit : 'KG');
           const isAdded = product.id === added?.id;
           const open = () => router.push(`/product/${product.id}`);
           const favoriteButton = (
@@ -233,17 +238,17 @@ export default function ProductsScreen() {
             const badge = stockBadge(quantity, Number(product.minimumStock));
             return (
               <View key={product.id} style={[styles.tile, isAdded && styles.addedCard]}>
-                <Pressable accessibilityRole="button" accessibilityLabel={`${product.name}, ${formatMoney(Number(product.sellingPrice))} per ${formatUnitLabel(product.unit)}, ${badge.label}`} onPress={open}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`${product.name}, ${price} per ${priceUnit}, ${badge.label}`} onPress={open}>
                   <View style={styles.tilePhoto}>
                     {product.imageThumbnail ? <StoredImage accessibilityLabel={product.name} source={fileSource(product.imageThumbnail)} style={styles.tileImage} resizeMode="cover" /> : <Text style={styles.tileInitials}>{productInitials(product.name)}</Text>}
                     {isAdded ? <Text style={styles.newTag}>New</Text> : null}
                   </View>
                   <View style={styles.tileBody}>
                     <Text numberOfLines={2} style={styles.tileName}>{product.name}</Text>
-                    <Text numberOfLines={1} style={styles.tilePrice}>{formatMoney(Number(product.sellingPrice))}<Text style={styles.tileUnit}> / {formatUnitLabel(product.unit)}</Text></Text>
+                    <Text numberOfLines={1} style={styles.tilePrice}>{price}<Text style={styles.tileUnit}> / {priceUnit}</Text></Text>
                     <View style={styles.tileStock}>
                       <Text numberOfLines={1} style={[styles.badge, styles[`badge_${badge.tone}`]]}>{badge.label}</Text>
-                      {quantity > 0 ? <Text numberOfLines={1} style={styles.tileQuantity}>{formatQuantity(quantity, product.unit, product.finishId ? inventory[product.id]?.pieceCount : null)}</Text> : null}
+                      {quantity > 0 ? <Text numberOfLines={1} style={styles.tileQuantity}>{formatStock(quantity, product)}</Text> : null}
                     </View>
                   </View>
                 </Pressable>
@@ -266,12 +271,12 @@ export default function ProductsScreen() {
               <Pressable onPress={open}>
                 <View style={styles.productFacts}>
                   <View style={styles.stockFact}>
-                    <Text style={[styles.stockValue, (out || notSetUp) ? styles.stockOut : low && styles.stockLow]}>{formatQuantity(quantity, product.unit, product.finishId ? inventory[product.id]?.pieceCount : null)}</Text>
+                    <Text style={[styles.stockValue, (out || notSetUp) ? styles.stockOut : low && styles.stockLow]}>{formatStock(quantity, product)}</Text>
                     <Text style={[styles.factLabel, (out || notSetUp) ? styles.factOut : low && styles.factLow]}>{notSetUp ? 'No opening stock' : out ? 'Out of stock' : low ? 'Below minimum' : 'Available'}</Text>
                   </View>
                   <View style={styles.priceFact}>
-                    <Text style={styles.factLabel}>SELL / {formatUnitLabel(product.unit)}</Text>
-                    <Text style={styles.sellValue}>{formatMoney(Number(product.sellingPrice))}</Text>
+                    <Text style={styles.factLabel}>SELL / {priceUnit}</Text>
+                    <Text style={styles.sellValue}>{price}</Text>
                   </View>
                 </View>
               </Pressable>
@@ -309,7 +314,7 @@ export default function ProductsScreen() {
           {!loading && error ? <Text style={styles.errorMessage}>{error}</Text> : null}
           {salesError ? <Text style={styles.activityMessage}>{salesError}</Text> : null}
           {aluminium ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Aluminium, ${plural(aluminium.sections, 'section')}, ${formatQuantity(aluminium.kg, 'KG', aluminium.pieces)} in stock. Show the sections`} onPress={() => (aluminiumCategory && categories.includes(aluminiumCategory) ? chooseCategory(aluminiumCategory) : setFinishId(ALL_ALUMINIUM))} style={styles.productCard}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Aluminium, ${plural(aluminium.sections, 'section')}, ${formatQuantity(aluminium.kg, 'KG')} in stock. Show the sections`} onPress={() => (aluminiumCategory && categories.includes(aluminiumCategory) ? chooseCategory(aluminiumCategory) : setFinishId(ALL_ALUMINIUM))} style={styles.productCard}>
               <View style={styles.cardTop}>
                 <View style={styles.productMain}>
                   <View style={styles.productIcon}><Ionicons name="layers-outline" size={22} color="#176B50" /></View>
@@ -322,8 +327,8 @@ export default function ProductsScreen() {
               </View>
               <View style={styles.productFacts}>
                 <View style={styles.stockFact}>
-                  <Text style={styles.stockValue}>{formatQuantity(aluminium.kg, 'KG', aluminium.pieces)}</Text>
-                  <Text style={styles.factLabel}>In stock, all sections</Text>
+                  <Text style={styles.stockValue}>{formatQuantity(aluminium.kg, 'KG')}</Text>
+                  <Text style={styles.factLabel}>In stock, all finishes</Text>
                 </View>
                 <View style={styles.priceFact}><Text style={styles.linkText}>Show sections</Text></View>
               </View>

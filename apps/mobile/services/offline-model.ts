@@ -1,5 +1,4 @@
-import { mergeLearnedAliases, type AluminiumFinishRecord, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
-import { movePieces } from './aluminium';
+import { isAluminiumSection, mergeLearnedAliases, type AluminiumFinishRecord, type LearnedAlias, type ProductAliasRecord } from '@invento/shared';
 import type { ProductExpectation, StockMovement, TransactionRecord } from './offline-transactions';
 import { applyAction, type PlannedAction } from './offline-actions';
 import type { AppSession, BusinessDetails, CustomerRecord, InventoryActivityRecord, InventoryRecord, PricingAccess, ProductRecord, SupplierRecord, SaleRecord, PurchaseRecord } from './api';
@@ -67,12 +66,11 @@ export function projectOffline(state: OfflineState): OfflineSnapshot {
       if (view[kind].some((entry) => entry.requestId === record.requestId)) continue;
       if (kind === 'sales') view.sales.push(record as SaleRecord); else view.purchases.push(record as PurchaseRecord);
       for (const movement of command.movements ?? []) {
-        let stock = view.inventory.find((entry) => entry.productId === movement.productId);
+        const stock = view.inventory.find((entry) => entry.productId === movement.productId);
         const balance = Number(stock?.quantity ?? 0) + movement.quantity;
-        if (stock) stock.quantity = balance; else view.inventory.push(stock = { productId: movement.productId, quantity: balance });
-        const pieces = movePieces(stock, movement.pieces);
+        if (stock) stock.quantity = balance; else view.inventory.push({ productId: movement.productId, quantity: balance });
         const product = view.products.find((entry) => entry.id === movement.productId) as ProductRecord | undefined;
-        if (product) view.inventoryActivity.unshift({ id: `${command.operationId}_${movement.productId}`, productId: product.id, type: command.entity === 'sale' ? 'SALE' : 'PURCHASE', quantity: Math.abs(movement.quantity), balanceAfter: balance, ...(pieces === undefined ? {} : { pieceCount: movement.pieces, pieceBalanceAfter: pieces }), createdAt: 'saleDate' in record ? record.saleDate : record.purchaseDate, note: `Pending sync · ${command.entity}`, product });
+        if (product) view.inventoryActivity.unshift({ id: `${command.operationId}_${movement.productId}`, productId: product.id, type: command.entity === 'sale' ? 'SALE' : 'PURCHASE', quantity: Math.abs(movement.quantity), balanceAfter: balance, createdAt: 'saleDate' in record ? record.saleDate : record.purchaseDate, note: `Pending sync · ${command.entity}`, product });
       }
     } else if (command.entity === 'action') {
       // A refused action (shown on the Sync screen) no longer changes what the phone shows.
@@ -81,7 +79,7 @@ export function projectOffline(state: OfflineState): OfflineSnapshot {
       const stock = command.localRecord as InventoryRecord;
       view.inventory = view.inventory.filter((record) => record.productId !== stock.productId).concat(stock);
       const product = view.products.find((record) => record.id === stock.productId) as ProductRecord | undefined;
-      if (product) view.inventoryActivity.unshift({ id: command.operationId, productId: stock.productId, type: 'OPENING_STOCK', quantity: stock.quantity, balanceAfter: stock.quantity, pieceCount: stock.pieceCount ?? null, pieceBalanceAfter: stock.pieceCount ?? null, createdAt: stock.createdAt ?? '', product });
+      if (product) view.inventoryActivity.unshift({ id: command.operationId, productId: stock.productId, type: 'OPENING_STOCK', quantity: stock.quantity, balanceAfter: stock.quantity, createdAt: stock.createdAt ?? '', product });
     } else {
       const record = { ...command.localRecord, syncState: command.state } as LocalRecord;
       view[command.entity as CatalogEntity] = view[command.entity as CatalogEntity].filter((entry) => entry.id !== command.entityId).concat(record);
@@ -137,7 +135,7 @@ export function acknowledgeCommand(state: OfflineState, operationId: string, rec
     const stock = record as InventoryRecord;
     state.snapshot.inventory = state.snapshot.inventory.filter((entry) => entry.productId !== stock.productId).concat(stock);
     const product = state.snapshot.products.find((entry) => entry.id === stock.productId) as ProductRecord | undefined;
-    if (product) state.snapshot.inventoryActivity.unshift({ id: operationId, productId: stock.productId, type: 'OPENING_STOCK', quantity: stock.quantity, balanceAfter: stock.quantity, pieceCount: stock.pieceCount ?? null, pieceBalanceAfter: stock.pieceCount ?? null, createdAt: stock.createdAt ?? '', product });
+    if (product) state.snapshot.inventoryActivity.unshift({ id: operationId, productId: stock.productId, type: 'OPENING_STOCK', quantity: stock.quantity, balanceAfter: stock.quantity, createdAt: stock.createdAt ?? '', product });
   } else {
     state.snapshot[command.entity as CatalogEntity] = state.snapshot[command.entity as CatalogEntity].filter((entry) => entry.id !== command.entityId).concat(record as LocalRecord);
   }
@@ -176,12 +174,19 @@ export function mergeSnapshot(previous: OfflineSnapshot, next: OfflineSnapshot, 
 /** How long a phone works from change-only downloads before downloading the whole business again. */
 export const FULL_DOWNLOAD_EVERY_MS = 24 * 60 * 60_000;
 /**
+ * Whether the copy was saved before aluminium was weighed per finish: its sections
+ * still hold kg, which this app would read as feet. It is downloaded again at once.
+ */
+export function beforeFinishWeights(snapshot: Pick<OfflineSnapshot, 'products'>) {
+  return (snapshot.products as unknown as ProductRecord[]).some((product) => isAluminiumSection(product) && product.unit !== 'FOOT');
+}
+/**
  * Whether the next download must be whole: the first one, a server without
  * change-only downloads, a day since the last whole one (a safety net), or
  * permissions changed (records once hidden must arrive, ones now hidden go).
  */
 export function needsFullDownload(snapshot: OfflineSnapshot, now = Date.now()) {
-  return !snapshot.cursor || !snapshot.fullAt || now - Date.parse(snapshot.fullAt) > FULL_DOWNLOAD_EVERY_MS;
+  return beforeFinishWeights(snapshot) || !snapshot.cursor || !snapshot.fullAt || now - Date.parse(snapshot.fullAt) > FULL_DOWNLOAD_EVERY_MS;
 }
 export function accessChanged(previous: OfflineSnapshot['access'], next: OfflineSnapshot['access']) {
   const a = [...(previous.permissions ?? [])].sort().join(',');

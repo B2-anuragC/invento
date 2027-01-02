@@ -1,13 +1,14 @@
 import { usePermissions } from '@/services/permissions';
 import { BackButton } from '@/components/back-button';
 import { FormError } from '@/components/form-error';
-import { formatDateTime, formatMoney, formatQuantity, unitLabel } from '@/services/format';
+import { formatDateTime, formatMoney, formatMovement, formatStock, unitLabel } from '@/services/format';
 import { HIDDEN_COST } from '@/services/cost-visibility-core';
 import { savedSpelling, subcategoriesOf } from '@/services/subcategories';
 import { hsnCodeError } from '@/services/gst';
 import { ProductPhoto, type ProductPhotoValue } from '@/components/product-photo';
-import { PiecesField } from '@/components/pieces-field';
-import { inventoryMovementLabel, inventoryMovementNote, normalizeHsnCode, pieceCountError, SECTION_NAME_MAX, sectionProductError, sectionProductName, sectionSku, type AluminiumFinishRecord } from '@invento/shared';
+import { SectionRow } from '@/components/section-fields';
+import { newSectionDraft, sectionDraftError } from '@/services/aluminium';
+import { inventoryMovementLabel, inventoryMovementNote, isFinishStock, normalizeHsnCode, pieceLengthError, pieceLengthOf, SECTION_NAME_MAX, SECTION_UNIT, sectionFeet, sectionProductError, sectionProductName, sectionSku, type AluminiumFinishRecord } from '@invento/shared';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { receiveStockNotice } from '@/services/stock-adjustment';
@@ -105,13 +106,17 @@ export default function ProductDetailsScreen() {
   const [hsnCode, setHsnCode] = useState('');
   const [minimumStock, setMinimumStock] = useState('0');
   const [openingStock, setOpeningStock] = useState('');
-  const [openingPieces, setOpeningPieces] = useState('');
+  /** A section's stock is typed as full pieces and cut feet, and kept in feet. */
+  const [openingCut, setOpeningCut] = useState(newSectionDraft(''));
+  const [pieceLength, setPieceLength] = useState('16');
   // Aluminium sections: the shop's finishes, and this product's finish and section.
   const [finishes, setFinishes] = useState<AluminiumFinishRecord[]>([]);
   const [finishId, setFinishId] = useState('');
   const [section, setSection] = useState('');
-  const [usesFinishRate, setUsesFinishRate] = useState(false);
   const finish = finishes.find((entry) => entry.id === finishId);
+  /** The finish's own KG product: its name, rate and status are changed on the Aluminium screen. */
+  const isFinish = isFinishStock(product);
+  const isSection = !!finishId && !isFinish;
   /** The name and SKU last suggested for a new section; only these are replaced, never typed ones. */
   const suggested = useRef({ name: '', sku: '' });
   const [editing, setEditing] = useState(isNew);
@@ -129,7 +134,7 @@ export default function ProductDetailsScreen() {
   const barcodeCheck = useRef(createBarcodeCheck());
 
   // Unsaved changes: compare the editable fields with the snapshot taken when editing began.
-  const currentForm = formSnapshot({ photo, name, sku, barcode, category, subcategory, unit, piecesPerUnit, sellingOptions, purchasePrice, sellingPrice, gstRate, hsnCode, minimumStock, openingStock, openingPieces, finishId, section, usesFinishRate });
+  const currentForm = formSnapshot({ photo, name, sku, barcode, category, subcategory, unit, piecesPerUnit, sellingOptions, purchasePrice, sellingPrice, gstRate, hsnCode, minimumStock, openingStock, openingCut, pieceLength, finishId, section });
   const [baselineForm, setBaselineForm] = useState<string | undefined>(isNew ? currentForm : undefined);
   // While reading (not editing) the baseline follows the form, so editing starts from what is shown.
   if (!editing && baselineForm !== currentForm) setBaselineForm(currentForm);
@@ -168,10 +173,11 @@ export default function ProductDetailsScreen() {
     setSellingPrice(String(productData.sellingPrice));
     setGstRate(String(productData.gstRate ?? 0));
     setHsnCode(productData.hsnCode ?? '');
-    setMinimumStock(String(productData.minimumStock));
+    // A section's alert level is typed in full pieces.
+    setMinimumStock(productData.finishId && productData.section ? String(Number((Number(productData.minimumStock) / pieceLengthOf(productData.pieceLengthFeet)).toFixed(3))) : String(productData.minimumStock));
+    setPieceLength(String(pieceLengthOf(productData.pieceLengthFeet)));
     setFinishId(productData.finishId ?? '');
     setSection(productData.section ?? '');
-    setUsesFinishRate(!!productData.usesFinishRate);
   };
   const cancelEditing = () => {
     if (product) fillForm(product);
@@ -196,11 +202,8 @@ export default function ProductDetailsScreen() {
     clearErrorOnEdit();
     if (nextFinishId !== finishId) {
       setFinishId(nextFinishId);
-      if (!nextFinishId) setUsesFinishRate(false);
-      else {
-        setUnit('KG');
-        if (!finishId) setUsesFinishRate(isNew);
-      }
+      if (nextFinishId) setUnit(SECTION_UNIT);
+      else if (finishId) setUnit('PIECE');
     }
     const nextFinish = finishes.find((entry) => entry.id === nextFinishId);
     if (!isNew || !nextFinish || !nextSection.trim()) return;
@@ -288,6 +291,8 @@ export default function ProductDetailsScreen() {
     return () => { active = false; };
   }, [id, isNew]));
 
+  const openingFeet = () => String(sectionFeet(Number(openingCut.pieces || 0), openingCut.feet.trim() || 0, product?.pieceLengthFeet ?? pieceLength));
+
   const saveProduct = async () => {
     const session = appSession.current;
     if (!session || saving || photoBusy || submitting.current) return;
@@ -308,14 +313,15 @@ export default function ProductDetailsScreen() {
       if (optionError) { setError(`Option ${index + 1}: ${optionError}`); return; }
     }
     if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(gstRate) || Number(gstRate) > 100) { setError('Enter a GST rate from 0 to 100%.'); return; }
-    const sectionError = finishId ? sectionProductError({ unit, section, sellingOptions }) : '';
+    const sectionError = isSection ? sectionProductError({ unit, section, sellingOptions }) || pieceLengthError(pieceLength) : '';
     if (sectionError) { setError(sectionError); return; }
     const hsnError = hsnCodeError(hsnCode);
     if (hsnError) { setError(hsnError); return; }
-    const recordStock = isNew && openingStock !== '' && can('inventory.adjust');
-    const openingPiecesError = finishId && isNew && (openingStock !== '' || openingPieces !== '') ? (openingStock === '' ? 'Enter the opening kg as well (0 if there is none).' : pieceCountError(openingPieces)) : '';
-    if (openingPiecesError) { setError(`Opening stock: ${openingPiecesError}`); return; }
-    const openingError = recordStock ? openingStockError(openingStock, unit, ['BOX', 'PACK', 'DOZEN'].includes(unit) ? groupSize || null : null) : '';
+    const opens = isSection ? openingCut.pieces !== '' || openingCut.feet !== '' : openingStock !== '';
+    const openingQuantity = isSection ? openingFeet() : openingStock;
+    const recordStock = isNew && (opens || isSection) && can('inventory.adjust');
+    if (recordStock && isSection && sectionDraftError(openingCut)) { setError(`Opening stock: ${sectionDraftError(openingCut)}`); return; }
+    const openingError = recordStock ? openingStockError(openingQuantity, unit, ['BOX', 'PACK', 'DOZEN'].includes(unit) ? groupSize || null : null) : '';
     if (openingError) { setError(openingError); return; }
     const input: ProductInput = {
       ...photo,
@@ -331,10 +337,10 @@ export default function ProductDetailsScreen() {
       sellingOptions: sellingOptionsForSave(sellingOptions, unit, groupSize || null),
       ...(['BOX', 'PACK'].includes(unit) && piecesPerUnit ? { piecesPerUnit: Number(piecesPerUnit) } : {}),
       // A hidden purchase price is left as it is.
-      ...(costHidden ? {} : { purchasePrice: decimalValue(purchasePrice, 2) }),
-      sellingPrice: usesFinishRate && finish ? finish.sellingRate : decimalValue(sellingPrice, 2),
-      ...(finishId ? { finishId, section, usesFinishRate } : product?.finishId ? { finishId: null } : {}),
-      minimumStock: decimalValue(minimumStock, 3),
+      ...(costHidden && !isSection ? {} : { purchasePrice: isSection ? '0.00' : decimalValue(purchasePrice, 2) }),
+      sellingPrice: isSection ? '0.00' : decimalValue(sellingPrice, 2),
+      ...(isFinish ? {} : finishId ? { finishId, section, pieceLengthFeet: String(pieceLengthOf(pieceLength)) } : product?.finishId ? { finishId: null } : {}),
+      minimumStock: isSection ? decimalValue(String(Number(minimumStock || 0) * pieceLengthOf(pieceLength)), 3) : decimalValue(minimumStock, 3),
     };
 
     submitting.current = true;
@@ -348,10 +354,10 @@ export default function ProductDetailsScreen() {
         let opening: { quantity: string; error?: string } | null = null;
         if (recordStock) {
           try {
-            await recordOpeningStock(session, createdProduct.id, openingStock, finishId ? Number(openingPieces) : undefined);
-            opening = { quantity: openingStock };
+            await recordOpeningStock(session, createdProduct.id, openingQuantity);
+            if (opens) opening = { quantity: openingQuantity };
           } catch (stockError) {
-            opening = { quantity: openingStock, error: stockError instanceof Error ? stockError.message : 'Could not record opening stock.' };
+            opening = { quantity: openingQuantity, error: stockError instanceof Error ? stockError.message : 'Could not record opening stock.' };
           }
         }
         sendAddedProduct({ id: createdProduct.id, name: createdProduct.name, notice: addedProductNotice(createdProduct.name, createdProduct.unit, opening, can('inventory.adjust')) });
@@ -373,20 +379,19 @@ export default function ProductDetailsScreen() {
 
   const saveOpeningStock = async () => {
     const session = appSession.current;
-    if (!session || !product || !quantityPattern.test(openingStock) || openingStock === '' || submitting.current) return;
-    const piecesProblem = product.finishId ? pieceCountError(openingPieces) : '';
-    if (piecesProblem) { setError(piecesProblem); return; }
+    if (!session || !product || submitting.current || (!isSection && (!quantityPattern.test(openingStock) || openingStock === ''))) return;
+    if (isSection && sectionDraftError(openingCut)) { setError(sectionDraftError(openingCut)); return; }
     submitting.current = true;
     setSaving(true);
     setError('');
     setNotice('');
     try {
-      const stock = await recordOpeningStock(session, product.id, openingStock, product.finishId ? Number(openingPieces) : undefined);
+      const stock = await recordOpeningStock(session, product.id, isSection ? openingFeet() : openingStock);
       const history = await fetchProductTransactions(session, product.id);
       setInventory(stock);
       setTransactions(history);
       setOpeningStock('');
-      setOpeningPieces('');
+      setOpeningCut(newSectionDraft(''));
       setNotice('Opening stock recorded. Inventory transactions will update this balance automatically.');
     } catch (stockError) {
       setError(stockError instanceof Error ? stockError.message : 'Could not record opening stock.');
@@ -443,14 +448,13 @@ export default function ProductDetailsScreen() {
     );
   }
 
-  const shownPrice = usesFinishRate && finish ? finish.sellingRate : sellingPrice;
   const productFinish = finishes.find((entry) => entry.id === product?.finishId);
   const currentStock = Number(inventory?.quantity ?? 0);
   const needsOpeningStock = !isNew && inventory?.createdAt === null;
   // The server refuses a new unit or box size once stock exists: show them read-only instead of failing on save.
   const unitFixed = !isNew && unitLocked(inventory, transactions.length);
   // Read mode: warn about low or no stock on an active product once its stock has been recorded.
-  const warning = product && product.status === 'ACTIVE' && !needsOpeningStock ? stockWarning(currentStock, Number(product.minimumStock), product.unit) : null;
+  const warning = product && product.status === 'ACTIVE' && !needsOpeningStock ? stockWarning(currentStock, Number(product.minimumStock), product.unit, (value) => formatStock(value, product)) : null;
   const tax = product ? taxSummary(product) : null;
   const groupSize = product ? groupSizeLabel(product.unit, product.piecesPerUnit) : null;
   const optionRows = product ? sellingOptionRows(product, product.sellingOptions) : [];
@@ -488,7 +492,8 @@ export default function ProductDetailsScreen() {
             ) : null}
             <View style={styles.form}>
             <Text style={styles.sectionTitle}>Item identity</Text>
-            {(finishes.some((entry) => entry.status === 'ACTIVE') || product?.finishId) && !(unitFixed && unit !== 'KG') ? <>
+            {isFinish ? <Text style={styles.helperText}>The weighed stock of {productFinish?.name ?? 'this finish'}. Its name, rate and status are changed on the Aluminium page.</Text> : null}
+            {!isFinish && (finishes.some((entry) => entry.status === 'ACTIVE') || product?.finishId) && !(unitFixed && unit !== SECTION_UNIT) ? <>
               <Text style={styles.label}>Aluminium finish</Text>
               <View accessibilityRole="radiogroup" accessibilityLabel="Aluminium finish" style={styles.units}>
                 {[{ id: '', name: 'Not aluminium' }, ...finishes.filter((entry) => entry.status === 'ACTIVE' || entry.id === finishId)].map((entry) => (
@@ -500,11 +505,14 @@ export default function ProductDetailsScreen() {
               {finishId ? <>
                 <Text style={styles.label}>Section</Text>
                 <TextInput accessibilityLabel="Section name" value={section} onChangeText={(value) => changeSection(finishId, value)} style={styles.input} placeholder="e.g. 3 Track Top" placeholderTextColor="#9CA3AF" maxLength={SECTION_NAME_MAX} />
-                <Text style={styles.helperText}>Stock is kept in kg and pieces, and counts in the {finish?.name ?? 'finish'} kg account.</Text>
+                <Text style={styles.helperText}>Counted in pieces and feet. Bills weigh all {finish?.name ?? 'finish'} sections together and use the rate of the finish.</Text>
+                <Text style={styles.label}>Full length of a piece (ft)</Text>
+                <TextInput accessibilityLabel="Full length of a piece in feet" value={pieceLength} onChangeText={(value) => { if (/^\d{0,3}(?:\.\d{0,2})?$/.test(value)) { setPieceLength(value); clearErrorOnEdit(); } }} keyboardType="decimal-pad" style={styles.input} placeholder="16" placeholderTextColor="#9CA3AF" />
               </> : null}
             </> : null}
             <Text style={styles.label}>Product name</Text>
             <TextInput accessibilityLabel="Product name"
+              editable={!isFinish}
               value={name}
               onChangeText={(value) => {
                 setName(value);
@@ -595,7 +603,7 @@ export default function ProductDetailsScreen() {
             </Modal>
 
             </View>
-            <View style={[styles.form, styles.formGap]}>
+            {isSection || isFinish ? null : <View style={[styles.form, styles.formGap]}>
             <Text style={styles.sectionTitle}>Stock & transaction unit</Text>
             <Text style={styles.label}>Unit</Text>
             {unitFixed ? <>
@@ -603,7 +611,7 @@ export default function ProductDetailsScreen() {
               <Text style={styles.helperText}>{UNIT_LOCKED_MESSAGE}</Text>
             </> : <>
             <View style={styles.units}>
-              {(finishId ? ['KG'] : productUnits).map((value) => {
+              {productUnits.map((value) => {
                 const selected = unit === value;
                 return (
                   <Pressable key={value} onPress={() => setUnit(value)} style={[styles.unitOption, selected && styles.unitSelected]}>
@@ -619,10 +627,10 @@ export default function ProductDetailsScreen() {
               <Text style={styles.helperText}>Set before recording opening stock to enable retail sales by piece. Prices and stock below use the selected stock unit.</Text>
             </> : null}
             </>}
-            </View>
-            {/* A section is sold by kg only; leftover options stay visible so they can be removed. */}
+            </View>}
+            {/* Aluminium is sold by weight only; leftover options stay visible so they can be removed. */}
             {finishId && !sellingOptions.length ? null : <View style={[styles.form, styles.formGap]}>
-            {finishId ? <Text style={[styles.helperText, styles.barcodeWarning]}>An aluminium section is sold by kg only. Remove these options to save.</Text> : null}
+            {finishId ? <Text style={[styles.helperText, styles.barcodeWarning]}>Aluminium is billed by weight only. Remove these options to save.</Text> : null}
             <View style={styles.optionHeading}>
               <View style={{ flex: 1 }}><Text style={styles.sectionTitle}>Selling options</Text><Text style={styles.helperText}>Other ways to sell this product, such as a pack of 10, each with its own price.</Text></View>
               <Text style={styles.optionCount}>{sellingOptions.length}/20</Text>
@@ -659,22 +667,12 @@ export default function ProductDetailsScreen() {
             {sellingOptions.length > 0 ? <Text style={styles.optionHint}>All options are saved with your product.</Text> : null}
             </View>}
             <View style={[styles.form, styles.formGap]}>
-            <Text style={styles.sectionTitle}>Pricing & reorder level</Text>
+            <Text style={styles.sectionTitle}>{isSection ? 'Stock' : 'Pricing & reorder level'}</Text>
+            {isSection ? null : <>
             <Text style={styles.label}>GST rate (%)</Text><TextInput accessibilityLabel="Product GST rate" value={gstRate} onChangeText={(value) => { if (/^\d{0,3}(?:\.\d{0,2})?$/.test(value)) setGstRate(value); }} keyboardType="decimal-pad" style={styles.input} />
             <Text style={styles.helperText}>Prices exclude GST. The configured rate is added when saving a sale or purchase; saved receipts keep their original rate.</Text>
             <Text style={styles.label}>HSN code (optional)</Text><TextInput accessibilityLabel="Product HSN code" value={hsnCode} onChangeText={(value) => { if (/^[\d ]{0,10}$/.test(value)) { setHsnCode(value); clearErrorOnEdit(); } }} keyboardType="number-pad" placeholder="e.g. 70052910" placeholderTextColor="#9CA3AF" maxLength={10} style={styles.input} />
             <Text style={styles.helperText}>4, 6 or 8 digits, printed beside this product on GST invoices.</Text>
-            {finish ? <>
-              <Text style={styles.label}>Selling rate</Text>
-              <View accessibilityRole="radiogroup" accessibilityLabel="Selling rate" style={styles.units}>
-                {[true, false].map((follows) => (
-                  <Pressable key={String(follows)} accessibilityRole="radio" accessibilityState={{ checked: usesFinishRate === follows }} aria-checked={usesFinishRate === follows} onPress={() => { setUsesFinishRate(follows); if (!follows && !Number(sellingPrice)) setSellingPrice(finish.sellingRate); clearErrorOnEdit(); }} style={[styles.unitOption, usesFinishRate === follows && styles.unitSelected]}>
-                    <Text style={[styles.unitText, usesFinishRate === follows && styles.unitTextSelected]}>{follows ? `${finish.name} rate` : 'Special rate'}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <Text style={styles.helperText}>{usesFinishRate ? `The price changes whenever the ${finish.name} rate changes.` : `This section keeps its own price when the ${finish.name} rate changes.`}</Text>
-            </> : null}
             <View style={styles.fieldsRow}>
               <View style={styles.field}>
                 <Text style={styles.label}>Purchase price</Text>
@@ -695,8 +693,8 @@ export default function ProductDetailsScreen() {
               <View style={styles.field}>
                 <Text style={styles.label}>Default price / {formatUnitLabel(unit)}</Text>
                 <TextInput accessibilityLabel={`Default price per ${formatUnitLabel(unit)}`}
-                  editable={!(usesFinishRate && finish)}
-                  value={usesFinishRate && finish ? finish.sellingRate : sellingPrice}
+                  editable={!isFinish}
+                  value={sellingPrice}
                   onChangeText={(value) => {
                     if (moneyPattern.test(value)) {
                       setSellingPrice(value);
@@ -710,8 +708,10 @@ export default function ProductDetailsScreen() {
                 />
               </View>
             </View>
-            {sellingPriceWarning(shownPrice, purchasePrice) ? <Text accessibilityLiveRegion="polite" style={[styles.helperText, styles.barcodeWarning]}>{sellingPriceWarning(shownPrice, purchasePrice)}</Text> : null}
-            <Text style={styles.label}>Low-stock alert level</Text>
+            {isFinish ? <Text style={styles.helperText}>The selling rate is changed on the Aluminium page.</Text> : null}
+            {sellingPriceWarning(sellingPrice, purchasePrice) ? <Text accessibilityLiveRegion="polite" style={[styles.helperText, styles.barcodeWarning]}>{sellingPriceWarning(sellingPrice, purchasePrice)}</Text> : null}
+            </>}
+            <Text style={styles.label}>Low-stock alert level{isSection ? ' (full pieces)' : ''}</Text>
             <TextInput accessibilityLabel="Low-stock alert level"
               value={minimumStock}
               onChangeText={(value) => {
@@ -728,7 +728,7 @@ export default function ProductDetailsScreen() {
             {isNew && can('inventory.adjust') ? (
               <>
                 <Text style={styles.label}>Opening stock (optional)</Text>
-                <TextInput
+                {isSection ? <SectionRow name={section || 'This section'} row={openingCut} disabled={saving} onChange={(row) => { setOpeningCut(row); clearErrorOnEdit(); }} /> : <TextInput
                   accessibilityLabel="Opening stock"
                   value={openingStock}
                   onChangeText={(value) => {
@@ -741,8 +741,7 @@ export default function ProductDetailsScreen() {
                   placeholder={`Quantity in ${formatUnitLabel(unit)}`}
                   placeholderTextColor="#9CA3AF"
                   keyboardType="decimal-pad"
-                />
-                {finishId ? <PiecesField label="Opening pieces" name={name || 'this section'} value={openingPieces} onChange={(value) => { setOpeningPieces(value); clearErrorOnEdit(); }} showHelp={false} style={{ marginBottom: 6 }} /> : null}
+                />}
                 <Text style={styles.helperText}>Recorded as the first stock entry when the product is created. You can also add it later.</Text>
               </>
             ) : null}
@@ -758,22 +757,21 @@ export default function ProductDetailsScreen() {
           <>
             <View style={[styles.stockCard, warning && (warning.tone === 'out' ? styles.stockCardOut : styles.stockCardLow), needsOpeningStock && styles.stockCardLow]}>
               <Text style={[styles.stockLabel, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Current stock</Text>
-              <Text style={[styles.stockValue, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{formatQuantity(currentStock, product?.unit ?? 'PIECE', product?.finishId ? inventory?.pieceCount : null)}</Text>
+              <Text style={[styles.stockValue, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{formatStock(currentStock, product ?? { unit: 'PIECE' })}</Text>
               {warning ? (
                 <View accessibilityRole="alert" style={styles.warningBox}>
                   <Text style={[styles.warningTitle, warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow]}>{warning.tone === 'out' ? '⚠ ' : '▼ '}{warning.title}</Text>
                   <Text style={[styles.warningText, warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow]}>{warning.message}</Text>
                 </View>
               ) : null}
-              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Minimum level: {formatQuantity(Number(product?.minimumStock ?? 0), product?.unit ?? 'PIECE')}</Text>
-              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>
+              <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Minimum level: {formatStock(product?.minimumStock ?? 0, product ?? { unit: 'PIECE' })}</Text>
+              {isSection ? null : <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>
                 {`Buy ${product?.purchasePrice == null ? HIDDEN_COST : formatMoney(Number(product.purchasePrice))} · `}
                 Sell {formatMoney(Number(product?.sellingPrice ?? 0))} / {formatUnitLabel(product?.unit ?? 'PIECE')}
-              </Text>
-              {product?.finishId ? <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{productFinish?.name ?? 'Aluminium'} · {product.section} · {product.usesFinishRate ? 'follows the finish rate' : 'special rate'}</Text> : null}
-              {product?.finishId && !needsOpeningStock && inventory?.pieceCount == null ? <Text style={[styles.stockMeta, styles.stockTextLow]}>Pieces not counted yet: tap Adjust stock and enter the counted pieces.</Text> : null}
+              </Text>}
+              {isSection && product ? <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{productFinish?.name ?? 'Aluminium'} · {product.section} · full length {pieceLengthOf(product.pieceLengthFeet)} ft</Text> : null}
               {needsOpeningStock ? <Text style={[styles.stockMeta, styles.stockTextLow]}>No opening stock yet: record it below before selling or buying this product.</Text> : null}
-              {product && Number(product.sellingPrice) <= 0 && !optionRows.length ? <Text style={[styles.stockMeta, styles.stockTextLow]}>No selling price set: tap Edit to add one. Until then, type the price on each bill.</Text> : null}
+              {product && !isSection && Number(product.sellingPrice) <= 0 && !optionRows.length ? <Text style={[styles.stockMeta, styles.stockTextLow]}>No selling price set: tap Edit to add one. Until then, type the price on each bill.</Text> : null}
             </View>
 
             {/* The next step for a new product, so it comes first. */}
@@ -781,9 +779,9 @@ export default function ProductDetailsScreen() {
               <View style={styles.openingCard}>
                 <Text style={styles.sectionTitle}>Record opening stock</Text>
                 <Text style={styles.helperText}>This creates the initial inventory ledger entry. It can only be recorded once.</Text>
-                {product?.finishId ? <PiecesField label="Opening pieces" name={product.name} value={openingPieces} onChange={(value) => { setOpeningPieces(value); clearErrorOnEdit(); }} showHelp={false} style={{ marginBottom: 8 }} /> : null}
+                {isSection ? <SectionRow name={section} row={openingCut} disabled={saving} onChange={(row) => { setOpeningCut(row); clearErrorOnEdit(); }} /> : null}
                 <View style={styles.openingRow}>
-                  <TextInput accessibilityLabel={`Opening stock in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
+                  {isSection ? <View style={styles.openingInput} /> : <TextInput accessibilityLabel={`Opening stock in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
                     value={openingStock}
                     onChangeText={(value) => {
                       if (quantityPattern.test(value)) {
@@ -795,15 +793,15 @@ export default function ProductDetailsScreen() {
                     placeholder={`Quantity in ${formatUnitLabel(product?.unit ?? 'PIECE')}`}
                     placeholderTextColor="#9CA3AF"
                     keyboardType="decimal-pad"
-                  />
-                  <Pressable disabled={saving || openingStock === ''} onPress={() => void saveOpeningStock()} style={[styles.smallAction, (saving || openingStock === '') && styles.disabled]}>
+                  />}
+                  <Pressable disabled={saving || (!isSection && openingStock === '')} onPress={() => void saveOpeningStock()} style={[styles.smallAction, (saving || (!isSection && openingStock === '')) && styles.disabled]}>
                     <Text style={styles.smallActionText}>{saving ? 'Saving' : 'Record'}</Text>
                   </Pressable>
                 </View>
               </View>
             ) : null}
 
-            {tax ? (
+            {tax && !isSection ? (
               <View style={styles.detailCard}>
                 <Text style={styles.sectionTitle}>Tax & selling</Text>
                 <View style={styles.detailRow}><Text style={styles.detailLabel}>GST rate</Text><Text style={styles.detailValue}>{tax.gst}</Text></View>
@@ -845,13 +843,13 @@ export default function ProductDetailsScreen() {
                   {inventoryMovementNote(transaction.note) ? <Text style={styles.historyNote}>{inventoryMovementNote(transaction.note)}</Text> : null}
                 </View>
                 <View style={styles.historyAmount}>
-                  <Text style={styles.historyQuantity}>{formatQuantity(Number(transaction.quantity), product?.unit ?? 'PIECE', transaction.pieceCount)}</Text>
-                  <Text style={styles.historyBalance}>Balance {formatQuantity(Number(transaction.balanceAfter), product?.unit ?? 'PIECE', transaction.pieceBalanceAfter)}</Text>
+                  <Text style={styles.historyQuantity}>{formatMovement(transaction.quantity, product ?? { unit: 'PIECE' })}</Text>
+                  <Text style={styles.historyBalance}>Balance {formatStock(transaction.balanceAfter, product ?? { unit: 'PIECE' })}</Text>
                 </View>
               </View>
             )) : <Text style={styles.helperText}>No stock transactions recorded.</Text>}
 
-            <Pressable disabled={!can(product?.status === 'INACTIVE' ? 'products.update' : 'products.delete')} onPress={toggleActive} style={[styles.deactivateButton, !can(product?.status === 'INACTIVE' ? 'products.update' : 'products.delete') && { display: 'none' }]}>
+            <Pressable disabled={!can(product?.status === 'INACTIVE' ? 'products.update' : 'products.delete')} onPress={toggleActive} style={[styles.deactivateButton, (isFinish || !can(product?.status === 'INACTIVE' ? 'products.update' : 'products.delete')) && { display: 'none' }]}>
               <Text style={styles.deactivateText}>{product?.status === 'INACTIVE' ? 'Reactivate product' : 'Deactivate product'}</Text>
             </Pressable>
           </>

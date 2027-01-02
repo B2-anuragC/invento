@@ -2,12 +2,12 @@ import { ActionButton, formatUnitLabel } from '@/components/invento-ui';
 import { FormError } from '@/components/form-error';
 import { Ionicons } from '@/components/ui/icon';
 import { appSession, createProduct, recordOpeningStock, type ProductRecord } from '@/services/api';
-import { PiecesField } from '@/components/pieces-field';
+import { SectionRow } from '@/components/section-fields';
 import { productChoices, reviewLineError, suggestSku, type ReviewLine } from '@/services/bill-scan';
 import { formatMoney } from '@/services/format';
 import { piecesPerUnitError } from '@/services/form-blockers';
 import { openingStockError } from '@/services/new-product';
-import { sellingUnitChoices } from '@invento/shared';
+import { isAluminiumSection, sellingUnitChoices } from '@invento/shared';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
@@ -47,7 +47,7 @@ export function ProductPickerSheet({ line, products, canCreate, onPick, onCreate
             <Pressable accessibilityRole="button" accessibilityLabel={`Use ${product.name}`} onPress={() => onPick(product)} style={styles.choiceMain}>
               <View style={styles.fill}>
                 <Text style={styles.bold}>{product.name}</Text>
-                <Text style={styles.meta}>{product.sku} · {formatMoney(Number(product.sellingPrice))} / {formatUnitLabel(product.unit)}{!search && scores.has(product.id) ? ` · ${Math.round((scores.get(product.id) ?? 0) * 100)}% match` : ''}</Text>
+                <Text style={styles.meta}>{product.sku} · {isAluminiumSection(product) ? 'Aluminium section' : `${formatMoney(Number(product.sellingPrice))} / ${formatUnitLabel(product.unit)}`}{!search && scores.has(product.id) ? ` · ${Math.round((scores.get(product.id) ?? 0) * 100)}% match` : ''}</Text>
               </View>
               <Ionicons name="chevron-forward" size={20} color="#737B77" />
             </Pressable>
@@ -70,20 +70,20 @@ export function ProductPickerSheet({ line, products, canCreate, onPick, onCreate
 }
 
 /**
- * Changes one scanned line: its product, quantity and rate, and for an
- * aluminium section its pieces. Slides up over the list; Save keeps the
+ * Changes one scanned line: its product, quantity and rate, or the pieces and
+ * cut feet of an aluminium section. Slides up over the list; Save keeps the
  * changes and counts the line as checked.
  */
 export function LineEditSheet({ line, product, number, onSave, onChangeProduct, onRemove, onClose }: {
   line: ReviewLine; product: ProductRecord | undefined; number: number;
-  onSave: (change: { quantity: string; price: string; pieces?: string }) => void; onChangeProduct: () => void; onRemove: () => void; onClose: () => void;
+  onSave: (change: { quantity: string; price: string; pieces?: string; feet?: string }) => void; onChangeProduct: () => void; onRemove: () => void; onClose: () => void;
 }) {
   const [quantity, setQuantity] = useState(line.quantity);
   const [price, setPrice] = useState(line.price);
-  const [pieces, setPieces] = useState(line.pieces ?? '');
-  const section = Boolean(product?.finishId);
+  const [cut, setCut] = useState({ productId: line.productId ?? '', pieces: line.pieces ?? '', feet: line.feet ?? '' });
+  const section = Boolean(line.section);
   const unit = product ? product.sellingOptions?.find((option) => option.id === line.optionId)?.name ?? formatUnitLabel(product.unit) : line.scanned.unit ? formatUnitLabel(line.scanned.unit) : '';
-  const problem = product ? reviewLineError({ ...line, quantity, price }, product) : '';
+  const problem = product ? reviewLineError({ ...line, quantity, price, pieces: cut.pieces, feet: cut.feet }, product) : '';
   const amount = (Number(quantity) || 0) * (Number(price) || 0);
   const written = line.scanned.text || line.scanned.name;
   return (
@@ -94,12 +94,14 @@ export function LineEditSheet({ line, product, number, onSave, onChangeProduct, 
           <Text numberOfLines={2} style={[styles.bold, styles.fill, !product && styles.missing]}>{product ? product.name : 'No product chosen'}</Text>
           <Text style={styles.green}>{product ? 'Change product' : 'Choose product'}</Text>
         </Pressable>
-        <View style={styles.fields}>
+        {section ? <>
+          <SectionRow name="On this bill" row={cut} onChange={setCut} />
+          <Text style={styles.meta}>Weight and rate are on the line of the whole finish.</Text>
+        </> : <><View style={styles.fields}>
           <View style={styles.field}>
-            <Text style={styles.small}>{section ? 'Weight (kg)' : `Qty${unit ? ` (${unit})` : ''}`}</Text>
+            <Text style={styles.small}>{`Qty${unit ? ` (${unit})` : ''}`}</Text>
             <TextInput accessibilityLabel={`Quantity, line ${number}`} value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" selectTextOnFocus style={styles.input} />
           </View>
-          {section ? <PiecesField name={product?.name ?? 'this section'} value={pieces} onChange={setPieces} showHelp={false} style={styles.piecesField} /> : null}
           <View style={styles.field}>
             <Text style={styles.small}>Rate (₹{unit ? ` per ${unit}` : ''})</Text>
             <TextInput accessibilityLabel={`Rate, line ${number}`} value={price} onChangeText={setPrice} keyboardType="decimal-pad" selectTextOnFocus style={styles.input} />
@@ -108,15 +110,14 @@ export function LineEditSheet({ line, product, number, onSave, onChangeProduct, 
         <View style={styles.amountBox}>
           <Text style={[styles.meta, styles.fill]}>Amount</Text>
           <Text style={styles.title}>{formatMoney(amount)}</Text>
-        </View>
-        {section ? <Text style={styles.meta}>Pieces are counted for stock only; the amount is kg × rate. You can also type them on the bill.</Text> : null}
+        </View></>}
         {line.converted && quantity === line.quantity ? <Text style={styles.meta}>Converted {line.converted}</Text> : null}
-        {line.scanned.amount && Math.abs(Number(line.scanned.amount) - amount) > 1 ? <Text style={styles.meta}>The bill says {formatMoney(Number(line.scanned.amount))} for this line.</Text> : null}
-        <FormError message={problem} />
+        {!section && line.scanned.amount && Math.abs(Number(line.scanned.amount) - amount) > 1 ? <Text style={styles.meta}>The bill says {formatMoney(Number(line.scanned.amount))} for this line.</Text> : null}
+        <FormError message={section ? '' : problem} />
       </ScrollView>
       <View style={styles.row}>
         <View style={styles.fill}><ActionButton fullWidth variant="secondary" title="Remove" onPress={onRemove} /></View>
-        <View style={{ flex: 2 }}><ActionButton fullWidth title="Save" disabled={!product || Boolean(problem)} onPress={() => onSave({ quantity, price, ...(section ? { pieces } : {}) })} /></View>
+        <View style={{ flex: 2 }}><ActionButton fullWidth title="Save" disabled={!product || Boolean(problem)} onPress={() => onSave({ quantity, price, ...(section ? { pieces: cut.pieces, feet: cut.feet } : {}) })} /></View>
       </View>
     </Sheet>
   );
@@ -234,6 +235,5 @@ const styles = StyleSheet.create({
   productBox: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: '#DEE5E1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   fields: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   field: { flex: 1, minWidth: 0, gap: 5 },
-  piecesField: { flex: 1, minWidth: 0, marginTop: 0 },
   amountBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F1F7F4', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
 });

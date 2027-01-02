@@ -98,6 +98,8 @@ describe('item edits on the phone', () => {
     const view = business();
     view.sales[0].amountPaid = '23.60';
     const plan = planBillEdit(view, 'sale', 'sale_1', { requestId: 'req_edit_1', revision: 1, reason: 'Customer took one', chargeGst: true, expectedTotal: '11.80', expectedRefund: '11.80', items: [{ productId: 'product', quantity: '1', sellingPrice: '10.00' }] }, now);
+    // The server sends the bill with its old net total; the edited copy must not keep it.
+    expect((planBillEdit({ ...view, sales: view.sales.map((sale) => ({ ...sale, netTotal: sale.total })) } as typeof view, 'sale', 'sale_1', { requestId: 'req_edit_1', revision: 1, reason: 'Customer took one', chargeGst: true, expectedTotal: '11.80', expectedRefund: '11.80', items: [{ productId: 'product', quantity: '1', sellingPrice: '10.00' }] }, now)).record).toMatchObject({ total: '11.80', netTotal: '11.80', amountPaid: '11.80' });
     expect(plan.record).toMatchObject({ id: 'sale_1', total: '11.80', amountPaid: '11.80', revision: 2, editReason: 'Customer took one' });
     expect(plan.record?.payments?.at(-1)).toMatchObject({ kind: 'REFUND', amount: '11.80' });
     expect(plan.movements).toEqual([expect.objectContaining({ productId: 'product', quantity: 1, type: 'RETURN_IN' })]);
