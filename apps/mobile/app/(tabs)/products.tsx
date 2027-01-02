@@ -16,6 +16,8 @@ import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, 
 
 import { ActionButton, AppScreen, appColors, formatUnitLabel } from '@/components/invento-ui';
 import type { AluminiumFinishRecord } from '@invento/shared';
+import { inSubcategory, subcategoriesOf } from '@/services/subcategories';
+import { ALL_ALUMINIUM, aluminiumGroup, categoryFinishes, foldsAluminium, sectionsCategory } from '@/services/catalog-aluminium';
 import { appSession, fetchFinishes, fetchInventory, fetchProducts, fetchSales, type InventoryRecord, type ProductRecord, type SaleRecord } from '@/services/api';
 import { formatMoney, formatQuantity, plural } from '@/services/format';
 
@@ -44,6 +46,7 @@ export default function ProductsScreen() {
   const [category, setCategory] = useState('All');
   const [finishes, setFinishes] = useState<AluminiumFinishRecord[]>([]);
   const [finishId, setFinishId] = useState('');
+  const [subcategory, setSubcategory] = useState('');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [unitFilter, setUnitFilter] = useState('All');
   const [showFilters, setShowFilters] = useState(false);
@@ -54,7 +57,7 @@ export default function ProductsScreen() {
   const [error, setError] = useState('');
   const [salesError, setSalesError] = useState('');
   const openFilters = () => { Keyboard.dismiss(); setShowFilters(true); };
-  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
+  const resetFilters = () => { setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setSubcategory(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent'); };
 
   useEffect(() => {
     const session = appSession.current;
@@ -72,7 +75,7 @@ export default function ProductsScreen() {
       const product = receiveAddedProduct();
       if (product) {
         setAdded({ id: product.id, notice: product.notice });
-        setSearch(''); setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent');
+        setSearch(''); setCategory('All'); setStockFilter('all'); setUnitFilter('All'); setFinishId(''); setSubcategory(''); setStatus('ACTIVE'); setSortByPrice(false); setSection('frequent');
       }
       return () => setAdded(null);
     }, []),
@@ -135,7 +138,19 @@ export default function ProductsScreen() {
   );
   const usedFinishes = finishes.filter((finish) => products.some((product) => product.finishId === finish.id));
   // A finish no longer in the list stops filtering.
-  const activeFinish = usedFinishes.some((finish) => finish.id === finishId) ? finishId : '';
+  // The second row of chips follows the chosen category: only the finishes its products use.
+  const subFinishes = categoryFinishes(category, products, usedFinishes);
+  // "All aluminium" is how the Aluminium row opens when the sections are not filed under one category.
+  const allAluminium = category === 'All' && finishId === ALL_ALUMINIUM && usedFinishes.length > 0;
+  const activeFinish = allAluminium || subFinishes.some((finish) => finish.id === finishId) ? finishId : '';
+  const chooseCategory = (value: string) => { setCategory(value); setFinishId(''); setSubcategory(''); };
+  // Other categories offer their own kinds instead: Glass › One way, Hardware › Screws.
+  const subcategories = useMemo(() => (subFinishes.length ? [] : subcategoriesOf(products, category)), [subFinishes.length, products, category]);
+  const activeSubcategory = subcategories.some((name) => name === subcategory) ? subcategory : '';
+  const aluminiumCategory = sectionsCategory(products);
+  // Sections show as one "Aluminium" row until it is opened, or a search or filter asks for them.
+  const folded = foldsAluminium({ search, finish: activeFinish, category, stock: stockFilter, unit: unitFilter, favoritesOnly: section === 'favorites' });
+  const aluminium = useMemo(() => (folded && !loading && !error ? aluminiumGroup(products, inventory, finishes) : null), [folded, loading, error, products, inventory, finishes]);
   const salesFrequency = useMemo(() => {
     const counts: Record<string, number> = {};
     sales.forEach((sale) => sale.items.forEach((item) => {
@@ -155,7 +170,8 @@ export default function ProductsScreen() {
         item.name.toLowerCase().includes(query) ||
         item.sku.toLowerCase().includes(query) ||
         item.barcode?.toLowerCase().includes(query) ||
-        item.category?.toLowerCase().includes(query);
+        item.category?.toLowerCase().includes(query) ||
+        item.subcategory?.toLowerCase().includes(query);
       const quantity = Number(inventory[item.id]?.quantity ?? 0);
       const lowStock = quantity < Number(item.minimumStock);
       const matchesStock = stockFilter === 'all' ||
@@ -163,7 +179,8 @@ export default function ProductsScreen() {
         (stockFilter === 'out' && quantity <= 0);
       return matchesSearch && (category === 'All' || item.category?.trim() === category) &&
         (unitFilter === 'All' || item.unit === unitFilter) && matchesStock &&
-        (!activeFinish || item.finishId === activeFinish) &&
+        inSubcategory(item, activeSubcategory) &&
+        (activeFinish === ALL_ALUMINIUM ? !!item.finishId : !activeFinish || item.finishId === activeFinish) && !(folded && item.finishId) &&
         (section !== 'favorites' || favorites[item.id]);
     });
 
@@ -173,7 +190,7 @@ export default function ProductsScreen() {
       if (section === 'recent') return right.updatedAt.localeCompare(left.updatedAt);
       return left.name.localeCompare(right.name);
     }), added?.id ?? null);
-  }, [activeFinish, added, category, favorites, inventory, products, salesFrequency, search, section, sortByPrice, stockFilter, unitFilter]);
+  }, [activeFinish, activeSubcategory, folded, added, category, favorites, inventory, products, salesFrequency, search, section, sortByPrice, stockFilter, unitFilter]);
 
   const lowStockCount = products.filter((product) => {
     const quantity = Number(inventory[product.id]?.quantity ?? 0);
@@ -186,7 +203,7 @@ export default function ProductsScreen() {
     else if (key === 'unit') setUnitFilter('All');
     else if (key === 'status') setStatus('ACTIVE');
   };
-  const filterCount = Number(category !== 'All') + Number(stockFilter !== 'all') + Number(unitFilter !== 'All') + Number(status !== 'ACTIVE') + Number(!!activeFinish);
+  const filterCount = Number(category !== 'All') + Number(stockFilter !== 'all') + Number(unitFilter !== 'All') + Number(status !== 'ACTIVE') + Number(!!activeFinish) + Number(!!activeSubcategory);
 
   const grid = useListingGrid(listingView, 2);
   const rows = useMemo(() => (!loading && !error ? chunkRows(filteredProducts, grid.columns) : []), [loading, error, filteredProducts, grid.columns]);
@@ -241,7 +258,7 @@ export default function ProductsScreen() {
                   <View style={styles.productIcon}>{product.imageThumbnail ? <ProductThumbnail uri={product.imageThumbnail} size={44} /> : <Text style={styles.productIconText}>◇</Text>}</View>
                   <View style={styles.productTitleWrap}>
                     <Text numberOfLines={1} style={styles.productName}>{product.name}</Text>
-                    <Text numberOfLines={1} style={styles.productMeta}>{isAdded ? 'New · ' : ''}{product.category || 'Uncategorized'} · {product.sku}</Text>
+                    <Text numberOfLines={1} style={styles.productMeta}>{isAdded ? 'New · ' : ''}{product.category || 'Uncategorized'}{product.subcategory ? ` › ${product.subcategory}` : ''} · {product.sku}</Text>
                   </View>
                 </Pressable>
                 {favoriteButton}
@@ -271,14 +288,16 @@ export default function ProductsScreen() {
         </>} />}
         bar={<StickyBar>
           <SearchField accessibilityLabel="Search products" value={search} onChangeText={setSearch} placeholder="Name, SKU or barcode" trailing={<FilterButton text={filterButtonLabels(filterCount).text} accessibilityLabel={`Filters and sorting${filterCount ? `, ${filterCount} active filters` : ''}`} active={filterCount > 0} onPress={openFilters} />} />
-          {categories.length > 1 || sheetChips.length ? <ChipRow label={categories.length > 1 ? 'Categories' : 'Filters that are on'} options={categories.length > 1 ? categories.map((value) => ({ key: value, label: value, accessibilityLabel: `Category: ${value}`, selected: category === value, onPress: () => setCategory(value) })) : []} clearable={sheetChips} onClear={clearSheetFilter} /> : null}
-          {usedFinishes.length ? <ChipRow label="Aluminium finishes" options={[{ id: '', name: 'All products' }, ...usedFinishes].map((finish) => ({ key: finish.id || 'all', label: finish.name, accessibilityLabel: finish.id ? `Finish: ${finish.name}` : 'All products', selected: activeFinish === finish.id, onPress: () => setFinishId(finish.id) }))} /> : null}
+          {categories.length > 1 || sheetChips.length ? <ChipRow label={categories.length > 1 ? 'Categories' : 'Filters that are on'} options={categories.length > 1 ? categories.map((value) => ({ key: value, label: value, accessibilityLabel: `Category: ${value}`, selected: category === value, onPress: () => chooseCategory(value) })) : []} clearable={sheetChips} onClear={clearSheetFilter} /> : null}
+          {allAluminium ? <ChipRow label="Aluminium" options={[{ key: 'all', label: 'All products', selected: false, onPress: () => setFinishId('') }, { key: 'aluminium', label: 'All aluminium', accessibilityLabel: 'All aluminium sections', selected: true, onPress: () => undefined }]} /> : null}
+          {subFinishes.length ? <ChipRow label={`${category} finishes`} options={[{ id: '', name: `All ${category}` }, ...subFinishes].map((finish) => ({ key: finish.id || 'all', label: finish.name, accessibilityLabel: finish.id ? `Finish: ${finish.name}` : `All ${category}`, selected: activeFinish === finish.id, onPress: () => setFinishId(finish.id) }))} /> : null}
+          {subcategories.length ? <ChipRow label={`Kinds of ${category}`} options={['', ...subcategories].map((name) => ({ key: name || 'all', label: name || `All ${category}`, accessibilityLabel: name ? `Subcategory: ${name}` : `All ${category}`, selected: activeSubcategory === name, onPress: () => setSubcategory(name) }))} /> : null}
           <View style={styles.resultsBar}>
-            <Text style={styles.resultCount}>{loading ? 'Loading products…' : `${plural(filteredProducts.length, 'product')}${categories.length > 1 ? ` · ${plural(categories.length - 1, 'category', 'categories')}` : ''}`}{status === 'INACTIVE' ? ' · Inactive' : ''}</Text>
+            <Text style={styles.resultCount}>{loading ? 'Loading products…' : `${plural(filteredProducts.length, 'product')}${aluminium ? ` + ${plural(aluminium.sections, 'aluminium section')}` : ''}${categories.length > 1 ? ` · ${plural(categories.length - 1, 'category', 'categories')}` : ''}`}{status === 'INACTIVE' ? ' · Inactive' : ''}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Change product grouping and sort" onPress={openFilters} style={styles.browseButton}><Text style={styles.linkText}>{sortByPrice ? 'Price ↑' : section === 'frequent' ? 'Frequent' : sectionLabels[section]}</Text><Ionicons name="chevron-down" size={14} color="#176B50" /></Pressable>
           </View>
         </StickyBar>}
-        top={added || loading || error || salesError || filteredProducts.length === 0 ? <View>
+        top={added || loading || error || salesError || aluminium || filteredProducts.length === 0 ? <View>
           {added ? (
             <View accessibilityRole="alert" style={styles.addedNotice}>
               <Ionicons name="checkmark-circle" size={20} color="#0F766E" />
@@ -289,7 +308,28 @@ export default function ProductsScreen() {
           {loading ? <ActivityIndicator color={appColors.primary} style={styles.stateMessage} /> : null}
           {!loading && error ? <Text style={styles.errorMessage}>{error}</Text> : null}
           {salesError ? <Text style={styles.activityMessage}>{salesError}</Text> : null}
-          {!loading && !error && filteredProducts.length === 0 ? (
+          {aluminium ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Aluminium, ${plural(aluminium.sections, 'section')}, ${formatQuantity(aluminium.kg, 'KG', aluminium.pieces)} in stock. Show the sections`} onPress={() => (aluminiumCategory && categories.includes(aluminiumCategory) ? chooseCategory(aluminiumCategory) : setFinishId(ALL_ALUMINIUM))} style={styles.productCard}>
+              <View style={styles.cardTop}>
+                <View style={styles.productMain}>
+                  <View style={styles.productIcon}><Ionicons name="layers-outline" size={22} color="#176B50" /></View>
+                  <View style={styles.productTitleWrap}>
+                    <Text numberOfLines={1} style={styles.productName}>Aluminium</Text>
+                    <Text numberOfLines={1} style={styles.productMeta}>{plural(aluminium.sections, 'section')}{aluminium.finishes.length ? ` · ${aluminium.finishes.join(', ')}` : ''}</Text>
+                  </View>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color="#176B50" />
+              </View>
+              <View style={styles.productFacts}>
+                <View style={styles.stockFact}>
+                  <Text style={styles.stockValue}>{formatQuantity(aluminium.kg, 'KG', aluminium.pieces)}</Text>
+                  <Text style={styles.factLabel}>In stock, all sections</Text>
+                </View>
+                <View style={styles.priceFact}><Text style={styles.linkText}>Show sections</Text></View>
+              </View>
+            </Pressable>
+          ) : null}
+          {!loading && !error && filteredProducts.length === 0 && !aluminium ? (
             <View style={styles.emptyState}>
               <Text style={styles.emptyTitle}>{section === 'favorites' && !search ? 'No favorites yet' : search || filterCount ? 'No matching products' : 'No products here yet'}</Text>
               <Text style={styles.emptyCopy}>

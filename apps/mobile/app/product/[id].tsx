@@ -2,11 +2,13 @@ import { usePermissions } from '@/services/permissions';
 import { BackButton } from '@/components/back-button';
 import { FormError } from '@/components/form-error';
 import { formatDateTime, formatMoney, formatQuantity, unitLabel } from '@/services/format';
+import { HIDDEN_COST } from '@/services/cost-visibility-core';
+import { savedSpelling, subcategoriesOf } from '@/services/subcategories';
 import { hsnCodeError } from '@/services/gst';
 import { ProductPhoto, type ProductPhotoValue } from '@/components/product-photo';
 import { PiecesField } from '@/components/pieces-field';
 import { inventoryMovementLabel, inventoryMovementNote, normalizeHsnCode, pieceCountError, SECTION_NAME_MAX, sectionProductError, sectionProductName, sectionSku, type AluminiumFinishRecord } from '@invento/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { receiveStockNotice } from '@/services/stock-adjustment';
 import { groupSizeLabel, sellingOptionRows, stockWarning, taxSummary } from '@/services/product-summary';
@@ -71,6 +73,8 @@ export default function ProductDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const isNew = id === 'new';
   const [product, setProduct] = useState<ProductRecord | null>(null);
+  // The purchase price of a saved product is not on this screen unless the role allows it and the phone shows costs.
+  const costHidden = !isNew && !!product && product.purchasePrice == null;
   const [inventory, setInventory] = useState<InventoryRecord | null>(null);
   const [transactions, setTransactions] = useState<InventoryTransactionRecord[]>([]);
   const [photo, setPhoto] = useState<ProductPhotoValue>({ imageThumbnail: null, imageOriginal: null });
@@ -83,6 +87,11 @@ export default function ProductDetailsScreen() {
   const insets = useSafeAreaInsets();
   const [category, setCategory] = useState('');
   const [categories, setCategories] = useState<string[]>([]);
+  const [subcategory, setSubcategory] = useState('');
+  const [subcategoryOpen, setSubcategoryOpen] = useState(false);
+  const [newSubcategory, setNewSubcategory] = useState(false);
+  // Every product's category and subcategory, to offer the subcategories this category already uses.
+  const [filed, setFiled] = useState<{ category?: string | null; subcategory?: string | null }[]>([]);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [newCategory, setNewCategory] = useState(false);
   const [categoryLoading, setCategoryLoading] = useState(() => Boolean(appSession.current));
@@ -120,7 +129,7 @@ export default function ProductDetailsScreen() {
   const barcodeCheck = useRef(createBarcodeCheck());
 
   // Unsaved changes: compare the editable fields with the snapshot taken when editing began.
-  const currentForm = formSnapshot({ photo, name, sku, barcode, category, unit, piecesPerUnit, sellingOptions, purchasePrice, sellingPrice, gstRate, hsnCode, minimumStock, openingStock, openingPieces, finishId, section, usesFinishRate });
+  const currentForm = formSnapshot({ photo, name, sku, barcode, category, subcategory, unit, piecesPerUnit, sellingOptions, purchasePrice, sellingPrice, gstRate, hsnCode, minimumStock, openingStock, openingPieces, finishId, section, usesFinishRate });
   const [baselineForm, setBaselineForm] = useState<string | undefined>(isNew ? currentForm : undefined);
   // While reading (not editing) the baseline follows the form, so editing starts from what is shown.
   if (!editing && baselineForm !== currentForm) setBaselineForm(currentForm);
@@ -150,10 +159,12 @@ export default function ProductDetailsScreen() {
     barcodeCheck.current.cancel();
     setBarcodeNotice(null);
     setCategory(productData.category ?? '');
+    setSubcategory(productData.subcategory ?? '');
+    setNewSubcategory(false);
     setUnit(productData.unit);
     setSellingOptions(normalizeSellingOptions(productData.sellingOptions ?? [], productData.unit, productData.unit === 'DOZEN' ? 12 : productData.piecesPerUnit ?? null));
     setPiecesPerUnit(productData.piecesPerUnit ? String(productData.piecesPerUnit) : '');
-    setPurchasePrice(String(productData.purchasePrice));
+    setPurchasePrice(productData.purchasePrice == null ? '' : String(productData.purchasePrice));
     setSellingPrice(String(productData.sellingPrice));
     setGstRate(String(productData.gstRate ?? 0));
     setHsnCode(productData.hsnCode ?? '');
@@ -173,6 +184,8 @@ export default function ProductDetailsScreen() {
     if (error) setError('');
   };
 
+  const subcategories = useMemo(() => subcategoriesOf(filed, category), [filed, category]);
+  const clearSubcategory = () => { setSubcategory(''); setNewSubcategory(false); setSubcategoryOpen(false); };
   const clearErrorOnEdit = () => {
     if (error) setError('');
   };
@@ -221,6 +234,7 @@ export default function ProductDetailsScreen() {
     const session = appSession.current;
     if (!session) return;
     fetchFinishes(session).then((values) => { if (active) setFinishes(values); }).catch(() => undefined);
+    fetchProducts(session).then((values) => { if (active) setFiled(values.map(({ category: filedUnder, subcategory: kind }) => ({ category: filedUnder, subcategory: kind }))); }).catch(() => undefined);
     fetchProductCategories(session).then((values) => {
       if (active) setCategories([...new Set(values)].sort((left, right) => left.localeCompare(right)));
     }).catch(() => { if (active) setCategoryLoadError(true); }).finally(() => { if (active) setCategoryLoading(false); });
@@ -311,10 +325,13 @@ export default function ProductDetailsScreen() {
       sku: cleanSku,
       barcode: barcode.trim(),
       category: category.trim(),
+      // Sections are told apart by their finish; a product with no category has nothing to sit under.
+      subcategory: finishId || !category.trim() ? '' : savedSpelling(subcategory, subcategories),
       unit,
       sellingOptions: sellingOptionsForSave(sellingOptions, unit, groupSize || null),
       ...(['BOX', 'PACK'].includes(unit) && piecesPerUnit ? { piecesPerUnit: Number(piecesPerUnit) } : {}),
-      purchasePrice: decimalValue(purchasePrice, 2),
+      // A hidden purchase price is left as it is.
+      ...(costHidden ? {} : { purchasePrice: decimalValue(purchasePrice, 2) }),
       sellingPrice: usesFinishRate && finish ? finish.sellingRate : decimalValue(sellingPrice, 2),
       ...(finishId ? { finishId, section, usesFinishRate } : product?.finishId ? { finishId: null } : {}),
       minimumStock: decimalValue(minimumStock, 3),
@@ -447,7 +464,7 @@ export default function ProductDetailsScreen() {
           <BackButton fallback="/(tabs)/products" style={styles.backButton} />
           <View style={styles.headerText}>
             <Text style={styles.title}>{isNew ? 'New product' : product?.name}</Text>
-            <Text style={styles.subtitle}>{isNew ? 'CATALOG · OWNER VIEW' : `${product?.category ? `${product.category} · ` : ''}${product?.sku} · ${product?.status.toLowerCase()}`}</Text>
+            <Text style={styles.subtitle}>{isNew ? 'CATALOG · OWNER VIEW' : `${product?.category ? `${product.category}${product.subcategory ? ` › ${product.subcategory}` : ''} · ` : ''}${product?.sku} · ${product?.status.toLowerCase()}`}</Text>
           </View>
           {!isNew && !editing && can('products.update') ? (
             <Pressable onPress={() => { setPhoto({ images: product?.images, imageThumbnail: product?.imageThumbnail ?? null, imageOriginal: product?.imageOriginal ?? null }); setEditing(true); }} style={styles.smallAction}>
@@ -504,13 +521,28 @@ export default function ProductDetailsScreen() {
             </Pressable>
             {categoryOpen ? <View style={styles.categoryDropdown}>
               <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                {[...new Set([...(category && !newCategory ? [category] : []), ...categories])].map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: category === value }} onPress={() => { setCategory(value); setNewCategory(false); setCategoryOpen(false); clearErrorOnEdit(); }} style={[styles.categoryRow, category === value && { backgroundColor: '#EDF6F0' }]}><Text style={{ color: '#24332A', flex: 1 }}>{value}</Text>{category === value ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#176B50' }}>✓</Text> : null}</Pressable>)}
+                {[...new Set([...(category && !newCategory ? [category] : []), ...categories])].map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: category === value }} onPress={() => { if (value !== category) clearSubcategory(); setCategory(value); setNewCategory(false); setCategoryOpen(false); clearErrorOnEdit(); }} style={[styles.categoryRow, category === value && { backgroundColor: '#EDF6F0' }]}><Text style={{ color: '#24332A', flex: 1 }}>{value}</Text>{category === value ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#176B50' }}>✓</Text> : null}</Pressable>)}
                 {categoryLoading ? <Text style={styles.categoryNotice}>Loading categories…</Text> : categoryLoadError ? <Text style={styles.categoryNotice}>Could not load categories. You can still enter a new one.</Text> : !categories.length ? <Text style={styles.categoryNotice}>No saved categories yet.</Text> : null}
               </ScrollView>
-              <Pressable accessibilityRole="button" onPress={() => { setNewCategory(true); setCategory(''); setCategoryOpen(false); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#176B50', fontWeight: '600' }}>＋ Add new category</Text></Pressable>
-              <Pressable accessibilityRole="button" onPress={() => { setCategory(''); setNewCategory(false); setCategoryOpen(false); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#737B77' }}>No category</Text></Pressable>
+              <Pressable accessibilityRole="button" onPress={() => { clearSubcategory(); setNewCategory(true); setCategory(''); setCategoryOpen(false); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#176B50', fontWeight: '600' }}>＋ Add new category</Text></Pressable>
+              <Pressable accessibilityRole="button" onPress={() => { clearSubcategory(); setCategory(''); setNewCategory(false); setCategoryOpen(false); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#737B77' }}>No category</Text></Pressable>
             </View> : null}
             {newCategory ? <TextInput accessibilityLabel="New category name" autoFocus value={category} onChangeText={(value) => { setCategory(value); clearErrorOnEdit(); }} style={[styles.input, { marginTop: 8 }]} placeholder="New category name" placeholderTextColor="#9CA3AF" maxLength={100} /> : null}
+            {category.trim() && !finishId ? <>
+              <Text style={styles.label}>Subcategory (optional)</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Choose product subcategory" accessibilityState={{ expanded: subcategoryOpen }} onPress={() => setSubcategoryOpen((current) => !current)} style={[styles.input, styles.categoryTrigger]}>
+                <Text style={{ color: subcategory ? '#24332A' : '#9CA3AF', flex: 1 }}>{subcategory || `Which kind of ${category.trim()}`}</Text><Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#737B77' }}>{subcategoryOpen ? '▴' : '▾'}</Text>
+              </Pressable>
+              {subcategoryOpen ? <View style={styles.categoryDropdown}>
+                <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                  {[...new Set([...(subcategory && !newSubcategory ? [subcategory] : []), ...subcategories])].map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: subcategory === value }} onPress={() => { setSubcategory(value); setNewSubcategory(false); setSubcategoryOpen(false); clearErrorOnEdit(); }} style={[styles.categoryRow, subcategory === value && { backgroundColor: '#EDF6F0' }]}><Text style={{ color: '#24332A', flex: 1 }}>{value}</Text>{subcategory === value ? <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" style={{ color: '#176B50' }}>✓</Text> : null}</Pressable>)}
+                  {!subcategories.length ? <Text style={styles.categoryNotice}>No subcategories under {category.trim()} yet.</Text> : null}
+                </ScrollView>
+                <Pressable accessibilityRole="button" onPress={() => { setNewSubcategory(true); setSubcategory(''); setSubcategoryOpen(false); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#176B50', fontWeight: '600' }}>＋ Add new subcategory</Text></Pressable>
+                <Pressable accessibilityRole="button" onPress={() => { clearSubcategory(); clearErrorOnEdit(); }} style={styles.categoryRow}><Text style={{ color: '#737B77' }}>No subcategory</Text></Pressable>
+              </View> : null}
+              {newSubcategory ? <TextInput accessibilityLabel="New subcategory name" autoFocus value={subcategory} onChangeText={(value) => { setSubcategory(value); clearErrorOnEdit(); }} style={[styles.input, { marginTop: 8 }]} placeholder="New subcategory name" placeholderTextColor="#9CA3AF" maxLength={100} /> : null}
+            </> : null}
             <Text style={styles.label}>SKU</Text>
             <TextInput accessibilityLabel="SKU"
               value={sku}
@@ -646,7 +678,7 @@ export default function ProductDetailsScreen() {
             <View style={styles.fieldsRow}>
               <View style={styles.field}>
                 <Text style={styles.label}>Purchase price</Text>
-                <TextInput accessibilityLabel="Purchase price"
+                {costHidden ? <Text accessibilityLabel="Purchase price hidden" style={[styles.input, styles.hiddenCost]}>{HIDDEN_COST}</Text> : <TextInput accessibilityLabel="Purchase price"
                   value={purchasePrice}
                   onChangeText={(value) => {
                     if (moneyPattern.test(value)) {
@@ -658,7 +690,7 @@ export default function ProductDetailsScreen() {
                   placeholder="0.00"
                   placeholderTextColor="#9CA3AF"
                   keyboardType="decimal-pad"
-                />
+                />}
               </View>
               <View style={styles.field}>
                 <Text style={styles.label}>Default price / {formatUnitLabel(unit)}</Text>
@@ -735,7 +767,7 @@ export default function ProductDetailsScreen() {
               ) : null}
               <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>Minimum level: {formatQuantity(Number(product?.minimumStock ?? 0), product?.unit ?? 'PIECE')}</Text>
               <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>
-                {product?.purchasePrice ? `Buy ${formatMoney(Number(product.purchasePrice))} · ` : ''}
+                {`Buy ${product?.purchasePrice == null ? HIDDEN_COST : formatMoney(Number(product.purchasePrice))} · `}
                 Sell {formatMoney(Number(product?.sellingPrice ?? 0))} / {formatUnitLabel(product?.unit ?? 'PIECE')}
               </Text>
               {product?.finishId ? <Text style={[styles.stockMeta, warning && (warning.tone === 'out' ? styles.stockTextOut : styles.stockTextLow), needsOpeningStock && styles.stockTextLow]}>{productFinish?.name ?? 'Aluminium'} · {product.section} · {product.usesFinishRate ? 'follows the finish rate' : 'special rate'}</Text> : null}
@@ -911,6 +943,7 @@ const styles = StyleSheet.create({
   notice: { backgroundColor: '#E9F9F1', color: '#0F766E', borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 19, marginBottom: 16 },
   stockCard: { backgroundColor: '#E9F9F1', borderRadius: 16, padding: 18, marginBottom: 20 },
   stockLabel: { color: '#0F766E', fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
+  hiddenCost: { color: '#6B7280', textAlignVertical: 'center' },
   stockValue: { color: '#0F766E', fontSize: 30, fontWeight: '800', marginTop: 8 },
   stockMeta: { color: '#0F766E', fontSize: 12, marginTop: 8 },
   stockCardLow: { backgroundColor: '#FFF6E5' },
