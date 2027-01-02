@@ -1,15 +1,19 @@
 import {
   NOTHING_RETURNED,
+  feetError,
   pieceCountError,
-  returnPiecesError,
+  piecesAndFeet,
   returnLineAmounts,
   returnQuantityError,
+  returnSectionsError,
   returnSettlement,
+  sectionFeet,
   returnableQuantity,
   sumAmounts,
   sumQuantities,
   type ReturnedSoFar,
 } from "@invento/shared";
+import type { SavedSection, SectionBody } from "./aluminium-model.ts"; // with the extension, so node can load it in tests
 
 // Returns of saved bills from the admin Sales and Purchases sections: a credit
 // note takes goods back from a customer, a debit note sends goods back to a
@@ -21,7 +25,7 @@ type Value = string | number | null | undefined;
 export type ReturnKind = "sale" | "purchase";
 export type NoteLine = { saleItemId?: string; purchaseItemId?: string; quantity: Value; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value };
 export type Note = { id: string; documentNumber: string; returnDate: string; total?: Value; refundAmount?: Value; refundMethod?: string | null; reason?: string | null; items?: NoteLine[] };
-export type BillLine = { id: string; quantity: Value; unit?: string | null; optionName?: string | null; product?: { name?: string; unit?: string } | null; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value; returnedQuantity?: Value; /** Aluminium sections whose bill recorded pieces. */ pieceCount?: number | null; returnedPieceCount?: number };
+export type BillLine = { id: string; quantity: Value; unit?: string | null; optionName?: string | null; product?: { name?: string; unit?: string } | null; lineTotal?: Value; discountAmount?: Value; taxAmount?: Value; returnedQuantity?: Value; /** The sections under an aluminium finish's line. */ sections?: SavedSection[] };
 export type Bill = {
   id: string;
   documentNumber?: string | null;
@@ -96,13 +100,51 @@ const unitText = (unit: string | null | undefined, quantity: string) =>
 export const lineName = (line: BillLine) =>
   [line.product?.name ?? "Item", line.optionName].filter(Boolean).join(" · ");
 
+export type ReturnableSection = { productId: string; name: string; /** What can still come back, as pieces and cut feet of the billed length. */ pieces: number; feet: number; left: number };
+/** The sections of an aluminium line that still have something to return. */
+function returnableSections(line: BillLine): ReturnableSection[] {
+  return (line.sections ?? []).map((row) => {
+    const left = Math.max(0, Math.round((Number(row.stockFeet ?? 0) - Number(row.returnedFeet ?? 0)) * 100) / 100);
+    return { productId: row.productId, name: row.name || "Section", ...piecesAndFeet(left, row.lengthFeet), left };
+  });
+}
+/** Pieces and cut feet typed for a section that comes back. */
+export type TypedSection = { pieces: string; feet: string };
+/** What is wrong with the sections typed for a line, or ''. */
+function typedSectionsError(line: BillLine, typed: Record<string, TypedSection>): string {
+  for (const row of line.sections ?? []) {
+    const back = typed[row.productId];
+    if (!back) continue;
+    const problem =
+      pieceCountError(back.pieces, true) ||
+      feetError(back.feet) ||
+      returnSectionsError(
+        [{ productId: row.productId, stockFeet: Number(row.stockFeet ?? 0) }],
+        [{ productId: row.productId, stockFeet: Number(row.returnedFeet ?? 0) }],
+        [{ productId: row.productId, pieces: Number(back.pieces || 0), feet: back.feet.trim() || 0, stockFeet: sectionFeet(Number(back.pieces || 0), back.feet.trim() || 0, row.lengthFeet) }],
+      );
+    if (problem) return `${row.name || "Section"}: ${problem}`;
+  }
+  return "";
+}
+/** The sections to send back with a line. None typed: the server takes back all that is left when the whole line comes back. */
+function returnSections(line: BillLine, typed: Record<string, TypedSection>): { sections?: SectionBody[] } {
+  const sections = (line.sections ?? []).flatMap((row): SectionBody[] => {
+    const back = typed[row.productId];
+    const pieces = Number(back?.pieces || 0);
+    const feet = back?.feet.trim() ?? "";
+    return pieces || Number(feet) ? [{ productId: row.productId, ...(pieces ? { pieces } : {}), ...(Number(feet) ? { feet } : {}) }] : [];
+  });
+  return sections.length ? { sections } : {};
+}
+
 /** Each line with what was sold or bought, what came back and what can still be returned. */
 export function returnableLines(kind: ReturnKind, bill: Bill) {
   const returned = returnedByLine(kind, bill);
   return (bill.items ?? []).map((line) => {
     const sold = quantityText(line.quantity);
     const back = returned.get(line.id)?.quantity ?? "0";
-    return { id: line.id, name: lineName(line), unit: line.optionName ? "" : unitText(line.unit ?? line.product?.unit, sold), sold, returned: back, left: returnableQuantity(sold, back), ...(line.pieceCount == null ? {} : { pieces: line.pieceCount, piecesReturned: line.returnedPieceCount ?? 0, piecesLeft: Math.max(0, line.pieceCount - (line.returnedPieceCount ?? 0)) }) };
+    return { id: line.id, name: lineName(line), unit: line.optionName ? "" : unitText(line.unit ?? line.product?.unit, sold), sold, returned: back, left: returnableQuantity(sold, back), sections: returnableSections(line) };
   });
 }
 
@@ -116,9 +158,9 @@ export function canReturnBill(kind: ReturnKind, bill: Bill, mayReturn: boolean):
 export const hasReturns = (bill: Bill) => (bill.returns?.length ?? 0) > 0 || Number(bill.returnedTotal ?? 0) > 0;
 
 export type ReturnPreview = {
-  lines: { id: string; quantity: string; error: string; piecesError?: string; total: string | null }[];
+  lines: { id: string; quantity: string; error: string; sectionsError?: string; total: string | null }[];
   /** What the API is sent; empty until every typed quantity is valid. */
-  items: { itemId: string; quantity: string; pieceCount?: number }[];
+  items: { itemId: string; quantity: string; sections?: SectionBody[] }[];
   /** Value of the note; null when prices are hidden. */
   total: string | null;
   balanceReduction: string | null;
@@ -131,7 +173,7 @@ export type ReturnPreview = {
  * each line's value, the note's total, and how it is settled (first off what
  * is still owed, the rest refunded), exactly as the API will record it.
  */
-export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string, string>, typedPieces: Record<string, string> = {}): ReturnPreview {
+export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string, string>, typedSections: Record<string, Record<string, TypedSection>> = {}): ReturnPreview {
   const returned = returnedByLine(kind, bill);
   const items = bill.items ?? [];
   const priced = bill.total != null && items.every((line) => line.lineTotal != null);
@@ -145,15 +187,14 @@ export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string
       error || !priced
         ? null
         : returnLineAmounts({ quantity: quantityText(line.quantity), lineTotal: amountText(line.lineTotal), discountAmount: amountText(line.discountAmount), taxAmount: amountText(line.taxAmount) }, before, text).total;
-    const pieces = (typedPieces[line.id] ?? "").trim();
-    const wrong = line.pieceCount == null ? "" : pieceCountError(pieces) || returnPiecesError(line.pieceCount, line.returnedPieceCount ?? 0, Number(pieces));
-    lines.push({ id: line.id, quantity: text, error, ...(wrong ? { piecesError: wrong.replace(/^./, (first) => first.toUpperCase()) } : {}), total });
+    const wrong = typedSectionsError(line, typedSections[line.id] ?? {});
+    lines.push({ id: line.id, quantity: text, error, ...(wrong ? { sectionsError: wrong } : {}), total });
   }
-  const invalid = lines.find((line) => line.error || line.piecesError);
+  const invalid = lines.find((line) => line.error || line.sectionsError);
   const error = !lines.length
     ? "Enter a quantity for at least one item."
     : invalid
-      ? `${lineName(items.find((line) => line.id === invalid.id) ?? { id: "", quantity: 0 })}: ${invalid.error || invalid.piecesError}`
+      ? `${lineName(items.find((line) => line.id === invalid.id) ?? { id: "", quantity: 0 })}: ${invalid.error || invalid.sectionsError}`
       : "";
   if (error) return { lines, items: [], total: null, balanceReduction: null, refund: null, error };
   const total = priced ? sumAmounts(lines.map((line) => line.total)) : null;
@@ -161,7 +202,7 @@ export function returnPreview(kind: ReturnKind, bill: Bill, typed: Record<string
     total == null
       ? null
       : returnSettlement({ netTotal: amountText(netAmount(bill)), amountPaid: bill.amountPaid == null ? null : amountText(bill.amountPaid), returnTotal: total });
-  return { lines, items: lines.map((line) => ({ itemId: line.id, quantity: line.quantity, ...(items.find((entry) => entry.id === line.id)?.pieceCount == null ? {} : { pieceCount: Number(typedPieces[line.id]) }) })), total, balanceReduction: settlement?.balanceReduction ?? null, refund: settlement?.refund ?? null, error: "" };
+  return { lines, items: lines.map((line) => ({ itemId: line.id, quantity: line.quantity, ...returnSections(items.find((entry) => entry.id === line.id)!, typedSections[line.id] ?? {}) })), total, balanceReduction: settlement?.balanceReduction ?? null, refund: settlement?.refund ?? null, error: "" };
 }
 
 /** How a note's value was settled: "Refunded ₹100.00 by UPI and ₹260.00 off the amount due". */

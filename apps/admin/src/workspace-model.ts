@@ -1,4 +1,4 @@
-import { noOpeningStockMessage } from "@invento/shared";
+import { isAluminiumSection, noOpeningStockMessage } from "@invento/shared";
 import { supplierOffersProduct } from "./bill-edit.ts"; // with the extension, so node can load it in tests
 
 // Pure helpers for the shop workspace: keeping what was loaded when a
@@ -41,13 +41,14 @@ export const NO_STOCK_MARK = "no stock set up";
 export const noStockNote = (product: { name?: unknown; stockSetUp?: unknown }) =>
   noStockSetUp(product) ? noOpeningStockMessage(String(product.name ?? "This product")) : "";
 
-type Offered = { id: string; category?: string | null; status?: string };
+type Offered = { id: string; category?: string | null; status?: string; finishId?: string | null; section?: string | null };
 type Supplier = { categories?: string[] | null; productIds?: string[] | null };
 
 /** Products a purchase from this supplier can include: active ones it offers. With no supplier chosen yet, every active product. */
 export function purchaseChoices<T extends Offered>(products: T[], supplier: Supplier | null | undefined): T[] {
-  const active = products.filter((product) => (product.status ?? "ACTIVE") === "ACTIVE");
-  return supplier ? active.filter((product) => supplierOffersProduct(supplier, product)) : active;
+  // A section is listed under its finish, never bought as a line.
+  const active = products.filter((product) => (product.status ?? "ACTIVE") === "ACTIVE" && !isAluminiumSection(product));
+  return supplier ? active.filter((product) => supplierOffersProduct(supplier, product, products)) : active;
 }
 
 /** The categories a supplier can be given: the shop's product categories plus any it already has, sorted. */

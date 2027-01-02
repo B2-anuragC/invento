@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { importTemplateCsv, type ImportRecord, type ImportRecordResult, type ImportResponse, type ImportType } from "@invento/shared";
+import { type ImportRecord, type ImportRecordResult, type ImportResponse, type ImportType } from "@invento/shared";
 import { api } from "./api";
 import {
   IMPORT_MAX_FILE_BYTES,
@@ -8,19 +8,23 @@ import {
   importChunks,
   importColumns,
   importNouns,
+  importPath,
   previewImport,
   problemsByRow,
   readSheet,
   tally,
   type ImportPreview,
+  templateWorkbook,
 } from "./import-model";
 import { remainingRecords } from "./import-retry";
 
 /** Rows with problems shown on screen; the rest are in the downloadable file. */
 const SHOWN_PROBLEMS = 100;
 
-function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+function download(name: string, content: string | ArrayBuffer) {
+  const url = URL.createObjectURL(new Blob([content], { type: typeof content === "string" ? "text/csv;charset=utf-8" : XLSX_TYPE }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -91,7 +95,7 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
     try {
       for (const part of importChunks(type, records)) {
         setProgress(`${dryRun ? "Checking" : "Importing"}… ${all.length} of ${total}`);
-        const response = await api<ImportResponse>(`/imports/${type}`, {
+        const response = await api<ImportResponse>(importPath(type), {
           method: "POST",
           headers: { "X-Business-Id": shopId },
           body: JSON.stringify({ dryRun, records: part }),
@@ -134,13 +138,25 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
       <summary>Import {noun.many} from a spreadsheet</summary>
       <div className="disclosure-body import-panel">
         <p className="muted">
-          {type === "products"
-            ? "One row per product. SKUs already in your shop are skipped. Opening stock, when given, is recorded with the product."
-            : `One row per item: rows with the same bill ref become one ${noun.one}. Products are matched by SKU and need their opening stock set up. New ${type === "sales" ? "customers" : "suppliers"} are added by name. Importing the same file again does not add bills twice.`}
+          {type === "aluminium-sections"
+            ? "One row per section and finish, with its full length and opening pieces. The finishes must already be on this page. Sections already there are skipped. Enter the kg of each finish with Count stock."
+            : type === "aluminium-sales" || type === "aluminium-purchases"
+            ? `One row per section: rows with the same bill ref and finish are weighed together. Enter the total kg${type === "aluminium-sales" ? " and rate" : " and purchase rate"} on the first row of each finish.${type === "aluminium-purchases" ? " When each bundle was weighed, number it in the Bundle column and enter its kg on its first row." : ""} Import new sections on the Aluminium page first. New ${type === "aluminium-sales" ? "customers" : "suppliers"} are added by name. Importing the same file again does not add bills twice. A bill that also has other products must be entered by hand.`
+            : type === "products"
+            ? "One row per product. SKUs already in your shop are skipped. Aluminium sections have their own file on the Aluminium page. Opening stock, when given, is recorded with the product."
+            : `One row per item: rows with the same bill ref become one ${noun.one}. Products are matched by SKU and need their opening stock set up. Aluminium has its own file below. New ${type === "sales" ? "customers" : "suppliers"} are added by name. Importing the same file again does not add bills twice.`}
           {type === "sales" && " Import products and purchases first, so the stock is there to sell."}
         </p>
         <div className="actions">
-          <button type="button" onClick={() => download(`${type}-template.csv`, importTemplateCsv(type))}>
+          <button
+            type="button"
+            title="An Excel file. Hover a column heading in it to see what goes in that column."
+            onClick={() =>
+              void templateWorkbook(type)
+                .then((file) => download(`${type}-template.xlsx`, file))
+                .catch(() => setError("The template could not be made. Reload the page and try again."))
+            }
+          >
             Download template
           </button>
           <label>

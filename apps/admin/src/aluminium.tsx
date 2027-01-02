@@ -7,6 +7,7 @@ import {
   finishNameError,
   finishRateError,
   finishSetup,
+  isFinishStock,
   newSectionError,
   SECTION_NAME_MAX,
   type AluminiumAccount,
@@ -16,11 +17,13 @@ import {
   type NewSection,
   type Permission,
 } from "@invento/shared";
-import { accountPeriod, accountRows, kgAndPieces } from "./aluminium-model";
+import { accountPeriod, accountRows, kgText } from "./aluminium-model";
 import { api } from "./api";
 import { money } from "./format";
+import { ImportPanel } from "./import-panel";
+import { StockAdjustment } from "./stock-adjustment";
 
-type Product = { id: string; name: string; sku: string; status: string; finishId?: string | null; section?: string | null; usesFinishRate?: boolean };
+type Product = { id: string; name: string; sku: string; status: string; finishId?: string | null; section?: string | null; purchasePrice?: string | null; gstRate?: string | null; hsnCode?: string | null; minimumStock?: string | null };
 type Call = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 type Data = { finishes: AluminiumFinishRecord[]; products: Product[] };
 const decimal = (value: string, digits: number) => new RegExp(`^\\d{0,10}(?:\\.\\d{0,${digits}})?$`).test(value);
@@ -40,6 +43,8 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
   const [period, setPeriod] = useState("month");
   const [custom, setCustom] = useState({ from: "", to: "" });
   const [form, setForm] = useState<"section" | "finish" | AluminiumFinishRecord | null>(null);
+  // The finish whose kg, or the pieces of its sections, are being counted.
+  const [counting, setCounting] = useState<string | null>(null);
   const range = accountPeriod(period, custom);
   const query = range ? `from=${range.from}&to=${range.to}` : "";
   useEffect(() => {
@@ -72,11 +77,13 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
   }, [shopId, revision, query]);
   const saved = (text: string, close = true) => {
     if (close) setForm(null);
+    if (close) setCounting(null);
     setMessage(text);
     setRevision((value) => value + 1);
   };
   const open = (next: typeof form) => {
     setMessage("");
+    setCounting(null);
     setForm(next);
   };
   const active = data?.finishes.filter((finish) => finish.status === "ACTIVE") ?? [];
@@ -87,7 +94,7 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
       <div className="section-heading">
         <div>
           <h2>Aluminium</h2>
-          <p>Kg and pieces of every section, with a separate account for each finish</p>
+          <p>Stock in kg for each finish, and in pieces and feet for each of its sections</p>
         </div>
         <div className="actions">
           {mayRate && !!data?.finishes.length && (
@@ -116,22 +123,26 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
         </div>
       )}
       {!data && !error && <p className="muted">Loading…</p>}
-      {empty && (mayRate ? <SetUp call={call} done={saved} /> : <p className="notice">Aluminium is not set up yet. Ask the shop owner to add the finishes and their rates per kg.</p>)}
+      {empty && (mayRate ? <SetUp call={call} mayDetail={can("products.update")} done={saved} /> : <p className="notice">Aluminium is not set up yet. Ask the shop owner to add the finishes and their rates per kg.</p>)}
       {form === "section" && data && <SectionForm call={call} finishes={active} products={data.products} mayOpen={can("inventory.adjust")} done={saved} cancel={() => setForm(null)} />}
       {form && form !== "section" && data && (
         <FinishForm
           key={form === "finish" ? "new" : form.id}
           call={call}
           finish={form === "finish" ? null : form}
-          sections={form === "finish" ? [] : data.products.filter((product) => product.finishId === form.id && product.status === "ACTIVE")}
+          own={form === "finish" ? undefined : data.products.find((product) => isFinishStock(product) && product.finishId === form.id)}
+          sections={form === "finish" ? [] : data.products.filter((product) => product.finishId === form.id && product.section && product.status === "ACTIVE")}
+          mayDetail={can("products.update")}
+          mayCost={can("pricing.view")}
           done={saved}
           cancel={() => setForm(null)}
         />
       )}
+      {can("products.create") && active.length > 0 && <ImportPanel shopId={shopId} type="aluminium-sections" done={(text) => saved(text, false)} />}
       {!empty && total && (
         <div className="metrics">
           {[
-            ["In stock now", kgAndPieces(total.stock)],
+            ["In stock now", kgText(total.stock)],
             ...(total.valueAtCost !== null ? [["Value at cost", money(total.valueAtCost)]] : []),
             ["Value at selling rate", money(total.valueAtSelling)],
           ].map(([title, value]) => (
@@ -180,22 +191,39 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
                     {finish.status !== "ACTIVE" && " (inactive)"} · {money(finish.sellingRate)} / kg
                   </h3>
                   <p>
-                    In stock now: {kgAndPieces(finish.stock)}
+                    In stock now: {kgText(finish.stock)}
                     {finish.valueAtCost !== null && ` · ${money(finish.valueAtCost)} at cost`} · {money(finish.valueAtSelling)} at selling rate
                   </p>
                 </div>
-                {mayRate && record && (
-                  <button type="button" aria-label={`Change ${finish.name}`} onClick={() => open(record)}>
-                    Change rate
-                  </button>
-                )}
+                <div className="actions">
+                  {can("inventory.adjust") && finish.productId && (
+                    <button type="button" aria-label={`Count stock of ${finish.name}`} onClick={() => { setMessage(""); setForm(null); setCounting(counting === finish.finishId ? null : finish.finishId); }}>
+                      {counting === finish.finishId ? "Close count" : "Count stock"}
+                    </button>
+                  )}
+                  {mayRate && record && (
+                    <button type="button" aria-label={`Change ${finish.name}`} onClick={() => open(record)}>
+                      Change rate
+                    </button>
+                  )}
+                </div>
               </div>
+              {counting === finish.finishId && finish.productId && (
+                <StockAdjustment
+                  shopId={shopId}
+                  products={[
+                    { id: finish.productId, name: `Aluminium ${finish.name} (kg)`, unit: "KG", finishId: finish.finishId },
+                    ...finish.sections.map((section) => ({ id: section.productId, name: `${section.section} (pieces)`, unit: "FOOT", finishId: finish.finishId, section: section.section, pieceLengthFeet: section.lengthFeet })),
+                  ]}
+                  stock={[{ productId: finish.productId, quantity: finish.stock }, ...finish.sections.map((section) => ({ productId: section.productId, quantity: section.stock }))]}
+                  saved={(text) => saved(text, false)}
+                />
+              )}
               <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
                       <th>Section</th>
-                      <th>Rate / kg</th>
                       <th>Opening</th>
                       <th>Bought</th>
                       <th>Sold</th>
@@ -209,17 +237,13 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
                     {accountRows(finish).map((row) => (
                       <tr key={row.id}>
                         <td>{row.heading ? <strong>{row.name}</strong> : row.name}</td>
-                        <td>
-                          {money(row.rate)}
-                          {row.special && <small className="muted"> special</small>}
-                        </td>
                         <td>{row.opening}</td>
                         <td>{row.bought}</td>
                         <td>{row.sold}</td>
                         <td>{row.adjusted}</td>
                         <td>{row.heading ? <strong>{row.closing}</strong> : row.closing}</td>
-                        {row.purchaseAmount !== null && <td>{money(row.purchaseAmount)}</td>}
-                        {row.saleAmount !== null && <td>{money(row.saleAmount)}</td>}
+                        {finish.purchaseAmount !== null && <td>{row.purchaseAmount === null ? "" : money(row.purchaseAmount)}</td>}
+                        {finish.saleAmount !== null && <td>{row.saleAmount === null ? "" : money(row.saleAmount)}</td>}
                       </tr>
                     ))}
                   </tbody>
@@ -228,7 +252,7 @@ export function AluminiumPanel({ shopId, permissions }: { shopId: string; permis
             </section>
           );
         })}
-      {!empty && !!account?.finishes.length && <p className="muted">Bought and sold are after returns. Amounts are before GST. Edit a section, or give it a special rate, in Products.</p>}
+      {!empty && !!account?.finishes.length && <p className="muted">Kg and amounts belong to the finish; its sections are counted in pieces and feet. Bought and sold are after returns. Amounts are before GST. Edit a section in Products.</p>}
       {mayRate && data?.finishes.some((finish) => finish.status !== "ACTIVE") && (
         <p className="muted">
           Inactive finishes:{" "}
@@ -285,9 +309,20 @@ function NumberField({ title, value, onChange, digits, placeholder }: { title: s
   );
 }
 
-function SetUp({ call, done }: { call: Call; done: (message: string) => void }) {
+/** GST, HSN, cost and low-stock level live on the finish's own kg product, which the server makes with the finish. */
+async function saveDetails(call: Call, finishId: string, details: Record<string, string>) {
+  if (!Object.keys(details).length) return;
+  const own = (await call<Product[]>("/products")).find((product) => isFinishStock(product) && product.finishId === finishId);
+  if (own) await call(`/products/${encodeURIComponent(own.id)}`, "PATCH", details);
+}
+const gstError = (value: string) => (/^\d{1,3}(?:\.\d{1,2})?$/.test(value.trim()) && Number(value) <= 100 ? "" : "Enter the GST rate as a percentage from 0 to 100.");
+const hsnError = (value: string) => (!value.trim() || /^(?:\d{4}|\d{6}|\d{8})$/.test(value.trim()) ? "" : "HSN code must be 4, 6 or 8 digits.");
+
+function SetUp({ call, mayDetail, done }: { call: Call; mayDetail: boolean; done: (message: string) => void }) {
   // The ids stay the same on a retry, so a finish is never added twice.
   const [drafts, setDrafts] = useState<FinishDraft[]>(() => DEFAULT_ALUMINIUM_FINISHES.map((name) => ({ id: crypto.randomUUID(), name, rate: "" })));
+  const [gst, setGst] = useState("18");
+  const [hsn, setHsn] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
@@ -298,11 +333,15 @@ function SetUp({ call, done }: { call: Call; done: (message: string) => void }) 
       error={error}
       onSubmit={async () => {
         const setup = finishSetup(drafts);
-        if (setup.error) return setError(setup.error);
+        const problem = setup.error || (mayDetail ? gstError(gst) || hsnError(hsn) : "");
+        if (problem) return setError(problem);
         setBusy(true);
         setError("");
         try {
-          for (const finish of setup.finishes) await call("/aluminium/finishes", "POST", finish);
+          for (const finish of setup.finishes) {
+            await call("/aluminium/finishes", "POST", finish);
+            if (mayDetail) await saveDetails(call, finish.id, { gstRate: gst.trim(), ...(hsn.trim() ? { hsnCode: hsn.trim() } : {}) });
+          }
           done(`${many(setup.finishes.length, "finish")} set up. Add your first section next.`);
         } catch (e) {
           setError((e as Error).message);
@@ -310,20 +349,29 @@ function SetUp({ call, done }: { call: Call; done: (message: string) => void }) 
         }
       }}
     >
-      <p className="muted">Enter the selling rate per kg of each finish, before GST. Leave one blank to add it later. Every section follows the rate of its finish, unless you give it a special rate.</p>
+      <p className="muted">Enter the selling rate per kg of each finish, before GST. Leave one blank to add it later. All sections of a finish are weighed and billed together at its rate.</p>
       <div className="shop-fields">
         {drafts.map((draft) => (
           <NumberField key={draft.id} title={`${draft.name} rate / kg (₹)`} digits={2} value={draft.rate} placeholder="e.g. 280" onChange={(rate) => { setError(""); setDrafts(drafts.map((entry) => (entry.id === draft.id ? { ...entry, rate } : entry))); }} />
         ))}
+        {mayDetail && <NumberField title="GST rate (%)" digits={2} value={gst} onChange={(value) => { setGst(value); setError(""); }} />}
+        {mayDetail && <NumberField title="HSN code (optional)" digits={0} value={hsn} placeholder="e.g. 7604" onChange={(value) => { setHsn(value); setError(""); }} />}
       </div>
     </FormPanel>
   );
 }
 
-function FinishForm({ call, finish, sections, done, cancel }: { call: Call; finish: AluminiumFinishRecord | null; sections: Product[]; done: (message: string) => void; cancel: () => void }) {
+function FinishForm({ call, finish, own, sections, mayDetail, mayCost, done, cancel }: { call: Call; finish: AluminiumFinishRecord | null; /** The finish's kg product. */ own?: Product; sections: Product[]; mayDetail: boolean; mayCost: boolean; done: (message: string) => void; cancel: () => void }) {
   const id = useRef(finish?.id ?? crypto.randomUUID());
   const [name, setName] = useState(finish?.name ?? "");
   const [rate, setRate] = useState(finish ? String(Number(finish.sellingRate)) : "");
+  const number = (value: string | null | undefined) => (Number(value ?? 0) ? String(Number(value)) : "");
+  const before = { purchasePrice: number(own?.purchasePrice), gstRate: finish ? String(Number(own?.gstRate ?? 0)) : "18", hsnCode: own?.hsnCode ?? "", minimumStock: number(own?.minimumStock) };
+  const [details, setDetails] = useState(before);
+  const detail = (patch: Partial<typeof before>) => { setDetails({ ...details, ...patch }); setError(""); };
+  // Without the kg product (it could not be listed) there is nothing to change them on.
+  const showDetails = mayDetail && (!finish || !!own);
+  const changedDetails = () => Object.fromEntries(Object.entries(details).filter(([key, value]) => (!finish && key === "gstRate") || value.trim() !== before[key as keyof typeof before]).map(([key, value]) => [key, value.trim() || (key === "hsnCode" ? "" : "0")]));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const run = async (work: () => Promise<string>) => {
@@ -338,7 +386,6 @@ function FinishForm({ call, finish, sections, done, cancel }: { call: Call; fini
   };
   const path = `/aluminium/finishes/${encodeURIComponent(id.current)}`;
   const active = finish?.status === "ACTIVE";
-  const following = sections.filter((section) => section.usesFinishRate).length;
   return (
     <FormPanel
       title={finish ? `Change ${finish.name}` : "Add finish"}
@@ -355,16 +402,19 @@ function FinishForm({ call, finish, sections, done, cancel }: { call: Call; fini
         )
       }
       onSubmit={() => {
-        const problem = finishNameError(name) || finishRateError(rate);
+        const problem = finishNameError(name) || finishRateError(rate) || (showDetails ? gstError(details.gstRate) || hsnError(details.hsnCode) : "");
         if (problem) return setError(problem);
         const label = cleanAluminiumName(name);
         void run(async () => {
           if (!finish) {
             await call("/aluminium/finishes", "POST", { id: id.current, name: label, sellingRate: rate.trim() });
+            if (showDetails) await saveDetails(call, id.current, changedDetails());
             return `${label} added.`;
           }
-          const { repriced } = await call<AluminiumFinishChange>(path, "PATCH", { ...(label === finish.name ? {} : { name: label }), ...(Number(rate) === Number(finish.sellingRate) ? {} : { sellingRate: rate.trim() }) });
-          return `${label} saved.${repriced.length ? ` ${many(repriced.length, "section")} now at ${money(rate)} / kg.` : ""}`;
+          const changes = { ...(label === finish.name ? {} : { name: label }), ...(Number(rate) === Number(finish.sellingRate) ? {} : { sellingRate: rate.trim() }) };
+          if (Object.keys(changes).length) await call<AluminiumFinishChange>(path, "PATCH", changes);
+          if (showDetails) await saveDetails(call, id.current, changedDetails());
+          return `${label} saved${"sellingRate" in changes ? ` at ${money(rate)} / kg` : ""}.`;
         });
       }}
     >
@@ -374,14 +424,18 @@ function FinishForm({ call, finish, sections, done, cancel }: { call: Call; fini
           <input value={name} maxLength={FINISH_NAME_MAX} placeholder="e.g. Brown" onChange={(e) => { setName(e.target.value); setError(""); }} />
         </label>
         <NumberField title="Selling rate / kg, before GST (₹)" digits={2} value={rate} onChange={(value) => { setRate(value); setError(""); }} />
+        {showDetails && mayCost && <NumberField title="Purchase price / kg, before GST (₹)" digits={2} value={details.purchasePrice} placeholder="0.00" onChange={(purchasePrice) => detail({ purchasePrice })} />}
+        {showDetails && <NumberField title="GST rate (%)" digits={2} value={details.gstRate} onChange={(gstRate) => detail({ gstRate })} />}
+        {showDetails && <NumberField title="HSN code (optional)" digits={0} value={details.hsnCode} placeholder="e.g. 7604" onChange={(hsnCode) => detail({ hsnCode })} />}
+        {showDetails && <NumberField title="Low-stock level (kg)" digits={3} value={details.minimumStock} placeholder="0" onChange={(minimumStock) => detail({ minimumStock })} />}
       </div>
-      {finish && <p className="muted">{following ? `${many(following, "section")} will use the new rate. ` : ""}Sections with a special rate and saved bills do not change.</p>}
+      <p className="muted">All sections of a finish are weighed and billed together at this rate.{finish ? " Saved bills do not change." : " Enter the kg you have with Count stock after adding it."}</p>
     </FormPanel>
   );
 }
 
 function SectionForm({ call, finishes, products, mayOpen, done, cancel }: { call: Call; finishes: AluminiumFinishRecord[]; products: Product[]; mayOpen: boolean; done: (message: string, close?: boolean) => void; cancel: () => void }) {
-  const [form, setForm] = useState<NewSection>({ section: "", finishes: {}, purchasePrice: "", gstRate: "18", hsnCode: "" });
+  const [form, setForm] = useState<NewSection>({ section: "", lengthFeet: "", finishes: {} });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const change = (next: Partial<NewSection>) => {
@@ -402,7 +456,7 @@ function SectionForm({ call, finishes, products, mayOpen, done, cancel }: { call
         setError("");
         const result = await addSection(form, finishes, products, {
           create: (product) => call<Product>("/products", "POST", product),
-          open: mayOpen ? (productId, quantity, pieceCount) => call("/inventory/opening-stock", "POST", { productId, quantity, pieceCount }) : undefined,
+          open: mayOpen ? (productId, feet) => call("/inventory/opening-stock", "POST", { productId, quantity: feet }) : undefined,
         });
         const added = result.added.length ? `Added ${result.added.map((product) => product.name).join(", ")}.` : "";
         const text = [added, ...result.problems].filter(Boolean).join(" ");
@@ -420,17 +474,12 @@ function SectionForm({ call, finishes, products, mayOpen, done, cancel }: { call
           Section name
           <input value={form.section} maxLength={SECTION_NAME_MAX} placeholder="e.g. 3 Track Top" onChange={(e) => change({ section: e.target.value })} />
         </label>
-        <NumberField title="Purchase price / kg, before GST (₹)" digits={2} value={form.purchasePrice} placeholder="0.00" onChange={(purchasePrice) => change({ purchasePrice })} />
-        <NumberField title="GST rate (%)" digits={2} value={form.gstRate} onChange={(gstRate) => change({ gstRate })} />
-        <label>
-          HSN code (optional)
-          <input inputMode="numeric" value={form.hsnCode} maxLength={10} placeholder="e.g. 7604" onChange={(e) => change({ hsnCode: e.target.value })} />
-        </label>
+        <NumberField title="Full length of 1 piece (ft)" digits={2} value={form.lengthFeet} placeholder="16" onChange={(lengthFeet) => change({ lengthFeet })} />
       </div>
       <h3>Finishes you stock it in</h3>
       {finishes.map((finish) => {
         const opening = form.finishes[finish.id];
-        const set = (value?: { kg: string; pieces: string }) => {
+        const set = (value?: { pieces: string; feet: string }) => {
           const next = { ...form.finishes };
           if (value) next[finish.id] = value;
           else delete next[finish.id];
@@ -439,29 +488,26 @@ function SectionForm({ call, finishes, products, mayOpen, done, cancel }: { call
         return (
           <div key={finish.id}>
             <label className="checkbox">
-              <input type="checkbox" checked={!!opening} onChange={(e) => set(e.target.checked ? { kg: "", pieces: "" } : undefined)} />
-              <span>
-                {finish.name} · {money(finish.sellingRate)} / kg
-              </span>
+              <input type="checkbox" checked={!!opening} onChange={(e) => set(e.target.checked ? { pieces: "", feet: "" } : undefined)} />
+              <span>{finish.name}</span>
             </label>
             {opening && mayOpen && (
               <div className="shop-fields">
-                <NumberField title={`${finish.name}: opening kg`} digits={3} value={opening.kg} placeholder="0" onChange={(kg) => set({ ...opening, kg })} />
                 <NumberField title={`${finish.name}: opening pieces`} digits={0} value={opening.pieces} placeholder="0" onChange={(pieces) => set({ ...opening, pieces })} />
+                <NumberField title={`${finish.name}: opening cut feet`} digits={2} value={opening.feet} placeholder="0" onChange={(feet) => set({ ...opening, feet })} />
               </div>
             )}
           </div>
         );
       })}
-      <p className="muted">Each finish gets its own stock and follows its finish rate.</p>
+      <p className="muted">Each finish keeps its own count of pieces. The weight is kept for the finish as a whole: enter it with Count stock on the finish.</p>
     </FormPanel>
   );
 }
 
-export type SectionChoice = { finishId: string; section: string; usesFinishRate: boolean };
-/** The aluminium fields of a product's form: its finish, section and whether it follows the finish's rate. */
+export type SectionChoice = { finishId: string; section: string; pieceLengthFeet: string };
+/** The aluminium fields of a product's form: its finish, section and full length. */
 export function SectionFields({ finishes, value, onChange }: { finishes: AluminiumFinishRecord[]; value: SectionChoice; onChange: (value: SectionChoice) => void }) {
-  const finish = finishes.find((entry) => entry.id === value.finishId);
   return (
     <>
       <div className="shop-fields">
@@ -484,19 +530,11 @@ export function SectionFields({ finishes, value, onChange }: { finishes: Alumini
               Section *
               <input value={value.section} maxLength={SECTION_NAME_MAX} placeholder="e.g. 3 Track Top" onChange={(e) => onChange({ ...value, section: e.target.value })} />
             </label>
-            <label>
-              Selling rate
-              <select value={value.usesFinishRate ? "finish" : "special"} onChange={(e) => onChange({ ...value, usesFinishRate: e.target.value === "finish" })}>
-                <option value="finish">
-                  {finish?.name ?? "Finish"} rate{finish ? ` · ${money(finish.sellingRate)} / kg` : ""}
-                </option>
-                <option value="special">Special rate (the selling price above)</option>
-              </select>
-            </label>
+            <NumberField title="Full length of 1 piece (ft)" digits={2} value={value.pieceLengthFeet} placeholder="16" onChange={(pieceLengthFeet) => onChange({ ...value, pieceLengthFeet })} />
           </>
         )}
       </div>
-      {value.finishId && <p className="muted">Stocked in kg and pieces. It is sold by kg only.</p>}
+      {value.finishId && <p className="muted">Counted in pieces and cut feet. Its weight, rate and GST belong to the finish, on the Aluminium page.</p>}
     </>
   );
 }

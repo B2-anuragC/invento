@@ -1,5 +1,5 @@
-import { billEditBlockReason, billEditSettlement, discountError, WALK_IN_EDIT_MESSAGE } from "@invento/shared";
-import { linePieces, linePiecesError } from "./aluminium-model.ts";
+import { billEditBlockReason, billEditSettlement, discountError, isAluminiumSection, isFinishStock, WALK_IN_EDIT_MESSAGE } from "@invento/shared";
+import { lineSections, savedWeighedDrafts, weighedBody, weighedError, type BundleBody, type SavedBundle, type SavedSection, type SectionBody, type WeighedDraft } from "./aluminium-model.ts";
 import { saleTotals, type SaleProduct } from "./sale-model.ts"; // with the extension, so node can load it in tests
 
 // Editing the items of a saved sale or purchase from its edit panel (owners
@@ -11,8 +11,8 @@ import { saleTotals, type SaleProduct } from "./sale-model.ts"; // with the exte
 type Value = string | number | null | undefined;
 export type EditKind = "sale" | "purchase";
 /** A line as edited: a sale line is its product, selling option and unit; a purchase has one line per product. */
-export type EditLine = { productId: string; optionId?: string; unit?: string; quantity: string; price: string; /** Aluminium sections; undefined when the bill never recorded them. */ pieces?: string };
-export type EditProduct = Pick<SaleProduct, "id" | "name" | "unit" | "gstRate" | "sellingPrice" | "sellingOptions" | "finishId"> & {
+export type EditLine = { productId: string; optionId?: string; unit?: string; quantity: string; price: string } & WeighedDraft;
+export type EditProduct = Pick<SaleProduct, "id" | "name" | "unit" | "gstRate" | "sellingPrice" | "sellingOptions" | "finishId" | "section" | "pieceLengthFeet"> & {
   sku?: string;
   barcode?: string | null;
   category?: string | null;
@@ -31,7 +31,7 @@ export type EditableBill = {
   discountTotal?: Value;
   discountPercent?: Value;
   customer?: { isWalkIn?: boolean | null } | null;
-  items?: { productId: string; sellingOptionId?: string | null; unit?: string | null; quantity: Value; sellingPrice?: Value; purchasePrice?: Value; pieceCount?: number | null }[];
+  items?: { productId: string; sellingOptionId?: string | null; unit?: string | null; quantity: Value; sellingPrice?: Value; purchasePrice?: Value; pieceCount?: number | null; sections?: SavedSection[]; bundles?: SavedBundle[] | null }[];
 };
 export type EditForm = { lines: EditLine[]; chargeGst: boolean; discountMode: "amount" | "percent"; discountValue: string };
 
@@ -58,11 +58,10 @@ export function canEditBill(bill: Pick<EditableBill, "status" | "total" | "retur
 
 /** The form for a bill as it is now: its lines, GST choice and (sales) discount as entered. */
 export function editFormFromBill(kind: EditKind, bill: EditableBill): EditForm {
-  const piecesOf = (item: { pieceCount?: number | null }) => (item.pieceCount == null ? {} : { pieces: String(item.pieceCount) });
   const lines = (bill.items ?? []).map((item): EditLine =>
     kind === "sale"
-      ? { productId: item.productId, ...(item.sellingOptionId ? { optionId: item.sellingOptionId } : {}), ...(item.unit ? { unit: item.unit } : {}), quantity: quantityText(item.quantity), price: priceText(item.sellingPrice), ...piecesOf(item) }
-      : { productId: item.productId, quantity: quantityText(item.quantity), price: priceText(item.purchasePrice), ...piecesOf(item) },
+      ? { productId: item.productId, ...(item.sellingOptionId ? { optionId: item.sellingOptionId } : {}), ...(item.unit ? { unit: item.unit } : {}), quantity: quantityText(item.quantity), price: priceText(item.sellingPrice), ...savedWeighedDrafts(item) }
+      : { productId: item.productId, quantity: quantityText(item.quantity), price: priceText(item.purchasePrice), ...savedWeighedDrafts(item) },
   );
   const percent = Number(bill.discountPercent ?? 0);
   const amount = Number(bill.discountTotal ?? 0);
@@ -77,13 +76,17 @@ export function editFormFromBill(kind: EditKind, bill: EditableBill): EditForm {
 /** Adds a product (in a selling option, for sales) to the form; the same kind of line again adds one to its quantity. */
 export function addEditLine(kind: EditKind, lines: EditLine[], product: EditProduct, optionId?: string): EditLine[] {
   const option = kind === "sale" && optionId ? product.sellingOptions?.find((entry) => entry.id === optionId) : undefined;
-  const pieces = product.finishId ? { pieces: "" } : {};
+  const aluminium = isFinishStock(product);
+  // Aluminium is weighed: its kg is typed, not assumed.
+  const quantity = aluminium ? "" : "1";
+  const sections = aluminium ? { sections: [] } : {};
   const line: EditLine =
     kind === "sale"
-      ? { ...pieces, productId: product.id, ...(option ? { optionId: option.id } : {}), unit: option?.unit ?? product.unit, quantity: "1", price: priceText(option?.sellingPrice ?? product.sellingPrice) }
-      : { ...pieces, productId: product.id, quantity: "1", price: product.purchasePrice == null ? "" : priceText(product.purchasePrice) };
+      ? { ...sections, productId: product.id, ...(option ? { optionId: option.id } : {}), unit: option?.unit ?? product.unit, quantity, price: priceText(option?.sellingPrice ?? product.sellingPrice) }
+      : { ...sections, productId: product.id, quantity, price: product.purchasePrice == null ? "" : priceText(product.purchasePrice) };
   const index = lines.findIndex((entry) => editLineKey(entry) === editLineKey(line));
   if (index < 0) return [...lines, line];
+  if (aluminium) return lines;
   return lines.map((entry, i) => (i === index ? { ...entry, quantity: quantityText(Number(entry.quantity || 0) + 1) } : entry));
 }
 
@@ -103,16 +106,18 @@ export function editLineError(line: EditLine, product: EditProduct | undefined):
   if (!line.optionId && line.unit === "PIECE" && !Number.isInteger(Number(quantity))) return "Enter whole pieces.";
   const price = linePrice(line, product);
   if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(price) || Number(price) <= 0) return "Enter a price greater than zero.";
-  return linePiecesError(product, line.pieces, line.pieces === undefined);
+  return weighedError(product, line);
 }
 
-/** Products a supplier offers: those on its list or in its categories; every product when it has no list. */
+/** Products a supplier offers: those on its list or in its categories; every product when it has no list. A supplier given a section (`sections`) offers its finish. */
 export function supplierOffersProduct(
   supplier: { categories?: string[] | null; productIds?: string[] | null } | null | undefined,
-  product: Pick<EditProduct, "id" | "category">,
+  product: Pick<EditProduct, "id" | "category" | "finishId" | "section">,
+  sections: readonly object[] = [],
 ): boolean {
   if (!supplier) return false;
   if (!supplier.categories?.length && !supplier.productIds?.length) return true;
+  if (isFinishStock(product) && (sections as Pick<EditProduct, "id" | "finishId" | "section">[]).some((entry) => isAluminiumSection(entry) && entry.finishId === product.finishId && supplier.productIds?.includes(entry.id))) return true;
   return Boolean(supplier.productIds?.includes(product.id) || (product.category && supplier.categories?.includes(product.category)));
 }
 
@@ -127,7 +132,8 @@ export function productMatches(
   if (!text) return [];
   return catalog
     .filter((product) => (product.status ?? "ACTIVE") === "ACTIVE")
-    .filter((product) => kind === "sale" || supplierOffersProduct(supplier, product))
+    .filter((product) => !isAluminiumSection(product))
+    .filter((product) => kind === "sale" || supplierOffersProduct(supplier, product, catalog))
     .filter((product) => [product.name, product.sku ?? "", product.barcode ?? ""].some((value) => value.toLowerCase().includes(text)))
     .slice(0, 6);
 }
@@ -162,7 +168,7 @@ const sameForm = (kind: EditKind, a: EditForm, b: EditForm) =>
       editLineKey(line) === editLineKey(b.lines[index]) &&
       Number(typed(line.quantity)) === Number(typed(b.lines[index].quantity)) &&
       Number(typed(line.price)) === Number(typed(b.lines[index].price)) &&
-      line.pieces === b.lines[index].pieces,
+      JSON.stringify(line.bundles ?? line.sections ?? []) === JSON.stringify(b.lines[index].bundles ?? b.lines[index].sections ?? []),
   );
 
 /**
@@ -202,11 +208,11 @@ export function billEditPreview(kind: EditKind, bill: EditableBill, form: EditFo
 
 export type SaleEditInput = {
   requestId: string; revision?: number; reason: string; chargeGst: boolean; discountAmount?: string; discountPercent?: string; expectedTotal: string; expectedRefund: string; refundMethod?: string;
-  items: { productId: string; sellingOptionId?: string; unit?: string; quantity: string; pieceCount?: number; sellingPrice: string }[];
+  items: { productId: string; sellingOptionId?: string; unit?: string; quantity: string; sections?: SectionBody[]; sellingPrice: string }[];
 };
 export type PurchaseEditInput = {
   requestId: string; revision?: number; reason: string; chargeGst: boolean; expectedTotal: string; expectedRefund: string; refundMethod?: string;
-  items: { productId: string; quantity: string; pieceCount?: number; purchasePrice: string }[];
+  items: { productId: string; quantity: string; sections?: SectionBody[]; bundles?: BundleBody[]; purchasePrice: string }[];
 };
 
 /** The request for PUT /sales/:id/items or /purchases/:id/items: the refund shown (the API refuses the edit if a payment since changes it), and the refund method only when money goes back. */
@@ -229,7 +235,7 @@ export function billEditInput(
   };
   const price = (line: EditLine) => Number(linePrice(line, products[line.productId])).toFixed(2);
   if (kind === "purchase")
-    return { ...common, items: form.lines.map((line) => ({ productId: line.productId, quantity: quantityText(typed(line.quantity)), ...linePieces(products[line.productId], line.pieces), purchasePrice: price(line) })) };
+    return { ...common, items: form.lines.map((line) => ({ productId: line.productId, quantity: quantityText(typed(line.quantity)), ...weighedBody(products[line.productId], line), purchasePrice: price(line) })) };
   return {
     ...common,
     ...saleDiscountInput(form.discountMode, form.discountValue),
@@ -237,7 +243,7 @@ export function billEditInput(
       productId: line.productId,
       ...(line.optionId ? { sellingOptionId: line.optionId } : line.unit ? { unit: line.unit } : {}),
       quantity: quantityText(typed(line.quantity)),
-      ...linePieces(products[line.productId], line.pieces),
+      ...lineSections(products[line.productId], line.sections),
       sellingPrice: price(line),
     })),
   };
@@ -253,7 +259,7 @@ export function editedSummary(bill: { editedAt?: Value; editReason?: string | nu
   return { title: date ? `Edited · ${date}` : "Edited", reason: bill.editReason?.trim() ?? "" };
 }
 
-type BillLineDetails = { productId: string; sellingOptionId?: string | null; optionName?: string | null; unit?: string | null; gstRate?: Value; sellingPrice?: Value; purchasePrice?: Value; product?: { name?: string; unit?: string } | null };
+type BillLineDetails = { productId: string; sellingOptionId?: string | null; optionName?: string | null; unit?: string | null; gstRate?: Value; sellingPrice?: Value; purchasePrice?: Value; sections?: SavedSection[]; product?: { name?: string; unit?: string } | null };
 
 /**
  * A product the bill still holds but that could not be loaded (deleted or no
@@ -269,6 +275,8 @@ export function productFromLines(kind: EditKind, items: BillLineDetails[], produ
     unit: first?.product?.unit ?? first?.unit ?? "PIECE",
     gstRate: first?.gstRate == null ? undefined : String(first.gstRate),
     status: "INACTIVE",
+    // Its sections say it is a finish; which one no longer matters.
+    ...(first?.sections?.length ? { finishId: "unknown" } : {}),
     sellingPrice: String(first?.sellingPrice ?? 0),
     purchasePrice: first?.purchasePrice == null ? null : String(first.purchasePrice),
     sellingOptions:

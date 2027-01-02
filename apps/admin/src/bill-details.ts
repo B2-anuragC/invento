@@ -1,7 +1,6 @@
 // Customer/supplier and balance columns, and the "View" panels for bills and people.
-// Self-contained: the tests load this module on its own.
 
-import { piecesSuffix } from "@invento/shared";
+import { bundleTexts, sectionQuantity, sectionText, type SavedBundle, type SavedSection } from "./aluminium-model.ts"; // with the extension, so node can load it in tests
 
 type Value = string | number | null | undefined;
 export type BillKind = "sale" | "purchase";
@@ -42,8 +41,12 @@ export type DetailBill = {
     taxAmount?: Value;
     lineTotal?: Value;
     returnedQuantity?: Value;
+    /** Pieces of an aluminium section on an older bill, when each section was weighed on its own. */
     pieceCount?: number | null;
-    returnedPieceCount?: number;
+    /** The sections under an aluminium finish's line. */
+    sections?: SavedSection[];
+    /** The bundles a purchase came in, when there was more than one. */
+    bundles?: SavedBundle[] | null;
     product?: { name?: string; sku?: string; unit?: string } | null;
   }[];
 };
@@ -180,7 +183,7 @@ export function billFacts(kind: BillKind, bill: DetailBill): DetailLine[] {
   return lines;
 }
 
-export type ItemRow = { id: string; name: string; quantity: string; price: string; gst: string; amount: string; returned: string };
+export type ItemRow = { id: string; name: string; quantity: string; price: string; gst: string; amount: string; returned: string; /** The sections of an aluminium line: "3 Track Top · 12 pcs". */ sections?: string[]; /** In their place, the bundles of a purchase with the sections in each. */ bundles?: { title: string; sections: string[] }[] };
 
 /** The items table of a bill's details; prices read "—" when hidden. */
 export function billItems(kind: BillKind, bill: DetailBill): ItemRow[] {
@@ -190,11 +193,20 @@ export function billItems(kind: BillKind, bill: DetailBill): ItemRow[] {
     return {
       id: String(item.id ?? index),
       name: item.product?.name ?? "Product unavailable",
-      quantity: `${quantityText(item.quantity)} ${unit}${piecesSuffix(item.pieceCount)}`,
+      quantity: `${quantityText(item.quantity)} ${unit}${item.pieceCount == null ? "" : ` (${item.pieceCount} ${item.pieceCount === 1 ? "pc" : "pcs"})`}`,
       price: price == null ? "—" : money(paise(price)),
       gst: item.gstRate == null ? "—" : `${quantityText(item.gstRate)}%${item.taxAmount != null && paise(item.taxAmount) > 0 ? ` · ${money(paise(item.taxAmount))}` : ""}`,
       amount: item.lineTotal == null ? "—" : money(paise(item.lineTotal)),
-      returned: Number(item.returnedQuantity ?? 0) > 0 ? `${quantityText(item.returnedQuantity)}${item.pieceCount == null ? "" : piecesSuffix(item.returnedPieceCount)}` : "—",
+      returned: Number(item.returnedQuantity ?? 0) > 0 ? quantityText(item.returnedQuantity) : "—",
+      ...(item.bundles?.length
+        ? {
+            bundles: bundleTexts(item.bundles),
+            // What came back is known per section, not per bundle.
+            sections: (item.sections ?? []).filter((row) => Number(row.returnedFeet ?? 0) > 0).map((row) => `${row.name ?? "Section"}: ${sectionQuantity(row.returnedFeet, row.lengthFeet)} returned`),
+          }
+        : item.sections?.length
+        ? { sections: item.sections.map((row) => `${sectionText(row)}${Number(row.returnedFeet ?? 0) > 0 ? ` (${sectionQuantity(row.returnedFeet, row.lengthFeet)} returned)` : ""}`) }
+        : {}),
     };
   });
 }

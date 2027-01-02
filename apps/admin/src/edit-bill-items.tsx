@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { isFinishStock } from "@invento/shared";
 import { api } from "./api";
 import { type Row } from "./components";
 import { billPaymentMethod, money, type Bill } from "./bill-returns";
 import { chargeGstSwitch } from "./sale-model";
+import { sectionsOfFinish, type SavedSection } from "./aluminium-model";
+import { BundleRows, SectionRows } from "./section-rows";
 import {
   addEditLine,
   billEditInput,
@@ -53,6 +56,8 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
   const [products, setProducts] = useState<Record<string, EditProduct>>({});
   const [catalog, setCatalog] = useState<EditProduct[]>([]);
   const [shop, setShop] = useState<Row | null>(null);
+  // Only to warn when a section runs short; someone who may not see stock is not warned.
+  const [stock, setStock] = useState<Map<string, number>>();
   const [search, setSearch] = useState("");
   const [reason, setReason] = useState("");
   const [method, setMethod] = useState("CASH");
@@ -69,10 +74,11 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
     let current = true;
     const headers = { "X-Business-Id": shopId };
     (async () => {
-      const [loaded, list, shopData] = await Promise.all([
+      const [loaded, list, shopData, stockRows] = await Promise.all([
         api<Loaded>(path, { headers }),
         api<EditProduct[]>("/products", { headers }),
         sale ? api<Row>(`/businesses/${encodeURIComponent(shopId)}`, { headers }).catch(() => null) : Promise.resolve(null),
+        api<Row[]>("/inventory", { headers }).catch(() => null),
       ]);
       const byId: Record<string, EditProduct> = Object.fromEntries(list.map((product) => [product.id, product]));
       // Products the shop stopped selling can stay on the bill.
@@ -87,6 +93,7 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
       setProducts((current) => (reload ? { ...current, ...byId } : byId));
       setCatalog(list);
       setShop(shopData);
+      setStock(stockRows ? new Map(stockRows.map((row) => [String(row.productId), Number(row.quantity)])) : undefined);
       setMethod(billPaymentMethod(loaded));
     })().catch((e: Error) => current && setError(e.message));
     return () => {
@@ -111,6 +118,9 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
   const due = Number(preview?.balanceDue ?? 0);
   const paid = fresh?.amountPaid == null ? 0 : Number(fresh.amountPaid);
   const matches = form ? productMatches(kind, catalog, search, fresh?.supplier) : [];
+  // Feet this bill already took out of each section (or brought in), so only the difference is checked against stock.
+  const held = new Map<string, number>();
+  for (const item of fresh?.items ?? []) for (const row of (item.sections ?? []) as SavedSection[]) held.set(row.productId, (held.get(row.productId) ?? 0) + (sale ? 1 : -1) * Number(row.stockFeet ?? 0));
   const change = (next: Partial<EditForm>) => {
     setForm((current) => (current ? { ...current, ...next } : current));
     setError("");
@@ -177,32 +187,16 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
                 {lineError && (tried || line.quantity !== "") && <small className="error">{lineError}</small>}
               </div>
               <label>
-                Quantity
+                {isFinishStock(product) ? "Total kg" : "Quantity"}
                 <input
                   aria-label={`Quantity for ${name}`}
                   inputMode="decimal"
                   value={line.quantity}
-                  disabled={busy}
+                  disabled={busy || !!line.bundles}
+                  title={line.bundles ? "The bundles added up" : undefined}
                   onChange={(e) => /^\d{0,9}(?:\.\d{0,3})?$/.test(e.target.value) && editLine(index, { quantity: e.target.value })}
                 />
               </label>
-              {product?.finishId && (
-                <label>
-                  Pieces
-                  <input
-                    aria-label={`Pieces for ${name}`}
-                    inputMode="numeric"
-                    placeholder="0 = cut piece"
-                    value={line.pieces ?? ""}
-                    disabled={busy}
-                    onChange={(e) =>
-                      /^\d{0,8}$/.test(e.target.value) &&
-                      // Cleared on a bill that never recorded pieces: back to not recorded.
-                      editLine(index, { pieces: e.target.value === "" && fresh?.items.some((item) => item.productId === line.productId && item.pieceCount == null) ? undefined : e.target.value })
-                    }
-                  />
-                </label>
-              )}
               <label>
                 {sale ? "Price" : "Cost price"} per {option ? "option" : unitText(line.unit ?? product?.unit)} (₹)
                 {option ? (
@@ -220,6 +214,12 @@ export function EditBillItems({ shopId, kind, bill, done }: { shopId: string; ki
               <button type="button" className="danger" aria-label={`Remove ${name}`} disabled={busy} onClick={() => change({ lines: form.lines.filter((_, i) => i !== index) })}>
                 Remove
               </button>
+              {isFinishStock(product) && !sale && (
+                <BundleRows finish={name} choices={sectionsOfFinish(catalog, product)} quantity={() => line.quantity} sections={line.sections} bundles={line.bundles} disabled={busy} stock={stock} held={held} onChange={(next) => editLine(index, next)} />
+              )}
+              {isFinishStock(product) && sale && (
+                <SectionRows finish={name} choices={sectionsOfFinish(catalog, product)} rows={line.sections ?? []} disabled={busy} stock={stock} held={held} onChange={(sections) => editLine(index, { sections })} />
+              )}
             </div>
           );
         })}

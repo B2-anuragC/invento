@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
-import { chargeGstError, piecesSuffix, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
-import { linePieces, linePiecesError } from "./aluminium-model";
+import { useEffect, useRef, useState } from "react";
+import { chargeGstError, isFinishStock, WALK_IN_PAYMENT_MESSAGE } from "@invento/shared";
+import { billableProducts, lineSections, sectionsError, sectionsOfFinish, sectionText } from "./aluminium-model";
+import { SectionRows } from "./section-rows";
 import { api } from "./api";
 import { type Row } from "./components";
 import { NO_STOCK_MARK, noStockNote, noStockSetUp } from "./workspace-model";
@@ -53,6 +54,19 @@ export function SaleCreator({
   const [pending, setPending] = useState<string | null>(null);
   const submitting = useRef(false);
   const form = useRef<HTMLFormElement>(null);
+  const aluminium = lines.some((line) => isFinishStock(line.product));
+  // Only to warn when a section runs short; someone who may not see stock is not warned.
+  const [stock, setStock] = useState<Map<string, number>>();
+  useEffect(() => {
+    if (!aluminium) return;
+    let current = true;
+    api<Row[]>("/inventory", { headers: { "X-Business-Id": id } })
+      .then((rows) => current && setStock(new Map(rows.map((row) => [String(row.productId), Number(row.quantity)]))))
+      .catch(() => current && setStock(undefined));
+    return () => {
+      current = false;
+    };
+  }, [id, aluminium]);
   // An unfinished "10." counts as 10 while it is typed.
   const discountText = discountValue.replace(/\.$/, "");
   const discount = discountText
@@ -68,8 +82,8 @@ export function SaleCreator({
       chargeGst,
       sellerGstin: shop.gstin ? String(shop.gstin) : null,
     });
-    const missing = lines.find((line) => linePiecesError(line.product, line.pieces));
-    if (missing) validation = `${missing.product.name}: ${linePiecesError(missing.product, missing.pieces)}`;
+    const missing = lines.find((line) => sectionsError(line.product, line.sections));
+    if (missing) validation = `${missing.product.name}: ${sectionsError(missing.product, missing.sections)}`;
   } catch (e) {
     validation = (e as Error).message;
   }
@@ -149,7 +163,7 @@ export function SaleCreator({
           items: lines.map((line) => ({
             productId: line.product.id,
             quantity: line.quantity,
-            ...linePieces(line.product, line.pieces),
+            ...lineSections(line.product, line.sections),
             sellingPrice: line.price,
             ...(line.optionId
               ? { sellingOptionId: line.optionId }
@@ -270,7 +284,7 @@ export function SaleCreator({
                     />
                   </label>
                   <div className="sale-choices">
-                    {products
+                    {billableProducts(products)
                       .filter((p) =>
                         `${p.name} ${p.sku ?? ""} ${(p as SaleProduct & { barcode?: string }).barcode ?? ""}`
                           .toLowerCase()
@@ -287,8 +301,9 @@ export function SaleCreator({
                               ...lines,
                               {
                                 product: p,
-                                // A section is weighed: its kg is typed, not assumed.
-                                quantity: p.finishId ? "" : "1",
+                                // Aluminium is weighed: its kg is typed, not assumed.
+                                quantity: isFinishStock(p) ? "" : "1",
+                                ...(isFinishStock(p) ? { sections: [] } : {}),
                                 price: String(p.sellingPrice),
                               },
                             ]);
@@ -364,7 +379,7 @@ export function SaleCreator({
                       )}
                     </div>
                     <label>
-                      Quantity
+                      {isFinishStock(line.product) ? "Total kg" : "Quantity"}
                       <input
                         aria-label={`Quantity for ${line.product.name}`}
                         type="number"
@@ -377,25 +392,8 @@ export function SaleCreator({
                         }
                       />
                     </label>
-                    {line.product.finishId && (
-                      <label>
-                        Pieces
-                        <input
-                          aria-label={`Pieces for ${line.product.name}`}
-                          type="number"
-                          inputMode="numeric"
-                          min="0"
-                          step="1"
-                          placeholder="0 = cut piece"
-                          value={line.pieces ?? ""}
-                          onChange={(e) =>
-                            updateLine(index, { pieces: e.target.value })
-                          }
-                        />
-                      </label>
-                    )}
                     <label>
-                      Unit price (₹)
+                      {isFinishStock(line.product) ? "Rate per kg (₹)" : "Unit price (₹)"}
                       <input
                         aria-label={`Price for ${line.product.name}`}
                         type="number"
@@ -418,6 +416,9 @@ export function SaleCreator({
                     >
                       Remove
                     </button>
+                    {isFinishStock(line.product) && (
+                      <SectionRows finish={line.product.name} choices={sectionsOfFinish(products, line.product)} rows={line.sections ?? []} stock={stock} onChange={(sections) => updateLine(index, { sections })} />
+                    )}
                   </div>
                 ))}
               </>
@@ -434,10 +435,19 @@ export function SaleCreator({
                 </div>
                 {lines.map((line) => (
                   <div className="transaction-line" key={line.product.id}>
-                    <strong>{line.product.name}</strong>
+                    <div>
+                      <strong>{line.product.name}</strong>
+                      {!!line.sections?.length && (
+                        <ul className="line-sections">
+                          {line.sections.map((row) => (
+                            <li key={row.productId}>{sectionText(row)}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                     <span>
                       {line.quantity}
-                      {line.product.finishId ? ` kg${piecesSuffix(Number(line.pieces))}` : ""} × {money(Number(line.price))}
+                      {isFinishStock(line.product) ? " kg" : ""} × {money(Number(line.price))}
                     </span>
                   </div>
                 ))}

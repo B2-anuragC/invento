@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { piecesSuffix, piecesText } from "@invento/shared";
+import { piecesFeetText } from "@invento/shared";
 import { api } from "./api";
 import { type Row } from "./components";
 import {
@@ -12,6 +12,7 @@ import {
   returnPreview,
   type Bill,
   type ReturnKind,
+  type TypedSection,
 } from "./bill-returns";
 
 const methods = ["CASH", "UPI", "CARD", "BANK_TRANSFER", "OTHER"];
@@ -48,7 +49,7 @@ export function ReturnItems({ shopId, kind, bill, done }: { shopId: string; kind
   const [open, setOpen] = useState(false);
   const [fresh, setFresh] = useState<Bill | null>(null);
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const [pieces, setPieces] = useState<Record<string, string>>({});
+  const [sections, setSections] = useState<Record<string, Record<string, TypedSection>>>({});
   const [reason, setReason] = useState("");
   const [method, setMethod] = useState(billPaymentMethod(bill as Bill));
   const [requestId] = useState(() => `web_${crypto.randomUUID()}`);
@@ -80,7 +81,7 @@ export function ReturnItems({ shopId, kind, bill, done }: { shopId: string; kind
     );
   const note = noteName(kind).toLowerCase();
   const lines = fresh ? returnableLines(kind, fresh) : [];
-  const preview = fresh ? returnPreview(kind, fresh, typed, pieces) : null;
+  const preview = fresh ? returnPreview(kind, fresh, typed, sections) : null;
   const typedAny = Object.values(typed).some((value) => value.trim());
   return (
     <form
@@ -137,11 +138,9 @@ export function ReturnItems({ shopId, kind, bill, done }: { shopId: string; kind
                     <td>{line.name}</td>
                     <td>
                       {line.sold} {line.unit}
-                      {piecesSuffix(line.pieces)}
                     </td>
                     <td>
                       {line.returned}
-                      {piecesSuffix(line.piecesReturned)}
                     </td>
                     <td>
                       {done ? (
@@ -155,21 +154,30 @@ export function ReturnItems({ shopId, kind, bill, done }: { shopId: string; kind
                             value={typed[line.id] ?? ""}
                             onChange={(e) => setTyped({ ...typed, [line.id]: e.target.value })}
                           />
-                          <button type="button" onClick={() => { setTyped({ ...typed, [line.id]: line.left }); if (line.piecesLeft !== undefined) setPieces({ ...pieces, [line.id]: String(line.piecesLeft) }); }}>
+                          <button type="button" onClick={() => { setTyped({ ...typed, [line.id]: line.left }); if (line.sections.length) setSections({ ...sections, [line.id]: Object.fromEntries(line.sections.map((row) => [row.productId, { pieces: String(row.pieces), feet: String(row.feet) }])) }); }}>
                             All {line.left}
                           </button>
-                          {line.piecesLeft !== undefined && (
-                            <input
-                              aria-label={`Pieces to return for ${line.name}`}
-                              inputMode="numeric"
-                              placeholder={`up to ${piecesText(line.piecesLeft)}`}
-                              value={pieces[line.id] ?? ""}
-                              onChange={(e) => /^\d{0,8}$/.test(e.target.value) && setPieces({ ...pieces, [line.id]: e.target.value })}
-                            />
-                          )}
                         </span>
                       )}
-                      {row?.piecesError && !row.error && <span className="error"> {row.piecesError}</span>}
+                      {!done &&
+                        line.sections
+                          .filter((section) => section.left > 0)
+                          .map((section) => {
+                            const back = sections[line.id]?.[section.productId] ?? { pieces: "", feet: "" };
+                            const set = (patch: Partial<TypedSection>) => setSections({ ...sections, [line.id]: { ...sections[line.id], [section.productId]: { ...back, ...patch } } });
+                            return (
+                              <span className="return-quantity return-section" key={section.productId}>
+                                <small>
+                                  {section.name} · up to {piecesFeetText(section.pieces, section.feet)}
+                                </small>
+                                <input aria-label={`Pieces of ${section.name} to return`} inputMode="numeric" placeholder="0" value={back.pieces} onChange={(e) => /^\d{0,8}$/.test(e.target.value) && set({ pieces: e.target.value })} />
+                                <small>pcs</small>
+                                <input aria-label={`Feet of ${section.name} to return`} inputMode="decimal" placeholder="0" value={back.feet} onChange={(e) => /^\d{0,6}(?:\.\d{0,2})?$/.test(e.target.value) && set({ feet: e.target.value })} />
+                                <small>ft</small>
+                              </span>
+                            );
+                          })}
+                      {row?.sectionsError && !row.error && <span className="error"> {row.sectionsError}</span>}
                       {row?.error && <span className="error"> {row.error}</span>}
                     </td>
                     <td>{row?.total != null ? money(row.total) : "—"}</td>
@@ -206,7 +214,7 @@ export function ReturnItems({ shopId, kind, bill, done }: { shopId: string; kind
         </p>
       )}
       {/* A quantity error shows on its line; this is for everything else. */}
-      {(error || (typedAny && preview?.error && !preview.lines.some((line) => line.error || line.piecesError))) && (
+      {(error || (typedAny && preview?.error && !preview.lines.some((line) => line.error || line.sectionsError))) && (
         <p role="alert" className="error">
           {error || preview?.error}
         </p>

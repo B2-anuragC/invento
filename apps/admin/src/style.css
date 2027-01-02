@@ -1283,11 +1283,82 @@ a.button-link:hover {
   padding: 18px 0;
   border-bottom: 1px solid var(--line);
 }
-/* A fourth field: the pieces of an aluminium section. */
-@media (min-width: 701px) {
-  .sale-line:has(> label ~ label ~ label) {
-    grid-template-columns: minmax(140px, 1fr) 110px 110px 130px auto;
-  }
+/* The sections under an aluminium finish, across the whole line. */
+.sale-line > .section-rows {
+  grid-column: 1 / -1;
+}
+/* The bundles of an aluminium purchase line, each weighed on its own. */
+.sale-line > .bundle-rows {
+  grid-column: 1 / -1;
+}
+.bundle-rows > .section-rows {
+  margin-bottom: 10px;
+}
+.bundle {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0;
+}
+.bundle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 14px;
+}
+.bundle-head > strong {
+  min-width: 80px;
+  align-self: center;
+}
+.line-bundle {
+  margin-top: 6px;
+  font-size: 0.9em;
+}
+.section-rows {
+  margin-top: 10px;
+  border-left: 3px solid var(--line);
+  padding-left: 14px;
+}
+.section-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 90px 90px auto;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+}
+.section-row.with-length {
+  grid-template-columns: minmax(140px, 1fr) 90px 90px 90px auto;
+}
+.section-row small {
+  display: block;
+}
+.section-row > button {
+  align-self: end;
+}
+.section-row input {
+  width: 100%;
+}
+.section-rows > select {
+  margin-top: 6px;
+}
+.warning-text {
+  color: #8a5a00;
+}
+.return-section {
+  margin-top: 6px;
+}
+.return-section > small:first-child {
+  min-width: 190px;
+}
+.return-section input {
+  width: 80px;
+}
+.line-sections {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 0.9em;
+  color: var(--muted);
 }
 .sale-line > div > small {
   display: block;
@@ -1355,6 +1426,13 @@ a.button-link:hover {
   }
   .sale-line > button {
     grid-column: 2;
+  }
+  .section-row,
+  .section-row.with-length {
+    grid-template-columns: 1fr 1fr;
+  }
+  .section-row > div {
+    grid-column: 1 / -1;
   }
   .sale-total {
     align-items: stretch;

@@ -211,7 +211,26 @@ export function BillView({
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id}>
-                    <td>{item.name}</td>
+                    <td>
+                      {item.name}
+                      {item.bundles?.map((bundle) => (
+                        <div key={bundle.title} className="line-bundle">
+                          <strong>{bundle.title}</strong>
+                          <ul className="line-sections">
+                            {bundle.sections.map((section) => (
+                              <li key={section}>{section}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                      {!!item.sections?.length && (
+                        <ul className="line-sections">
+                          {item.sections.map((section) => (
+                            <li key={section}>{section}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
                     <td>{item.quantity}</td>
                     <td>{item.price}</td>
                     <td>{item.gst}</td>

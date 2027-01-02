@@ -1,4 +1,6 @@
 import {
+  importColumnRule,
+  importTemplateRows,
   IMPORT_COLUMNS,
   IMPORT_MAX_BILLS,
   IMPORT_MAX_PRODUCTS,
@@ -24,6 +26,28 @@ type SheetJs = typeof import("xlsx");
 let sheetJs: Promise<SheetJs> | undefined;
 // Loaded on first use, so the spreadsheet reader is not in the main bundle.
 const loadSheetJs = () => (sheetJs ??= import("xlsx"));
+
+/**
+ * The template as an Excel file: the headers, one example row, and on every header cell
+ * a comment saying what goes in that column (shown when the cell is hovered).
+ */
+export async function templateWorkbook(type: ImportType, xlsx?: SheetJs): Promise<ArrayBuffer> {
+  const XLSX = xlsx ?? (await loadSheetJs());
+  const columns = IMPORT_COLUMNS[type];
+  const rows = importTemplateRows(type);
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  columns.forEach((column, index) => {
+    const cell = sheet[XLSX.utils.encode_cell({ r: 0, c: index })];
+    if (!cell) return;
+    const comment = [{ a: "Invento", t: importColumnRule(column) }] as NonNullable<typeof cell.c>;
+    comment.hidden = true;
+    cell.c = comment;
+  });
+  sheet["!cols"] = rows[0].map((label) => ({ wch: Math.max(12, label.length + 2) }));
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, "Import");
+  return XLSX.write(book, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+}
 
 /**
  * Reads the first sheet of a CSV or Excel file into rows of header → cell.
@@ -86,9 +110,12 @@ export function checkedRecords(records: ImportRecord[], check: ImportRecordResul
   return records.filter((record) => ok.has(recordRows(record)[0]));
 }
 
+/** Where a file's records are sent: aluminium bills go with the other bills. */
+export const importPath = (type: ImportType) => `/imports/${type === "aluminium-sales" ? "sales" : type === "aluminium-purchases" ? "purchases" : type}`;
+
 /** Requests of at most the API's limit each. */
 export function importChunks<T>(type: ImportType, records: T[]): T[][] {
-  const size = type === "products" ? IMPORT_MAX_PRODUCTS : IMPORT_MAX_BILLS;
+  const size = type === "products" || type === "aluminium-sections" ? IMPORT_MAX_PRODUCTS : IMPORT_MAX_BILLS;
   const chunks: T[][] = [];
   for (let i = 0; i < records.length; i += size) chunks.push(records.slice(i, i + size));
   return chunks;
@@ -139,6 +166,9 @@ export const importNouns: Record<ImportType, { one: string; many: string }> = {
   products: { one: "product", many: "products" },
   sales: { one: "sale", many: "sales" },
   purchases: { one: "purchase", many: "purchases" },
+  "aluminium-sections": { one: "aluminium section", many: "aluminium sections" },
+  "aluminium-sales": { one: "aluminium sale", many: "aluminium sales" },
+  "aluminium-purchases": { one: "aluminium purchase", many: "aluminium purchases" },
 };
 
 export const importColumns = (type: ImportType) => IMPORT_COLUMNS[type];

@@ -9,6 +9,7 @@ import {
   type DiscountInput,
   type GstTaxType,
 } from "@invento/shared";
+import type { SectionDraft } from "./aluminium-model.ts"; // with the extension, so node can load it in tests
 
 export type SaleProduct = {
   id: string;
@@ -17,8 +18,10 @@ export type SaleProduct = {
   unit?: string;
   sellingPrice: string;
   gstRate?: string | number;
-  /** Aluminium sections, whose lines also take pieces. */
+  /** Aluminium: a finish's own product (no section) is a bill line; its sections are listed under it. */
   finishId?: string | null;
+  section?: string | null;
+  pieceLengthFeet?: string | number | null;
   sellingOptions?: {
     id: string;
     name: string;
@@ -31,8 +34,8 @@ export type SaleLine = {
   quantity: string;
   price: string;
   optionId?: string;
-  /** Pieces typed for an aluminium section. */
-  pieces?: string;
+  /** The sections under a finish's line. */
+  sections?: SectionDraft[];
 };
 const paise = (value: string) => BigInt(value.replace(".", ""));
 const decimal = (value: bigint) =>
