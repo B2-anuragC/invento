@@ -122,6 +122,16 @@ for monetary values.
 without a global category taxonomy. Category filtering and search remain scoped
 to the authenticated business.
 
+`Product.subcategory` is the kind within the category (Glass › One way, Hardware ›
+Screws): optional free text as well, offered from what the category's other
+products already use. Aluminium sections leave it empty; their finish plays that part.
+
+On a phone, purchase costs are also hidden until someone switches on "Show purchase
+prices on this phone" (Profile), which asks for the phone's own lock when it has
+one. The switch lives on the phone only and is never synced; it removes
+`pricing.view` from the permissions the app works with, so every screen hides
+costs the same way it does for a role without that permission.
+
 `Business.membersCanViewPurchasePrice` defaults to `true` to preserve existing
 behavior. When disabled, `MEMBER` API responses omit product purchase prices and
 purchase totals and unit-cost details. `OWNER` and `ADMIN` continue to see those

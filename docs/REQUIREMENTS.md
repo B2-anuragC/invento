@@ -23,6 +23,8 @@
 - Deactivate product
 - Search product
 - Optional product category and category filtering
+- Optional product subcategory within a category, with filtering (mobile; import on web)
+- Purchase prices hidden on each phone until switched on there with the phone's lock
 - SKU
 - Barcode
 - Unit
