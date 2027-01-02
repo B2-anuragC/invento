@@ -23,6 +23,7 @@ export class ProductImportRecordDto {
   @ApiProperty() @Matches(QUANTITY) minimumStock!: string;
   @ApiPropertyOptional() @optional @IsString() @MaxLength(100) barcode?: string;
   @ApiPropertyOptional() @optional @IsString() @MaxLength(100) category?: string;
+  @ApiPropertyOptional() @optional @IsString() @MaxLength(100) subcategory?: string;
   @ApiPropertyOptional() @optional @Matches(/^(?:\d{1,2}(?:\.\d{1,2})?|100(?:\.0{1,2})?)$/) gstRate?: string;
   @ApiPropertyOptional() @optional @IsString() @IsHsnCode() hsnCode?: string;
   @ApiPropertyOptional() @optional @IsInt() @Min(1) @Max(100000) piecesPerUnit?: number;

@@ -42,6 +42,7 @@ export class CreateProductDto {
   @ApiProperty({ example: 'RICE-001' }) @IsString() @MinLength(1) @MaxLength(64) @Matches(/^[A-Za-z0-9][A-Za-z0-9._-]*$/) sku!: string;
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) barcode?: string;
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) category?: string;
+  @ApiPropertyOptional({ description: 'A kind within the category, e.g. One way under Glass.' }) @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) subcategory?: string;
   @ApiProperty({ enum: productUnits }) @IsIn(productUnits) unit!: (typeof productUnits)[number];
   @ApiProperty({ example: '45.00' }) @IsDecimal(decimalOptions) @Matches(/^\d{1,10}(?:\.\d{1,2})?$/) purchasePrice!: string;
   @ApiProperty({ example: '55.00' }) @IsDecimal(decimalOptions) @Matches(/^\d{1,10}(?:\.\d{1,2})?$/) sellingPrice!: string;
@@ -66,6 +67,7 @@ export class UpdateProductDto {
   @ApiPropertyOptional({ example: 'RICE-001' }) @ValidateIf((_object, value) => value !== undefined) @IsString() @MinLength(1) @MaxLength(64) @Matches(/^[A-Za-z0-9][A-Za-z0-9._-]*$/) sku?: string;
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) barcode?: string;
   @ApiPropertyOptional() @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) category?: string;
+  @ApiPropertyOptional({ description: 'A kind within the category, e.g. One way under Glass.' }) @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(100) subcategory?: string;
   @ApiPropertyOptional({ enum: productUnits }) @ValidateIf((_object, value) => value !== undefined) @IsIn(productUnits) unit?: (typeof productUnits)[number];
   @ApiPropertyOptional({ example: '45.00' }) @ValidateIf((_object, value) => value !== undefined) @IsDecimal(decimalOptions) @Matches(/^\d{1,10}(?:\.\d{1,2})?$/) purchasePrice?: string;
   @ApiPropertyOptional({ example: '55.00' }) @ValidateIf((_object, value) => value !== undefined) @IsDecimal(decimalOptions) @Matches(/^\d{1,10}(?:\.\d{1,2})?$/) sellingPrice?: string;

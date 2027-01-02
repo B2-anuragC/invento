@@ -20,6 +20,7 @@ type ProductInput = {
   sku?: string;
   barcode?: string;
   category?: string;
+  subcategory?: string;
   unit?: string;
   piecesPerUnit?: number;
   sellingOptions?: SellingOptionDto[];
@@ -36,7 +37,7 @@ type ProductInput = {
 export class ProductsService {
   constructor(private readonly prisma: PrismaService, private readonly inventory: InventoryService, private readonly files?: FilesService) {}
 
-  async create(userId: string, businessId: string, input: Required<Pick<ProductInput, 'name' | 'sku' | 'unit' | 'purchasePrice' | 'sellingPrice' | 'minimumStock'>> & Pick<ProductInput, 'barcode' | 'category' | 'piecesPerUnit' | 'sellingOptions' | 'gstRate' | 'hsnCode' | 'imageThumbnail' | 'imageOriginal' | 'images' | 'finishId' | 'section' | 'usesFinishRate'>, clientId?: string) {
+  async create(userId: string, businessId: string, input: Required<Pick<ProductInput, 'name' | 'sku' | 'unit' | 'purchasePrice' | 'sellingPrice' | 'minimumStock'>> & Pick<ProductInput, 'barcode' | 'category' | 'subcategory' | 'piecesPerUnit' | 'sellingOptions' | 'gstRate' | 'hsnCode' | 'imageThumbnail' | 'imageOriginal' | 'images' | 'finishId' | 'section' | 'usesFinishRate'>, clientId?: string) {
     await requireBusinessPermission(this.prisma, userId, businessId, 'products.create');
     if (input.section?.trim() && !input.finishId) throw new BadRequestException('Choose the finish of this aluminium section.');
     const images = await this.normalizeImages(businessId, input);
@@ -54,6 +55,7 @@ export class ProductsService {
             sku: input.sku.trim().toUpperCase(),
             barcode: input.barcode?.trim() || null,
             category: input.category?.trim() || null,
+            subcategory: input.subcategory?.trim() || null,
             unit: input.unit,
             piecesPerUnit,
             sellingOptions,
@@ -149,6 +151,7 @@ export class ProductsService {
             sku: input.sku?.trim().toUpperCase(),
             barcode: input.barcode === undefined ? undefined : input.barcode.trim() || null,
             category: input.category === undefined ? undefined : input.category.trim() || null,
+            subcategory: input.subcategory === undefined ? undefined : input.subcategory.trim() || null,
             hsnCode: storedHsnCode(input.hsnCode),
             purchasePrice: input.purchasePrice,
             sellingPrice: input.sellingPrice,

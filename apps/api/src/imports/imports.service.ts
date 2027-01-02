@@ -119,6 +119,7 @@ export class ImportsService {
             minimumStock: record.minimumStock,
             barcode,
             category: record.category,
+            subcategory: record.subcategory,
             gstRate: record.gstRate,
             hsnCode: record.hsnCode,
             piecesPerUnit: record.piecesPerUnit,

@@ -176,6 +176,8 @@ model Product {
   sku                   String
   barcode               String?
   category              String?
+  /// A kind within the category, e.g. Glass › One way. Free text, like the category.
+  subcategory           String?
   unit                  String
   piecesPerUnit         Int?
   gstRate               Decimal                @default(0) @db.Decimal(5, 2)

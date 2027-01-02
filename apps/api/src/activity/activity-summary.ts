@@ -57,7 +57,7 @@ export function stockSummary(product: { name: string; sku: string; unit: string 
 }
 
 export const PRODUCT_FIELDS: Record<string, string> = {
-  name: 'name', sku: 'SKU', barcode: 'barcode', category: 'category', unit: 'unit', piecesPerUnit: 'pieces per unit',
+  name: 'name', sku: 'SKU', barcode: 'barcode', category: 'category', subcategory: 'subcategory', unit: 'unit', piecesPerUnit: 'pieces per unit',
   purchasePrice: 'purchase price', sellingPrice: 'selling price', minimumStock: 'minimum stock', gstRate: 'GST rate',
   finishId: 'finish', section: 'section', usesFinishRate: 'finish rate', hsnCode: 'HSN code', sellingOptions: 'selling options', status: 'status', images: 'photos', imageOriginal: 'photo',
 };

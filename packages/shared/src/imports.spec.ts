@@ -62,6 +62,15 @@ describe('product rows', () => {
     expect(records).toEqual([{ row: 2, name: 'Rice', sku: 'RICE-1', unit: 'KG', purchasePrice: '40', sellingPrice: '50', minimumStock: '0', openingStock: '10' }]);
   });
 
+  it('reads the subcategory, which needs a category, and puts it in the template', () => {
+    const glass = { ...row, Category: 'Glass', 'Sub Category': 'One way' };
+    expect(mapImportRows('products', [glass]).records[0]).toMatchObject({ category: 'Glass', subcategory: 'One way' });
+    const { records, errors } = mapImportRows('products', [{ ...row, Subcategory: 'One way' }]);
+    expect(records).toEqual([]);
+    expect(errors).toEqual([expect.objectContaining({ row: 2, message: 'Give the category this subcategory belongs to.' })]);
+    expect(importTemplateCsv('products').split('\n')[0]).toContain('Category,Subcategory');
+  });
+
   it('reports bad cells and duplicate SKUs, and skips blank rows (SH-IMP-06)', () => {
     const { records, errors, rowCount } = mapImportRows('products', [
       row,

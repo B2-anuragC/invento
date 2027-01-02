@@ -83,6 +83,7 @@ const productFields = [
   { key: "hsnCode", title: "HSN code", type: "hsn", max: 10 },
   field("barcode"),
   field("category"),
+  field("subcategory"),
 ];
 const sections = [
   "overview",

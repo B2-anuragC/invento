@@ -41,6 +41,7 @@ export const IMPORT_COLUMNS: Record<ImportType, ImportColumn[]> = {
     col('minimumStock', 'Minimum stock', '5', ['min stock', 'reorder level', 'low stock']),
     col('barcode', 'Barcode', '', ['ean', 'upc']),
     col('category', 'Category', 'Grocery', ['group']),
+    col('subcategory', 'Subcategory', '', ['sub category', 'sub-category'], { hint: 'The kind within the category, e.g. One way under Glass. Needs a category. Leave empty for aluminium sections.' }),
     col('gstRate', 'GST rate', '5', ['gst', 'gst %', 'tax rate', 'tax']),
     col('hsnCode', 'HSN code', '1006', ['hsn', 'hsn/sac']),
     col('piecesPerUnit', 'Pieces per unit', '', ['pieces per box', 'pack size'], { hint: 'For Box or Pack: pieces in one.' }),
@@ -65,6 +66,7 @@ export type ProductImportRecord = {
   minimumStock: string;
   barcode?: string;
   category?: string;
+  subcategory?: string;
   gstRate?: string;
   hsnCode?: string;
   piecesPerUnit?: number;
@@ -320,6 +322,9 @@ function mapProducts(rows: Cells[], firstRow: number) {
     if (barcode && barcode.length > 100) r.error('barcode', 'Barcode can be at most 100 characters.');
     const category = r.get('category') || undefined;
     if (category && category.length > 100) r.error('category', 'Category can be at most 100 characters.');
+    const subcategory = r.get('subcategory') || undefined;
+    if (subcategory && subcategory.length > 100) r.error('subcategory', 'Subcategory can be at most 100 characters.');
+    if (subcategory && !category) r.error('subcategory', 'Give the category this subcategory belongs to.');
     let gstRate: string | undefined;
     if (r.get('gstRate')) {
       gstRate = parseImportDecimal(r.get('gstRate').replace(/%$/, ''), 2) ?? undefined;
@@ -367,6 +372,7 @@ function mapProducts(rows: Cells[], firstRow: number) {
       minimumStock,
       ...(barcode ? { barcode } : {}),
       ...(category ? { category } : {}),
+      ...(subcategory ? { subcategory } : {}),
       ...(gstRate !== undefined ? { gstRate } : {}),
       ...(hsnCode ? { hsnCode } : {}),
       ...(piecesPerUnit !== undefined ? { piecesPerUnit } : {}),
