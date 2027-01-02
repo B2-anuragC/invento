@@ -6,6 +6,7 @@ import { readOfflineRows, readOfflineState, writeOfflineRows } from './offline-s
 import { acknowledgeCommand, accessChanged, commandsToDiscard, mergeSnapshot, needsFullDownload, nextReadyCommand, isTransactionCommand, reconcileTransactions, offlineScope, projectOffline, recordKey, SNAPSHOT_COLLECTIONS, type CatalogEntity, type LocalRecord, type OfflineCommand, type OfflineSnapshot, type OfflineState } from './offline-model';
 import { buildOfflineTransaction, productSignature, type TransactionKind, type TransactionRecord } from './offline-transactions';
 import type { PlannedAction } from './offline-actions';
+import { SERVER_WAKING_MESSAGE, serverAnswers } from './sync-schedule';
 import type { AppSession, CreateSaleInput, CreatePurchaseInput, InventoryRecord, ProductRecord, SaleRecord, PurchaseRecord } from './api';
 
 type Transport = <T>(path: string, options: RequestInit, session: AppSession) => Promise<T>;
@@ -269,7 +270,11 @@ export async function syncOffline(session: AppSession, force = false): Promise<v
   const work = (async () => {
     publish(session, { syncing: true });
     try {
-      if (serverCheck && !(await serverCheck())) {
+      if (serverCheck && !(await serverAnswers(serverCheck, {
+        keepTrying: () => !!stillActive(session) && status.offlineReason !== 'network',
+        onWaiting: () => publish(session, { message: SERVER_WAKING_MESSAGE }),
+      }))) {
+        if (!stillActive(session)) return;
         publish(session, { online: false, offlineReason: 'server', message: SERVER_UNREACHABLE_MESSAGE });
         return;
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { serverIsUp, SYNC_INTERVAL_MS, syncDue } from './sync-schedule';
+import { serverIsUp, serverAnswers, SERVER_WAKE_WAITS_MS, SYNC_INTERVAL_MS, syncDue } from './sync-schedule';
 
 const now = Date.parse('2026-12-20T12:00:00Z');
 const synced = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -31,5 +31,38 @@ describe('serverIsUp', () => {
     expect(serverIsUp(false, { data: { status: 'ok' } })).toBe(false);
     expect(serverIsUp(true, null)).toBe(false);
     expect(serverIsUp(true, '<html>Bad gateway</html>')).toBe(false);
+  });
+});
+
+describe('serverAnswers', () => {
+  const answers = (results: boolean[]) => { let calls = 0; return { check: async () => results[calls++] ?? false, calls: () => calls }; };
+  const noSleep = async () => undefined;
+
+  it('does not wait when the server answers at once', async () => {
+    const server = answers([true]);
+    const waited: number[] = [];
+    expect(await serverAnswers(server.check, { sleep: async (ms) => { waited.push(ms); } })).toBe(true);
+    expect(waited).toEqual([]);
+  });
+
+  it('keeps checking a server that is waking up', async () => {
+    const server = answers([false, false, true]);
+    const waited: number[] = [];
+    let notices = 0;
+    expect(await serverAnswers(server.check, { sleep: async (ms) => { waited.push(ms); }, onWaiting: () => { notices += 1; } })).toBe(true);
+    expect(waited).toEqual(SERVER_WAKE_WAITS_MS.slice(0, 2));
+    expect(notices).toBe(2);
+  });
+
+  it('gives up after the last wait', async () => {
+    const server = answers([]);
+    expect(await serverAnswers(server.check, { sleep: noSleep })).toBe(false);
+    expect(server.calls()).toBe(SERVER_WAKE_WAITS_MS.length + 1);
+  });
+
+  it('stops at once when the phone has no internet', async () => {
+    const server = answers([]);
+    expect(await serverAnswers(server.check, { sleep: noSleep, keepTrying: () => false })).toBe(false);
+    expect(server.calls()).toBe(1);
   });
 });
