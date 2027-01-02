@@ -40,7 +40,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
           })
         : {};
 
-    const nestedMessage = errorBody.error?.message ?? errorBody.message ?? 'Unexpected error';
+    // new HttpException('text', status) carries its message as a plain string, not an object.
+    const nestedMessage =
+      (typeof errorResponse === 'string' && errorResponse.trim() ? errorResponse : undefined) ??
+      errorBody.error?.message ??
+      errorBody.message ??
+      'Unexpected error';
     const details = errorBody.error?.details ?? errorBody.details;
 
     response.status(status).json({
