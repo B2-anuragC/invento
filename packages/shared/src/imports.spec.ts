@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   IMPORT_COLUMNS,
+  importColumnRule,
+  importHeaderLabel,
   importHeaderMap,
   importTemplateCsv,
   mapImportRows,
@@ -68,7 +70,7 @@ describe('product rows', () => {
     const { records, errors } = mapImportRows('products', [{ ...row, Subcategory: 'One way' }]);
     expect(records).toEqual([]);
     expect(errors).toEqual([expect.objectContaining({ row: 2, message: 'Give the category this subcategory belongs to.' })]);
-    expect(importTemplateCsv('products').split('\n')[0]).toContain('Category,Subcategory');
+    expect(importTemplateCsv('products').split('\n')[0]).toContain('Category (optional),Subcategory (optional)');
   });
 
   it('reports bad cells and duplicate SKUs, and skips blank rows (SH-IMP-06)', () => {
@@ -145,8 +147,87 @@ describe('csv output', () => {
     expect(toCsv([['a,b', 'say "hi"', '=SUM(A1)', '-5']])).toBe('"a,b","say ""hi""",\'=SUM(A1),-5\r\n');
   });
 
-  it('builds a template with every column label (SH-IMP-11)', () => {
+  it('builds a template with every column, optional ones marked so (SH-IMP-11)', () => {
     const [header] = importTemplateCsv('purchases').split('\r\n');
-    expect(header.split(',')).toEqual(IMPORT_COLUMNS.purchases.map((c) => c.label));
+    const labels = header.split(',');
+    expect(labels).toEqual(IMPORT_COLUMNS.purchases.map(importHeaderLabel));
+    expect(labels).toContain('Supplier');
+    expect(labels).toContain('Supplier GSTIN (optional)');
+    expect(labels).toContain('Due date (optional)');
+  });
+});
+
+describe('the template as an import file', () => {
+  const templateRows = (type: 'products' | 'sales' | 'purchases') => {
+    const columns = IMPORT_COLUMNS[type];
+    const row = (cell: (c: (typeof columns)[number]) => string) => Object.fromEntries(columns.map((c) => [importHeaderLabel(c), cell(c)]));
+    return { headers: columns.map(importHeaderLabel), rules: row(importColumnRule), example: row((c) => c.example) };
+  };
+
+  it('reads headers marked (optional) as the plain column (SH-IMP-12)', () => {
+    for (const type of ['products', 'sales', 'purchases'] as const) {
+      const { headers } = templateRows(type);
+      expect(missingImportColumns(type, headers)).toEqual([]);
+      expect(importHeaderMap(type, headers)).toEqual(Object.fromEntries(IMPORT_COLUMNS[type].map((c) => [importHeaderLabel(c), c.key])));
+    }
+    expect(importHeaderMap('products', ['barcode (Optional)', 'Sub category(optional)'])).toEqual({ 'barcode (Optional)': 'barcode', 'Sub category(optional)': 'subcategory' });
+    expect(missingImportColumns('products', ['Name', 'Unit', 'Purchase price', 'Selling price'])).toEqual(['SKU']);
+  });
+
+  it('says in every cell of the rules row whether the column is needed and what goes in it (SH-IMP-13)', () => {
+    for (const type of ['products', 'sales', 'purchases'] as const) {
+      for (const column of IMPORT_COLUMNS[type]) {
+        const rule = importColumnRule(column);
+        expect(rule.startsWith(column.required ? 'Rule: Required. ' : 'Rule: Optional. ')).toBe(true);
+        expect(rule.length).toBeGreaterThan('Rule: Required. '.length);
+      }
+      expect(importTemplateCsv(type).split('\r\n')[1]).toContain('Rule: Required.');
+    }
+  });
+
+  it('skips the rules row and keeps the row numbers of the rows after it (SH-IMP-14)', () => {
+    const { rules, example } = templateRows('products');
+    const ok = mapImportRows('products', [rules, example]);
+    expect(ok.errors).toEqual([]);
+    expect(ok.rowCount).toBe(1);
+    expect(ok.records).toHaveLength(1);
+    expect(ok.records[0]).toMatchObject({ row: 3, sku: 'RICE-001' });
+
+    const bad = mapImportRows('products', [rules, { ...example, [importHeaderLabel(IMPORT_COLUMNS.products[0])]: '' }]);
+    expect(bad.errors.map((e) => e.row)).toEqual([3]);
+
+    for (const type of ['sales', 'purchases'] as const) {
+      const bills = templateRows(type);
+      const read = mapImportRows(type, [bills.rules, bills.example]);
+      expect(read.errors).toEqual([]);
+      expect(read.records).toHaveLength(1);
+    }
+  });
+
+  it('still reads a row where only some cells start like a rule (SH-IMP-15)', () => {
+    const { example } = templateRows('products');
+    const { records, errors } = mapImportRows('products', [{ ...example, Name: 'Rule: steel 12 inch' }]);
+    expect(errors).toEqual([]);
+    expect(records[0]).toMatchObject({ name: 'Rule: steel 12 inch' });
+  });
+});
+
+describe('party details and due date on a bill', () => {
+  const line = (extra: Record<string, string>) => ({ 'Bill ref': 'P-1', Date: '15/01/2026', Supplier: 'Jindal', SKU: 'a1', Quantity: '2', ...extra });
+
+  it('reads address, GSTIN, email and due date (SH-IMP-16)', () => {
+    const { records, errors } = mapImportRows('purchases', [
+      line({ 'Supplier address (optional)': '12 Ring Road', 'Supplier GSTIN': '27aapfu0939f1zv', 'Supplier email': 'a@b.in', 'Amount paid': '0', 'Due date (optional)': '15/02/2026' }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(records[0]).toMatchObject({ partyAddress: '12 Ring Road', partyGstin: '27AAPFU0939F1ZV', partyEmail: 'a@b.in', dueDate: '2026-02-15' });
+  });
+
+  it('refuses a bad GSTIN or email, a due date before the bill, and details without a name (SH-IMP-17)', () => {
+    const fields = (rows: Record<string, string>[], type: 'sales' | 'purchases' = 'purchases') => mapImportRows(type, rows).errors.map((e) => e.column);
+    expect(fields([line({ 'Supplier GSTIN': '123' })])).toEqual(['Supplier GSTIN']);
+    expect(fields([line({ 'Supplier email': 'not-an-email' })])).toEqual(['Supplier email']);
+    expect(fields([line({ 'Due date': '01/01/2026' })])).toEqual(['Due date']);
+    expect(fields([{ 'Bill ref': 'S-1', Date: '15/01/2026', SKU: 'a1', Quantity: '1', 'Customer address': '12 Ring Road' }], 'sales')).toEqual(['Customer address']);
   });
 });

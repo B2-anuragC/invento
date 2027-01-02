@@ -160,7 +160,7 @@ export function ImportPanel({ shopId, type, done }: { shopId: string; type: Impo
             {importColumns(type).map((c) => (
               <li key={c.key}>
                 <strong>{c.label}</strong>
-                {c.required ? " (required)" : ""}
+                {c.required ? " (required)" : " (optional)"}
                 {c.hint ? ` · ${c.hint}` : ""}
               </li>
             ))}

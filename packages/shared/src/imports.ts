@@ -1,4 +1,5 @@
 import { pieceCountError } from './aluminium.js';
+import { GSTIN_RULE_MESSAGE, isValidGstin, normalizeGstin } from './gstin.js';
 import { isValidPhone } from './utils/phone.js';
 
 /** Bulk import from a spreadsheet: column layouts and row mapping shared by the web panel and the API. */
@@ -19,31 +20,35 @@ const billColumns = (party: 'Customer' | 'Supplier', priceLabel: string, partyRe
   col('billRef', 'Bill ref', 'INV-001', ['bill', 'bill no', 'bill number', 'invoice', 'invoice no', 'invoice number', 'reference', 'ref'], { required: true, hint: 'Rows with the same bill ref become one bill.' }),
   col('date', 'Date', '15/01/2026', ['bill date', 'invoice date', party === 'Customer' ? 'sale date' : 'purchase date'], { required: true, hint: 'dd/mm/yyyy or yyyy-mm-dd.' }),
   col('party', party, party === 'Customer' ? 'Ravi Traders' : 'Sharma Wholesale', [party === 'Customer' ? 'customer name' : 'supplier name', party === 'Customer' ? 'party' : 'vendor', 'party name'], { required: partyRequired, hint: party === 'Customer' ? 'Blank: walk-in customer. A new name is added as a customer.' : 'A new name is added as a supplier.' }),
-  col('partyPhone', `${party} phone`, '9876543210', [party === 'Customer' ? 'customer mobile' : 'supplier mobile', 'phone', 'mobile']),
+  col('partyPhone', `${party} phone`, '9876543210', [party === 'Customer' ? 'customer mobile' : 'supplier mobile', 'phone', 'mobile'], { hint: '7 to 15 digits. Tells two people with the same name apart.' }),
+  col('partyAddress', `${party} address`, '', [party === 'Customer' ? 'customer addr' : 'supplier addr', 'address'], { hint: `Saved only when this ${party.toLowerCase()} is new.` }),
+  col('partyGstin', `${party} GSTIN`, '', ['gstin', 'gst no', 'gst number', party === 'Customer' ? 'customer gst' : 'supplier gst'], { hint: `15 characters. Saved only when this ${party.toLowerCase()} is new.` }),
+  col('partyEmail', `${party} email`, '', ['email', 'e-mail', 'mail'], { hint: `Saved only when this ${party.toLowerCase()} is new.` }),
   col('sku', 'SKU', 'RICE-001', ['item code', 'product code', 'code'], { required: true, hint: 'Must match a product that already has stock set up.' }),
-  col('quantity', 'Quantity', '2', ['qty'], { required: true }),
+  col('quantity', 'Quantity', '2', ['qty'], { required: true, hint: 'More than 0, up to 3 decimals. In the unit the product is stocked in.' }),
   col('pieces', 'Pieces', '', ['pcs'], { hint: 'Aluminium sections: number of lengths. Ignored for other products.' }),
   col('price', priceLabel, party === 'Customer' ? '55.00' : '45.00', ['price', 'rate', 'unit price'], { hint: "Before GST. Blank: the product's price." }),
   col('paymentMethod', 'Payment method', 'Cash', ['payment', 'payment mode', 'mode'], { hint: 'Cash, UPI, Card, Bank transfer or Other.' }),
   col('amountPaid', 'Amount paid', '', ['paid', 'paid amount'], { hint: 'Blank: paid in full. 0: fully on credit.' }),
+  col('dueDate', 'Due date', '', ['due', 'due on', 'payment due', 'credit till'], { hint: 'For a bill not paid in full: dd/mm/yyyy or yyyy-mm-dd, on or after the bill date.' }),
   ...(party === 'Customer' ? [col('discount', 'Discount', '', ['bill discount'], { hint: 'Rupees, or a percentage like 10%.' })] : []),
   col('chargeGst', 'Charge GST', 'Yes', ['gst', 'with gst'], { hint: party === 'Customer' ? 'Yes or No. Blank: Yes when the shop has a GSTIN.' : 'Whether the supplier charged GST: Yes or No. Blank: Yes.' }),
-  col('note', 'Note', '', ['notes', 'remarks', 'remark']),
+  col('note', 'Note', '', ['notes', 'remarks', 'remark'], { hint: 'Up to 500 characters. Printed on the bill.' }),
 ];
 
 export const IMPORT_COLUMNS: Record<ImportType, ImportColumn[]> = {
   products: [
-    col('name', 'Name', 'Basmati rice 1kg', ['product', 'product name', 'item', 'item name'], { required: true }),
+    col('name', 'Name', 'Basmati rice 1kg', ['product', 'product name', 'item', 'item name'], { required: true, hint: 'Up to 160 characters.' }),
     col('sku', 'SKU', 'RICE-001', ['item code', 'product code', 'code'], { required: true, hint: 'Letters, digits, dot, dash or underscore.' }),
     col('unit', 'Unit', 'Piece', ['uom'], { required: true, hint: 'Piece, Kg, Gram, Litre, Millilitre, Metre, Square foot, Foot, Pack, Box, Dozen or Other.' }),
-    col('purchasePrice', 'Purchase price', '45.00', ['cost', 'cost price', 'buying price'], { required: true }),
-    col('sellingPrice', 'Selling price', '55.00', ['sale price', 'mrp', 'price', 'rate'], { required: true }),
-    col('minimumStock', 'Minimum stock', '5', ['min stock', 'reorder level', 'low stock']),
-    col('barcode', 'Barcode', '', ['ean', 'upc']),
-    col('category', 'Category', 'Grocery', ['group']),
+    col('purchasePrice', 'Purchase price', '45.00', ['cost', 'cost price', 'buying price'], { required: true, hint: 'What you pay for one unit, before GST. Up to 2 decimals; 0 is allowed.' }),
+    col('sellingPrice', 'Selling price', '55.00', ['sale price', 'mrp', 'price', 'rate'], { required: true, hint: 'What you charge for one unit, before GST. Up to 2 decimals.' }),
+    col('minimumStock', 'Minimum stock', '5', ['min stock', 'reorder level', 'low stock'], { hint: 'Low-stock alert level. Blank: 0.' }),
+    col('barcode', 'Barcode', '', ['ean', 'upc'], { hint: 'Up to 100 characters. No two products may share one.' }),
+    col('category', 'Category', 'Grocery', ['group'], { hint: 'Any name, e.g. Glass or Hardware. Up to 100 characters.' }),
     col('subcategory', 'Subcategory', '', ['sub category', 'sub-category'], { hint: 'The kind within the category, e.g. One way under Glass. Needs a category. Leave empty for aluminium sections.' }),
-    col('gstRate', 'GST rate', '5', ['gst', 'gst %', 'tax rate', 'tax']),
-    col('hsnCode', 'HSN code', '1006', ['hsn', 'hsn/sac']),
+    col('gstRate', 'GST rate', '5', ['gst', 'gst %', 'tax rate', 'tax'], { hint: 'A percentage from 0 to 100, without the % sign. Blank: 0.' }),
+    col('hsnCode', 'HSN code', '1006', ['hsn', 'hsn/sac'], { hint: '4, 6 or 8 digits.' }),
     col('piecesPerUnit', 'Pieces per unit', '', ['pieces per box', 'pack size'], { hint: 'For Box or Pack: pieces in one.' }),
     col('finish', 'Finish', '', ['aluminium finish'], { hint: 'Aluminium sections: Silver, Color, Wooden or another finish you set up.' }),
     col('section', 'Section', '', ['section name', 'profile'], { hint: 'Aluminium sections: the profile name, e.g. 3 Track Top.' }),
@@ -86,6 +91,12 @@ export type BillImportRecord = {
   date: string;
   party?: string;
   partyPhone?: string;
+  /** Saved with the customer or supplier only when the import adds them. */
+  partyAddress?: string;
+  partyGstin?: string;
+  partyEmail?: string;
+  /** yyyy-mm-dd, on or after the date. */
+  dueDate?: string;
   paymentMethod?: ImportPaymentMethod;
   /** Blank means paid in full. */
   amountPaid?: string;
@@ -114,7 +125,12 @@ export type ImportRecordResult = {
 };
 export type ImportResponse = { dryRun: boolean; results: ImportRecordResult[] };
 
-const normalizeHeader = (value: string) => value.toLowerCase().replace(/[^a-z0-9%/]+/g, ' ').trim();
+/** What the template adds to the header of a column that may be left empty. */
+export const IMPORT_OPTIONAL_MARK = '(optional)';
+/** A column's header as the template writes it: required columns plain, the others marked optional. */
+export const importHeaderLabel = (column: ImportColumn) => (column.required ? column.label : `${column.label} ${IMPORT_OPTIONAL_MARK}`);
+// "Category (optional)" and "Name (required)" read as "Category" and "Name".
+const normalizeHeader = (value: string) => value.toLowerCase().replace(/\(\s*(?:optional|required)\s*\)/g, ' ').replace(/[^a-z0-9%/]+/g, ' ').trim();
 
 /** Maps each sheet header to a column key; unknown headers are ignored. */
 export function importHeaderMap(type: ImportType, headers: string[]): Record<string, string> {
@@ -263,6 +279,8 @@ function readers(type: ImportType, rows: Cells[], firstRow: number, errors: Impo
     const values: Record<string, unknown> = {};
     for (const [header, value] of Object.entries(cells)) if (map[header]) values[map[header]] = value;
     if (Object.values(values).every((v) => text(v) === '')) return;
+    // The template's guidance row, left in the file.
+    if (isRuleRow(Object.values(values))) return;
     const row = firstRow + index;
     out.push({
       row,
@@ -384,7 +402,7 @@ function mapProducts(rows: Cells[], firstRow: number) {
   return { records, errors, rowCount: read.length };
 }
 
-const BILL_FIELDS = ['date', 'party', 'partyPhone', 'paymentMethod', 'amountPaid', 'discount', 'chargeGst', 'note'] as const;
+const BILL_FIELDS = ['date', 'party', 'partyPhone', 'partyAddress', 'partyGstin', 'partyEmail', 'paymentMethod', 'amountPaid', 'dueDate', 'discount', 'chargeGst', 'note'] as const;
 
 function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) {
   const errors: ImportError[] = [];
@@ -416,6 +434,29 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
       if (values.partyPhone) {
         if (!isValidPhone(values.partyPhone)) r.error('partyPhone', 'Enter a valid phone number: 7 to 15 digits.');
         record.partyPhone = values.partyPhone;
+      }
+      const partyNoun = type === 'sales' ? 'customer' : 'supplier';
+      for (const field of ['partyAddress', 'partyGstin', 'partyEmail'] as const) {
+        if (values[field] && !values.party) r.error(field, `Enter the ${partyNoun} these details belong to.`);
+      }
+      if (values.partyAddress) {
+        if (values.partyAddress.length > 300) r.error('partyAddress', 'Address can be at most 300 characters.');
+        record.partyAddress = values.partyAddress;
+      }
+      if (values.partyGstin) {
+        const gstin = normalizeGstin(values.partyGstin);
+        if (!isValidGstin(gstin)) r.error('partyGstin', GSTIN_RULE_MESSAGE);
+        else record.partyGstin = gstin;
+      }
+      if (values.partyEmail) {
+        if (values.partyEmail.length > 160 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(values.partyEmail)) r.error('partyEmail', 'Enter a valid email address.');
+        else record.partyEmail = values.partyEmail;
+      }
+      if (values.dueDate) {
+        const due = parseImportDate(r.raw('dueDate'));
+        if (!due) r.error('dueDate', `"${values.dueDate}" is not a date. Use dd/mm/yyyy or yyyy-mm-dd.`);
+        else if (record.date && due < record.date) r.error('dueDate', 'Due date cannot be before the bill date.');
+        else record.dueDate = due;
       }
       if (values.paymentMethod) {
         const method = parseImportPaymentMethod(values.paymentMethod);
@@ -453,7 +494,7 @@ function mapBills(type: 'sales' | 'purchases', rows: Cells[], firstRow: number) 
         if (!value) continue;
         if (!draft.values[field]) {
           r.error(field, `Fill this on the first row of bill ${billRef} (row ${draft.firstRow}).`);
-        } else if (field === 'date' ? parseImportDate(r.raw('date')) !== draft.record.date : value !== draft.values[field]) {
+        } else if (field === 'date' ? parseImportDate(r.raw('date')) !== draft.record.date : field === 'dueDate' ? parseImportDate(r.raw('dueDate')) !== (draft.record.dueDate ?? null) : value !== draft.values[field]) {
           r.error(field, `Differs from row ${draft.firstRow} of the same bill ${billRef}.`);
         }
       }
@@ -531,8 +572,17 @@ export function toCsv(rows: unknown[][]): string {
   return rows.map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
 }
 
-/** A CSV with the column headers and one example row. */
+/** How a guidance cell starts. A row made of such cells is skipped when the file is imported, so it can stay in. */
+export const IMPORT_RULE_MARK = 'Rule:';
+/** What to put in a column, in one line: whether it is needed, then its format. */
+export const importColumnRule = (column: ImportColumn) => `${IMPORT_RULE_MARK} ${column.required ? 'Required' : 'Optional'}.${column.hint ? ` ${column.hint}` : ''}`;
+const isRuleRow = (cells: unknown[]) => {
+  const filled = cells.map(text).filter(Boolean);
+  return filled.length > 0 && filled.every((cell) => cell.startsWith(IMPORT_RULE_MARK));
+};
+
+/** A CSV with a header for every column the import reads (optional ones marked so), a row saying what goes in each, and one example row. */
 export function importTemplateCsv(type: ImportType): string {
   const columns = IMPORT_COLUMNS[type];
-  return toCsv([columns.map((c) => c.label), columns.map((c) => c.example)]);
+  return toCsv([columns.map(importHeaderLabel), columns.map(importColumnRule), columns.map((c) => c.example)]);
 }

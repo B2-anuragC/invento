@@ -1,7 +1,8 @@
 import { IMPORT_MAX_BILL_LINES, IMPORT_MAX_BILLS, IMPORT_MAX_PRODUCTS, PIECE_COUNT_MAX, SECTION_NAME_MAX } from '@invento/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { IsGstin } from '../../common/validators/is-gstin.js';
 import { IsHsnCode } from '../../common/validators/is-hsn-code.js';
 import { IsPhone } from '../../common/validators/is-phone.js';
 import { productUnits } from '../../products/dto/product.dto.js';
@@ -52,6 +53,10 @@ export class BillImportRecordDto {
   @ApiProperty({ example: '2026-01-15' }) @Matches(/^\d{4}-\d{2}-\d{2}$/) date!: string;
   @ApiPropertyOptional() @optional @IsString() @Matches(/\S/) @MaxLength(160) party?: string;
   @ApiPropertyOptional() @optional @IsString() @IsPhone() @MaxLength(30) partyPhone?: string;
+  @ApiPropertyOptional({ description: 'Saved only when the import adds this customer or supplier.' }) @optional @IsString() @MaxLength(300) partyAddress?: string;
+  @ApiPropertyOptional() @optional @IsString() @IsGstin() partyGstin?: string;
+  @ApiPropertyOptional() @optional @IsEmail() @MaxLength(160) partyEmail?: string;
+  @ApiPropertyOptional({ example: '2026-02-15', description: 'On or after the date.' }) @optional @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate?: string;
   @ApiPropertyOptional() @optional @IsIn(['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'OTHER']) paymentMethod?: 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'OTHER';
   @ApiPropertyOptional({ description: 'Blank: paid in full.' }) @optional @Matches(AMOUNT) amountPaid?: string;
   @ApiPropertyOptional() @optional @Matches(AMOUNT) discountAmount?: string;

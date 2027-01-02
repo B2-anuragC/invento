@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
+import { importTemplateCsv } from "@invento/shared";
 import { checkedRecords, failedRowsCsv, importChunks, previewImport, problemsByRow, readSheet, tally } from "../src/import-model.ts";
 
 const encode = (text) => new TextEncoder().encode(text).buffer;
@@ -56,4 +57,16 @@ test("imports only the records the check accepted", () => {
   const records = [{ row: 2, sku: "A" }, { rows: [3, 4], billRef: "B" }, { row: 5, sku: "C" }];
   const check = [{ rows: [2], status: "ok" }, { rows: [3, 4], status: "ok" }, { rows: [5], status: "exists" }];
   assert.deepEqual(checkedRecords(records, check), records.slice(0, 2));
+});
+
+test("reads the downloaded template back: optional marks understood, rules row skipped", async () => {
+  for (const type of ["products", "sales", "purchases"]) {
+    const sheet = await readSheet(`${type}-template.csv`, encode(importTemplateCsv(type)), XLSX);
+    const preview = previewImport(type, sheet);
+    assert.equal(preview.fileError, undefined, type);
+    assert.deepEqual(preview.errors, [], type);
+    assert.equal(preview.rowCount, 1, type);
+    assert.equal(preview.records.length, 1, type);
+    assert.deepEqual("rows" in preview.records[0] ? preview.records[0].rows : [preview.records[0].row], [3], type);
+  }
 });

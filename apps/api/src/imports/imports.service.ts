@@ -247,7 +247,7 @@ export class ImportsService {
 
       try {
         if (addParty) {
-          const party = { name: bill.party!.trim(), ...(bill.partyPhone ? { phone: bill.partyPhone.trim() } : {}) };
+          const party = { name: bill.party!.trim(), ...(bill.partyPhone ? { phone: bill.partyPhone.trim() } : {}), ...(bill.partyAddress ? { address: bill.partyAddress.trim() } : {}), ...(bill.partyGstin ? { gstin: bill.partyGstin } : {}), ...(bill.partyEmail ? { email: bill.partyEmail.trim() } : {}) };
           const created = kind === 'sale' ? await this.customers.create(userId, businessId, party) : await this.suppliers.create(userId, businessId, party);
           partyId = created.id;
           added.set(`${nameKey(bill.party!)}|${phoneKey(bill.partyPhone)}`, created.id);
@@ -256,6 +256,7 @@ export class ImportsService {
           requestId,
           invoiceNumber: bill.billRef.trim(),
           note: bill.note,
+          dueDate: bill.dueDate,
           ...(bill.amountPaid === undefined ? { payInFull: true } : { amountPaid: bill.amountPaid }),
         };
         const created =
