@@ -1,5 +1,5 @@
-import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
-import { describe, expect, it } from 'vitest';
+import { BadRequestException, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
 import { HttpExceptionFilter } from './http-exception.filter.js';
 
 function run(exception: unknown) {
@@ -20,6 +20,16 @@ describe('HttpExceptionFilter', () => {
 
   it('keeps the message of a standard exception', () => {
     expect(run(new BadRequestException('Name is required.')).body.error.message).toBe('Name is required.');
+  });
+
+  it('logs the cause of an unknown error, and nothing for an expected refusal', () => {
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    run(new BadRequestException('Name is required.'));
+    expect(log).not.toHaveBeenCalled();
+    run(new Error('transaction timed out'));
+    expect(log).toHaveBeenCalledOnce();
+    expect(String(log.mock.calls[0][1])).toContain('transaction timed out');
+    log.mockRestore();
   });
 
   it('hides the details of an unknown error', () => {

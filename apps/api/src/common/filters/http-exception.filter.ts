@@ -6,12 +6,15 @@ import {
   HttpException,
   HttpStatus,
   InternalServerErrorException,
+  Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost) {
     if (exception instanceof Prisma.PrismaClientKnownRequestError && exception.code === 'P2002') {
       exception = new ConflictException('A resource with these unique fields already exists.');
@@ -24,6 +27,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
       exception instanceof HttpException
         ? exception.getStatus()
         : HttpStatus.INTERNAL_SERVER_ERROR;
+
+    // The caller only sees "Internal server error", so the cause must be kept in the server log.
+    if (!(exception instanceof HttpException)) {
+      const path = request.url?.split('?')[0];
+      this.logger.error(`${request.method} ${path} failed`, exception instanceof Error ? exception.stack : String(exception));
+    }
 
     const errorResponse =
       exception instanceof HttpException

@@ -141,7 +141,7 @@ export class InventoryService {
    * caller's existing transaction and no nested `$transaction` is started.
    */
   async recordOpeningStock(input: OpeningStockInput, tx?: Prisma.TransactionClient) {
-    const product = await this.requireProduct(input.businessId, input.productId);
+    const product = await this.requireProduct(input.businessId, input.productId, tx);
     const quantity = this.storageQuantity(input.quantity, product, undefined, true);
     if (input.pieceCount !== undefined && !isAluminiumSection(product)) throw new BadRequestException(NOT_A_SECTION_MESSAGE);
     const pieceCount = input.pieceCount ?? null;
@@ -210,7 +210,8 @@ export class InventoryService {
     // Only pieces may move, e.g. when they were counted or corrected on a bill.
     const allowZero = pieceDelta !== null;
     this.validateQuantity(input.quantity, allowZero);
-    const product = await this.requireProduct(input.businessId, input.productId);
+    // Read on the caller's transaction: a second connection here let several bills saved at once wait for each other until they all failed.
+    const product = await this.requireProduct(input.businessId, input.productId, tx);
     const magnitude = this.storageQuantity(input.quantity, product, input.unit, allowZero);
 
     const run = async (client: Prisma.TransactionClient) => {
@@ -299,8 +300,8 @@ export class InventoryService {
     return quantity;
   }
 
-  private async requireProduct(businessId: string, productId: string) {
-    const product = await this.prisma.product.findFirst({ where: { id: productId, businessId } });
+  private async requireProduct(businessId: string, productId: string, client: Prisma.TransactionClient = this.prisma) {
+    const product = await client.product.findFirst({ where: { id: productId, businessId } });
     if (!product) throw new NotFoundException('Product not found.');
     return product;
   }

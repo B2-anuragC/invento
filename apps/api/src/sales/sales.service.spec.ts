@@ -125,6 +125,8 @@ function createFakeEnvironment(
       }
     }),
   };
+  // Stock movements read the product on the bill's own transaction.
+  Object.assign(txClient, { product: prisma.product });
 
   const inventory = new InventoryService(prisma as never);
   const service = new SalesService(prisma as never, inventory);

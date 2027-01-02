@@ -47,11 +47,12 @@ function createFakePrisma(options: { role?: string; isActive?: boolean; product?
     };
   }
 
-  const txClient = buildClient();
+  const productReader = () => ({ findFirst: vi.fn(async () => product) });
+  const txClient = { ...buildClient(), product: productReader() };
 
   const prisma = {
     businessUser: { findUnique: vi.fn(async () => (isActive ? { business: { isActive: true }, isActive, role, roleDefinition: { permissions: [...(DEFAULT_ROLE_PERMISSIONS[role] ?? [])] } } : { isActive: false, role })) },
-    product: { findFirst: vi.fn(async () => product) },
+    product: productReader(),
     inventory: txClient.inventory,
     inventoryTransaction: txClient.inventoryTransaction,
     $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(txClient)),
@@ -253,6 +254,18 @@ describe('InventoryService', () => {
 
       expect(transactionSpy).not.toHaveBeenCalled();
       expect(result.quantity.toString()).toBe('100');
+    });
+
+    it('reads the product on the caller transaction, never on a second connection', async () => {
+      const { prisma, txClient } = createFakePrisma();
+      const service = new InventoryService(prisma as never);
+      const input = { businessId: 'business-a', productId: 'product-a', userId: 'user-a' };
+
+      await service.recordOpeningStock({ ...input, quantity: '10.000' }, txClient as never);
+      await service.applyMovement({ ...input, type: InventoryTransactionType.SALE, quantity: '1.000' }, txClient as never);
+
+      expect(txClient.product.findFirst).toHaveBeenCalledTimes(2);
+      expect(prisma.product.findFirst).not.toHaveBeenCalled();
     });
 
     it('propagates insufficient-stock rejection when composed inside a caller-provided transaction, without writing anything', async () => {
